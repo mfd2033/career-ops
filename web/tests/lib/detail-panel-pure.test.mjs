@@ -144,7 +144,7 @@ test("状态字典覆盖 templates/states.yml 全部十个规范状态，且中�
 });
 
 test("statusLabel：已知码出中文+生命周期色，大小写不敏感", () => {
-  assert.deepEqual(statusLabel("Applied"), { text: "已申请", color: "#4aa3ff", known: true, title: "状态：Applied" });
+  assert.deepEqual(statusLabel("Applied"), { text: "已申请", color: "#3370ff", known: true, title: "状态：Applied" });
   assert.equal(statusLabel("  applied ").text, "已申请", "tracker 值带空格 / 换大小写都得认");
   assert.equal(statusLabel("SKIP").text, "跳过", "skip 两边都是「跳过」，不带「已」");
   assert.equal(statusLabel("Offer").text, "录用通知");

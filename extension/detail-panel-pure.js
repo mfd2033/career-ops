@@ -40,11 +40,15 @@
   // 键 = templates/states.yml 的 label（十个规范状态，大小写不敏感匹配）；
   // zh = web i18n 的同名标签（注意 skip 在两边都是「跳过」，不带「已」）；
   // color = 沿生命周期递进取色，跟分数分档共用一套 palette。
+  // 已评估 / 已申请刻意拉开明度与饱和度（浅天蓝 vs 品牌深蓝）：两者原是
+  // #6ea8fe / #4aa3ff，8px 色点相差仅 ΔE00≈4（同色系临界值附近），在九态菜单里
+  // 几乎分不出来。改后 ΔE00≈17，与其它相邻阶段（已回复/录用通知 18）同档；
+  // 深蓝与白字的对比从 2.6:1 提到 4.3:1，卡片胶囊文字也更清楚。
   // 本字典不列 states.yml 的 aliases（那是写入端的归一问题，set-status.mjs 已卡住），
   // 只兜「原始码认不出来」这一种情况：回退中性「已评估」并在 title 透出原值。
   const STATUS_DICT = {
     Evaluated: { zh: "已评估", color: "#6ea8fe" },
-    Applied: { zh: "已申请", color: "#4aa3ff" },
+    Applied: { zh: "已申请", color: "#3370ff" },
     Responded: { zh: "已回复", color: "#00b8d9" },
     Interview: { zh: "面试中", color: "#f5a623" },
     Offer: { zh: "录用通知", color: "#14b8a6" },

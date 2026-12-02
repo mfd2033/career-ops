@@ -49,7 +49,7 @@ test("isRunState：只认 running / queued，大小写与空白归一", () => {
 // ---- 状态胶囊：临时态优先 ------------------------------------------------
 
 test("评估中：顶掉 tracker 状态、可点、带 ↗ 后缀与 runId，且不可改状态", () => {
-  const chip = statusChip({ status: status("Applied", "已申请", "#4aa3ff"), run: { status: "running", runId: RUN_ID } });
+  const chip = statusChip({ status: status("Applied", "已申请", "#3370ff"), run: { status: "running", runId: RUN_ID } });
   assert.equal(chip.kind, "run");
   assert.equal(chip.text, "评估中" + RUN_LINK_SUFFIX);
   assert.equal(chip.color, RUN_RUNNING_COLOR);
@@ -59,14 +59,14 @@ test("评估中：顶掉 tracker 状态、可点、带 ↗ 后缀与 runId，且
 });
 
 test("排队中：同样顶掉状态、可点，取中性灰", () => {
-  const chip = statusChip({ status: status("Applied", "已申请", "#4aa3ff"), run: { status: "queued", runId: RUN_ID } });
+  const chip = statusChip({ status: status("Applied", "已申请", "#3370ff"), run: { status: "queued", runId: RUN_ID } });
   assert.equal(chip.text, "排队中" + RUN_LINK_SUFFIX);
   assert.equal(chip.color, RUN_QUEUED_COLOR);
   assert.equal(chip.clickable, true);
 });
 
 test("run 状态认不出（finished 之类）→ 退回 tracker 状态，不显示临时态", () => {
-  const chip = statusChip({ status: status("Applied", "已申请", "#4aa3ff"), run: { status: "done", runId: RUN_ID } });
+  const chip = statusChip({ status: status("Applied", "已申请", "#3370ff"), run: { status: "done", runId: RUN_ID } });
   assert.equal(chip.kind, "status");
   assert.equal(chip.text, "已申请");
   assert.equal(chip.clickable, false);
@@ -88,7 +88,7 @@ test("Evaluated 也出状态胶囊，带 raw / reportNum 供菜单写回", () =>
 });
 
 test("拿不到 tracker 行号 → 状态照显示，但不可编辑", () => {
-  const chip = statusChip({ status: status("Applied", "已申请", "#4aa3ff", null) });
+  const chip = statusChip({ status: status("Applied", "已申请", "#3370ff", null) });
   assert.equal(chip.text, "已申请");
   assert.equal(chip.editable, false);
   assert.equal(chip.reportNum, null);
@@ -103,7 +103,7 @@ test("tracker 行没有状态值 / 没有 tracker 行 → 不出状态胶囊", (
 
 test("其它规范状态：照字典文案取色，可编辑但不可点跳转", () => {
   for (const [raw, text, color] of [
-    ["Applied", "已申请", "#4aa3ff"],
+    ["Applied", "已申请", "#3370ff"],
     ["Responded", "已回复", "#00b8d9"],
     ["Interview", "面试中", "#f5a623"],
     ["Offer", "录用通知", "#14b8a6"],
@@ -169,7 +169,7 @@ test("评估过但状态为空：只有分数胶囊（不额外贴「已评估�
 });
 
 test("已申请 + 分数：状态在左、分数在右", () => {
-  const chips = cardChips({ status: status("Applied", "已申请", "#4aa3ff"), score: score("3.5/5", "#f5a623", "9") });
+  const chips = cardChips({ status: status("Applied", "已申请", "#3370ff"), score: score("3.5/5", "#f5a623", "9") });
   assert.deepEqual(
     [chips.status.text, chips.score.text],
     ["已申请", "3.5/5"],
@@ -178,7 +178,7 @@ test("已申请 + 分数：状态在左、分数在右", () => {
 
 test("评估中：临时态可点，分数胶囊仍在（评估中不该丢掉上一次的分）", () => {
   const chips = cardChips({
-    status: status("Applied", "已申请", "#4aa3ff"),
+    status: status("Applied", "已申请", "#3370ff"),
     score: score("3.5/5", "#f5a623", "9"),
     run: { status: "running", runId: RUN_ID },
   });
@@ -194,8 +194,8 @@ test("未评估的卡片：两颗胶囊都没有（操作区只剩按钮）", ()
 // ---- 指纹：原地重绘的短路条件 --------------------------------------------
 
 test("指纹对同内容稳定、对内容变化敏感", () => {
-  const a = cardChips({ status: status("Applied", "已申请", "#4aa3ff") });
-  const b = cardChips({ status: status("Applied", "已申请", "#4aa3ff") });
+  const a = cardChips({ status: status("Applied", "已申请", "#3370ff") });
+  const b = cardChips({ status: status("Applied", "已申请", "#3370ff") });
   assert.equal(chipFingerprint(a), chipFingerprint(b), "同样输入必须同指纹，否则每次 observer 都重建节点");
 
   const c = cardChips({ status: status("Interview", "面试中", "#f5a623") });
@@ -213,8 +213,8 @@ test("指纹把「点了会去哪」纳入：换了 runId 必须重绘", () => {
 });
 
 test("指纹纳入可编辑性：同一文案，有行号与无行号必须区分", () => {
-  const withNum = cardChips({ status: status("Applied", "已申请", "#4aa3ff") });
-  const withoutNum = cardChips({ status: status("Applied", "已申请", "#4aa3ff", null) });
+  const withNum = cardChips({ status: status("Applied", "已申请", "#3370ff") });
+  const withoutNum = cardChips({ status: status("Applied", "已申请", "#3370ff", null) });
   assert.notEqual(chipFingerprint(withNum), chipFingerprint(withoutNum));
 });
 
