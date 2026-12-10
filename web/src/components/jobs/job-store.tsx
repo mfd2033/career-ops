@@ -129,6 +129,10 @@ export type Job = {
   result?: JobResult;
   cost?: { tokens: number; usd?: number }; // per-run token cost (Claude result event) — local only
   startedAt: number;
+  // 列表位置锚点：卡片首次进入列表时的排序时刻。重试会重置 startedAt（本轮执行
+  // 起点变了），但列表仍按这个锚点排序——否则点重试后卡片立刻跳回列表顶部，
+  // 用户正在看的那一行连同滚动位置一起消失。
+  listAnchorAt?: number;
   // ADR-0044 诚实时间链：真实执行起点。本地单卡派发即 startedAt（含排队段），
   // 首次收到 `phase:running`（route 占槽后发出）时才落这个值；缺失 = 未经排队
   // 或早于该功能，展示回退 startedAt。池源卡片的 startedAt 本就是真实执行起点，

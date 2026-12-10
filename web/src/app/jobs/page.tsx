@@ -42,7 +42,12 @@ export default function JobsHistory() {
   // this browser (API, script, another tab) exist only in the server ledger.
   // 映射与去重已抽到 job-store 的 ledgerOnlyJobs（托盘与主列表吃同一份，
   // 本地卡凭 runId/serverBatchId 胜出），这里只剩合并排序。
-  const merged = [...jobs, ...ledgerOnlyJobs].sort((a, b) => b.startedAt - a.startedAt);
+  // 排序用 listAnchorAt（首次进入列表的时刻）而非 startedAt：重试会刷新
+  // startedAt，若照它排序，点一下重试卡片就跳回列表顶部，滚动位置看着像被
+  // 拉走。锚点让重试卡留在当前行，滚动条不动。
+  const merged = [...jobs, ...ledgerOnlyJobs].sort(
+    (a, b) => (b.listAnchorAt ?? b.startedAt) - (a.listAnchorAt ?? a.startedAt),
+  );
 
   return (
     <div className="mx-auto max-w-4xl px-6 py-10">

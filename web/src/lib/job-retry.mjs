@@ -109,6 +109,10 @@ export function nextAttempt(job) {
  * 运行态与结论（items/batchPos/serverBatchId/text/result/cost/runId/
  * interruptedAt/时间戳/阶段）全部清除，由新 run 重建。
  *
+ * `startedAt` 重置为本次重试时刻（执行起点/「始于」口径），列表排序不读它——
+ * `listAnchorAt` 记下首次失败前的排序时刻并跨重试保留，/jobs 按锚点排序，
+ * 重试卡留在原位而不是跳回列表顶部。
+ *
  * `retry`（ADR-0095，`batchRetryPlan` 的产物）把「本轮只跑失败项」落到卡上：
  * `scoped` 时 urls/ns 收窄为本轮清单，且**已成功的子项结论保留**（`items` 只留
  * ok/skipped 项，键记进 `retryKept`）——否则一次重试就把成功项的报告号、分数、
@@ -151,6 +155,10 @@ export function resetJobForRetry(job, { now, separatorLabel, retry = null }) {
     steps: [...(job.steps ?? []), { kind: "status", label: separatorLabel, ts: now }],
     text: "",
     startedAt: now,
+    // 列表排序锚点：首次进入列表的时刻，跨重试保持不变。/jobs 按它而不是
+    // startedAt 排序，重试卡才会留在原位——否则 startedAt 一刷新，卡片立刻
+    // 跳回列表顶部，用户当前视口内的内容整列位移。
+    listAnchorAt: job.listAnchorAt ?? job.startedAt ?? now,
     // 成功项结论与「本轮未重跑」的键：只在真的跳过时存在（非 scoped 时旧行为，
     // 键整体缺省 —— 既有单测按 `k in r === false` 锁定过这一点）。
     ...(scoped && keptItems.length > 0 ? { items: keptItems, retryKept: (retry.kept ?? []).slice() } : {}),

@@ -220,6 +220,8 @@ test("resetJobForRetry：原卡复用——id 与展示/派发字段原样保留
   assert.equal(r.attempt, 2);
   assert.equal(r.status, "running");
   assert.equal(r.startedAt, now);
+  // 列表位置锚点：沿用首次进入列表的 startedAt，重试不把卡片挪到列表顶部
+  assert.equal(r.listAnchorAt, 10);
   // 时间线：旧步骤保留 + 追加分隔行
   assert.deepEqual(r.steps, [
     { kind: "status", label: "error: boom", ts: 1 },
@@ -230,6 +232,20 @@ test("resetJobForRetry：原卡复用——id 与展示/派发字段原样保留
   for (const k of ["items", "batchPos", "serverBatchId", "result", "cost", "runId", "interruptedAt", "runningStartedAt", "enqueuedAt", "queuedPos", "endedAt", "phase"]) {
     assert.equal(k in r, false, `${k} 应被清除`);
   }
+});
+
+test("resetJobForRetry：列表位置锚点跨多次重试不变，缺 startedAt 时落本次时刻", () => {
+  const first = resetJobForRetry(
+    { id: "job-5", status: "error", kind: "evaluate", input: "x", startedAt: 100 },
+    { now: 200, separatorLabel: "sep" },
+  );
+  assert.equal(first.listAnchorAt, 100);
+  // 再次重试：锚点读原字段，不会被上一轮的 startedAt（200）顶掉
+  const second = resetJobForRetry({ ...first, status: "error" }, { now: 300, separatorLabel: "sep" });
+  assert.equal(second.listAnchorAt, 100);
+  // 旧卡没有 startedAt：退化为本次时刻，至少不产生 NaN 排序
+  const legacy = resetJobForRetry({ id: "job-6", status: "error", kind: "evaluate", input: "x" }, { now: 400, separatorLabel: "sep" });
+  assert.equal(legacy.listAnchorAt, 400);
 });
 
 test("resetJobForRetry：attempt 从 3 续到 4；steps 缺失时从空数组起", () => {
