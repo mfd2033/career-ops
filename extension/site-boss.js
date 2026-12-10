@@ -8,7 +8,9 @@
 (function () {
   "use strict";
 
-  const C = window.__careerExtCore;
+  // 惰性引用 core：前导声明避免 node 测试（无 window）加载即崩；浏览器分支 init
+  // 前赋值，用时必已就位。
+  let C = null;
 
   // BOSS /web/geek/jobs list card container. The job-name anchor sits in
   // DIV.job-title > DIV.job-info > LI.job-card-box (older .job-card-wrapper is
@@ -217,13 +219,12 @@
   }
 
   /**
-   * 解析详情页 HTML → { title, text }。desc 取职位描述区（.job-sec-text 为主）；
+   * 解析详情页 HTML / 文档 → { title, text }。desc 取职位描述区（.job-sec-text 为主）；
    * 不足 80 字视为没抓到（多半是验证页/骨架页），此时 text 只剩标题+薪资，
    * 由 fetchCardJd 按长度判失败 —— 这里不抛错，便于区分「HTML 能读但没描述」
    * 与「网络就失败」两种成因，报错文案不同。
    */
-  function parseDetailHtml(html) {
-    const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
+  function readJdFromDoc(doc) {
     const pick = (sel) => {
       const el = doc.querySelector(sel);
       if (!el) return "";
@@ -238,6 +239,66 @@
     return { title, text: parts.filter(Boolean).join("\n").trim().slice(0, 12000) };
   }
 
+  function parseDetailHtml(html) {
+    return readJdFromDoc(new DOMParser().parseFromString(String(html || ""), "text/html"));
+  }
+
+  // BOSS 风控拦截页：连续站内 fetch 详情页约 5 次后，服务端 302 到
+  // /web/passport/zp/security.html（标题「请稍候 - BOSS直聘」，正文只是加载骨架）。
+  // 站内 fetch 不执行该页的挑战脚本，所以永远解析不出 JD —— 必须改走真实导航。
+  const SECURITY_CHALLENGE_PATH = "/web/passport/zp/security.html";
+
+  function isSecurityChallenge(res, html) {
+    const finalUrl = (res && res.url) || "";
+    if (String(finalUrl).indexOf(SECURITY_CHALLENGE_PATH) >= 0) return true;
+    // 页面标题在最前面；只嗅前 2KB，避免对整页 HTML 跑正则。
+    return /<title>\s*请稍候/.test(String(html || "").slice(0, 2000));
+  }
+
+  /**
+   * 用隐藏 iframe 打开详情页：真实导航会执行风控页的挑战脚本并自动跳回详情页，
+   * 随后从 iframe 文档里读 JD。轮询到描述出现即成功；超时/仍无描述则拒绝。
+   */
+  function loadJdViaIframe(url, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const frame = document.createElement("iframe");
+      frame.setAttribute("aria-hidden", "true");
+      frame.tabIndex = -1;
+      frame.style.cssText =
+        "position:fixed;left:-9999px;top:0;width:2px;height:2px;border:0;opacity:0;pointer-events:none;";
+      let pollId = null;
+      let timerId = null;
+      const cleanup = () => {
+        if (pollId) clearInterval(pollId);
+        if (timerId) clearTimeout(timerId);
+        frame.remove();
+      };
+      const succeed = (jd) => {
+        cleanup();
+        resolve(jd);
+      };
+      const giveUp = () => {
+        cleanup();
+        reject(new Error("详情页没返回职位描述（可能需要验证）"));
+      };
+      const tick = () => {
+        let doc = null;
+        try {
+          doc = frame.contentDocument;
+        } catch (err) {
+          doc = null; // 跨域兜底：读不到文档就继续等/超时
+        }
+        if (!doc || typeof doc.querySelector !== "function") return;
+        const jd = readJdFromDoc(doc);
+        if (jd.text.length >= 80) succeed(jd);
+      };
+      pollId = setInterval(tick, 400);
+      timerId = setTimeout(giveUp, timeoutMs || 15000);
+      frame.src = url;
+      (document.body || document.documentElement).appendChild(frame);
+    });
+  }
+
   /** 站内抓详情页并解析出 JD；失败一律抛带原因的 Error（调用方 toast）。 */
   async function fetchCardJd(url) {
     let res;
@@ -247,9 +308,14 @@
       throw new Error(`详情页抓取失败：${err && err.message ? err.message : err}`);
     }
     if (!res.ok) throw new Error(`详情页抓取失败：HTTP ${res.status}`);
-    const jd = parseDetailHtml(await res.text());
-    if (jd.text.length < 80) throw new Error("详情页没返回职位描述（可能需要验证）");
-    return jd;
+    const html = await res.text();
+    if (!isSecurityChallenge(res, html)) {
+      const jd = parseDetailHtml(html);
+      if (jd.text.length >= 80) return jd;
+      throw new Error("详情页没返回职位描述（可能需要验证）");
+    }
+    // 风控拦截页：站内 fetch 解不了挑战，改走隐藏 iframe 的真实导航。
+    return loadJdViaIframe(url);
   }
 
   const BOSS_SITE = {
@@ -280,5 +346,14 @@
     evaluateInlineJd: true,
   };
 
+  // 浏览器环境: 交给 core 启动站点注入; 非浏览器(node 单元测试)只导出纯函数/可桩
+  // 驱动的函数,不引用 window/document/location。
+  if (typeof window === "undefined" || !window.__careerExtCore) {
+    if (typeof module !== "undefined" && module.exports) {
+      module.exports = { readJdFromDoc, parseDetailHtml, isSecurityChallenge, loadJdViaIframe, fetchCardJd };
+    }
+    return;
+  }
+  C = window.__careerExtCore;
   C.init(BOSS_SITE);
 })();
