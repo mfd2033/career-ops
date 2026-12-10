@@ -38,11 +38,12 @@ test("批量条条体常显：不再被勾选集条件渲染，槽位 hint 退�
   );
 });
 
-test("零勾选时四个动作一律置灰（重新评估 / 批量体检 / 批量跳过 / 清除选择）", () => {
-  // 计数位先说清「未选择」，四个按钮再共用同一口径的 disabled 判定。
+test("零勾选时五个控件一律置灰（重新评估 / 批量体检 / 批量改状态 / 批量跳过 / 清除选择）", () => {
+  // 计数位先说清「未选择」，五个控件（含 2026-12-10 新增的批量改状态下拉）再共用
+  // 同一口径的 disabled 判定。
   assert.match(CODE, /t\("pipeline\.batchNoneSelected"\)/);
   const gated = CODE.match(/disabled=\{[^}]*\bneedSelection\b[^}]*\}/g) ?? [];
-  assert.equal(gated.length, 4, `应有 4 个按钮的 disabled 挂上 needSelection，实得 ${gated.length} 个`);
+  assert.equal(gated.length, 5, `应有 5 个控件的 disabled 挂上 needSelection，实得 ${gated.length} 个`);
 });
 
 test("i18n：batchNoneSelected / batchNeedSelection 中英成对，且退役的 batchHint* 不再被引用", () => {
@@ -54,5 +55,37 @@ test("i18n：batchNoneSelected / batchNeedSelection 中英成对，且退役的 
   for (const key of ["pipeline.batchHint", "pipeline.batchHintEvaluated"]) {
     assert.doesNotMatch(DICT, new RegExp(`"${key}":`), `${key} 已随常显改动退役，不应留在字典里`);
     assert.doesNotMatch(CODE, new RegExp(`t\\("${key}"\\)`), `${key} 不应再被组件引用`);
+  }
+});
+
+// 批量改状态（2026-12-10）：入口只在「已评估」tab、候选取规范状态闭集、写入走同一条
+// /api/status、失败项保留勾选。组件无渲染测试基建，这里钉的是结构事实。
+test("批量改状态：仅 EVALUATED tab，候选取 CANONICAL_STATES，写入走 /api/status", () => {
+  assert.match(CODE, /from "@\/lib\/format"/);
+  assert.match(CODE, /\bCANONICAL_STATES\b/);
+  assert.match(CODE, /CANONICAL_STATES\.map/);
+  assert.match(CODE, /t\("pipeline\.batchStatusAria"\)/);
+  assert.match(CODE, /fetch\("\/api\/status", \{/);
+  // 失败行留在勾选集里，重试只需再选一次目标状态
+  assert.match(CODE, /setSelected\(new Set\(failedRows\)\)/);
+  // 确认框复用「先确认再批量写」的既有纪律
+  assert.match(CODE, /t\("pipeline\.batchStatusConfirmTitle"/);
+});
+
+test("i18n：批量改状态文案中英成对", () => {
+  for (const key of [
+    "pipeline.batchStatusPlaceholder",
+    "pipeline.batchStatusAria",
+    "pipeline.batchStatusTitle",
+    "pipeline.batchStatusConfirmTitle",
+    "pipeline.batchStatusConfirm",
+    "pipeline.batchStatusCancel",
+    "pipeline.batchStatusGo",
+    "pipeline.batchStatusWriting",
+    "pipeline.batchStatusPartial",
+    "pipeline.batchStatusFailed",
+  ]) {
+    const hits = DICT.match(new RegExp(`"${key}":`, "g")) ?? [];
+    assert.equal(hits.length, 2, `${key} 必须在 en/zh 两份字典各有一处`);
   }
 });

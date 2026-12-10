@@ -11,7 +11,9 @@ import { CompanyLogo } from "@/components/company-logo";
 import { RowSlot } from "@/components/row-slot";
 // 投递时机常驻条（Kaneo CO-44 / ADR-0085）：把三平台黄金时间矩阵变成页头一句建议。
 import { DeliveryTimeHint, LEVEL_TONE } from "@/components/delivery-time-hint";
-import { canonStatus, fmtDuration, scoreTone, statusDot, checkupTone } from "@/lib/format";
+import { canonStatus, fmtDuration, scoreTone, statusDot, checkupTone, CANONICAL_STATES } from "@/lib/format";
+// 批量改状态的失败文案沿用单选写回的同一套映射（ADR-0036）：不猜原因，能说清就说清。
+import { describeStatusWriteError, offlineStatusWriteError } from "@/lib/status-write-error.mjs";
 import type { CheckupEntry } from "@/lib/format";
 import { CHECKUP_RISK_LABELS } from "@/lib/company-checkups.mjs";
 import { orderApplications, buildContextQuery, countSelectedOffView, defaultPipelineTab } from "@/lib/pipeline-order.mjs";
@@ -412,6 +414,8 @@ export function PipelineView({
   // 链接/导航（ADR-0062 增补），否则又回到「点哪都跳」的错觉。行内的原生 checkbox 与
   // 公司名真链接各自保留手型，不在本规则约束内。可勾选线索靠 hover 底色，不靠光标。
   const toggleRow = useCallback((n: string) => {
+    // 上一批的回执只对那一批成立；勾选一变就撤掉，避免旧失败数挂在新选择上。
+    setStatusResult(null);
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(n)) next.delete(n);
@@ -451,6 +455,80 @@ export function PipelineView({
       setSkipBusy(false);
     }
   }, [selected, skipBusy, router, t]);
+
+  // Batch status change (EVALUATED tab only): pick a canonical target, confirm, then
+  // write row by row. Same serial-POST discipline as batch skip — concurrent writes
+  // fight over the tracker lock. Failed rows stay selected, so retrying is just
+  // picking the target again; successes are cleared (they leave this tab on refresh).
+  const [statusTarget, setStatusTarget] = useState<string>("");
+  const [statusConfirmOpen, setStatusConfirmOpen] = useState(false);
+  const [statusBusy, setStatusBusy] = useState(false);
+  const [statusResult, setStatusResult] = useState<{ ok: number; failed: number; status: string; detail: string } | null>(null);
+  const requestStatusChange = useCallback(
+    (target: string) => {
+      if (!target || selected.size === 0 || statusBusy) return;
+      setStatusResult(null);
+      setStatusTarget(target);
+      setStatusConfirmOpen(true);
+    },
+    [selected.size, statusBusy],
+  );
+  const cancelStatusChange = useCallback(() => {
+    setStatusConfirmOpen(false);
+    setStatusTarget("");
+  }, []);
+  const applyStatusSelected = useCallback(async () => {
+    if (!statusTarget || selected.size === 0 || statusBusy) return;
+    const targets = [...selected];
+    const target = statusTarget;
+    setStatusConfirmOpen(false);
+    setStatusBusy(true);
+    let ok = 0;
+    const failedRows: string[] = [];
+    // 第一条失败原因就够定位问题：批量里每行可能撞同一种失败（锁、行号重复、
+    // 服务未起），逐行堆同一句只会把条体撑爆。
+    let detail = "";
+    try {
+      for (const n of targets) {
+        try {
+          const res = await fetch("/api/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ n, status: target }),
+          });
+          if (!res.ok) {
+            const err = describeStatusWriteError(res.status, await res.json().catch(() => null));
+            if (!detail) detail = t(err.key, err.detail ? { detail: err.detail } : undefined);
+            failedRows.push(n);
+            continue;
+          }
+          ok += 1;
+        } catch {
+          const err = offlineStatusWriteError();
+          if (!detail) detail = t(err.key);
+          failedRows.push(n);
+        }
+      }
+      router.refresh();
+      setSelected(new Set(failedRows));
+      setStatusTarget("");
+      if (failedRows.length > 0) setStatusResult({ ok, failed: failedRows.length, status: target, detail });
+    } finally {
+      setStatusBusy(false);
+    }
+  }, [statusTarget, selected, statusBusy, router, t]);
+  // 失败回执一次算好，正文与悬停 title 共用——条体用 truncate 截断，全文不能被丢掉。
+  const statusResultText = statusResult
+    ? statusResult.ok > 0
+      ? t("pipeline.batchStatusPartial", {
+          ok: statusResult.ok,
+          total: statusResult.ok + statusResult.failed,
+          status: statusLabel(statusResult.status),
+          failed: statusResult.failed,
+          detail: statusResult.detail,
+        })
+      : t("pipeline.batchStatusFailed", { failed: statusResult.failed, detail: statusResult.detail })
+    : "";
 
   return (
     /* 内容区宽度自适应（ADR-0065）：外层不设 mx-auto/max-w，铺满左侧栏右侧的全部可用宽度
@@ -574,6 +652,18 @@ export function PipelineView({
             {selectedOffView > 0 && (
               <span className="min-w-0 truncate text-muted">{t("pipeline.batchOffView", { count: selectedOffView })}</span>
             )}
+            {/* 批量改状态的进度与失败回执（2026-12-10）：成功项已离开本 tab，失败项
+                留在勾选集里，这条回执是唯一能说明「哪几项没写进去、为什么」的地方。 */}
+            {statusBusy && (
+              <span className="inline-flex shrink-0 items-center gap-1 text-muted">
+                <Loader2 className="size-3 animate-spin" /> {t("pipeline.batchStatusWriting", { count: selected.size })}
+              </span>
+            )}
+            {statusResult && !statusBusy && (
+              <span className="min-w-0 truncate font-medium text-red-600 dark:text-red-400" role="alert" title={statusResultText}>
+                {statusResultText}
+              </span>
+            )}
             {needSelection
               ? null
               : urlMapLoading ? (
@@ -607,6 +697,24 @@ export function PipelineView({
                 >
                   <HeartPulse className="size-3.5" /> {t("pipeline.batchCheckup", { count: selected.size })}
                 </button>
+                {/* 批量改状态（2026-12-10）：普通控件用 md 档圆角（DESIGN.md：
+                    全圆胶囊只给首页主行动与快速评估条），与同条既有按钮的胶囊
+                    形态属历史偏差，不在本次范围内改动。 */}
+                <select
+                  aria-label={t("pipeline.batchStatusAria")}
+                  value={statusTarget}
+                  onChange={(e) => requestStatusChange(e.target.value)}
+                  disabled={needSelection || statusBusy}
+                  title={needSelection ? t("pipeline.batchNeedSelection") : t("pipeline.batchStatusTitle", { count: selected.size })}
+                  className="inline-flex shrink-0 cursor-pointer rounded-md border border-border bg-surface px-2.5 py-1 text-xs text-muted outline-none transition-colors hover:border-brand/50 hover:text-foreground focus:border-brand/50 focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
+                >
+                  <option value="">{t("pipeline.batchStatusPlaceholder")}</option>
+                  {CANONICAL_STATES.map((s) => (
+                    <option key={s} value={s}>
+                      {t(`pipeline.status.${s.toLowerCase()}`)}
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   onClick={requestSkip}
@@ -620,7 +728,10 @@ export function PipelineView({
             )}
             <button
               type="button"
-              onClick={() => setSelected(new Set())}
+              onClick={() => {
+                setSelected(new Set());
+                setStatusResult(null);
+              }}
               disabled={needSelection}
               className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2.5 py-1 text-muted transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
             >
@@ -655,6 +766,7 @@ export function PipelineView({
                     type="checkbox"
                     aria-label={t("pipeline.batchSelectAll")}
                     onChange={(e) => {
+                      setStatusResult(null);
                       const next = new Set(selected);
                       if (e.target.checked) filtered.forEach((r) => next.add(r.n));
                       else filtered.forEach((r) => next.delete(r.n));
@@ -775,6 +887,35 @@ export function PipelineView({
                 className="rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
               >
                 {t("pipeline.batchSkipGo")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* 批量改状态确认弹窗（2026-12-10）：与批量跳过同基底、同理由——一次写多行，
+          先把目标状态和影响面说清。 */}
+      {statusConfirmOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-sm rounded-2xl border border-border bg-surface p-5 shadow-xl">
+            <h3 className="font-display text-base">{t("pipeline.batchStatusConfirmTitle", { count: selected.size })}</h3>
+            <p className="mt-2 text-sm text-muted">
+              {t("pipeline.batchStatusConfirm", { count: selected.size, status: statusLabel(statusTarget) })}
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={cancelStatusChange}
+                className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted hover:text-foreground"
+              >
+                {t("pipeline.batchStatusCancel")}
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={applyStatusSelected}
+                className="rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
+              >
+                {t("pipeline.batchStatusGo")}
               </button>
             </div>
           </div>

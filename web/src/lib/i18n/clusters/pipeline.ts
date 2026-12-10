@@ -249,6 +249,19 @@ export const en: Dict = {
   "pipeline.batchCheckup": "Check up {count}",
   "pipeline.batchCheckupTitle": "Run a company checkup for each of the {count} selected (max {max} per batch) — headless workers, progress on /jobs",
   "pipeline.batchCheckupTooMany": "Too many selected — a checkup batch runs at most {max} companies",
+  // ── Batch status change (EVALUATED tab, 2026-12-10) ──
+  // Same blast-radius treatment as batch skip: pick a target, then confirm before
+  // any write. Failed rows stay checked so a retry is just picking the status again.
+  "pipeline.batchStatusPlaceholder": "Change status…",
+  "pipeline.batchStatusAria": "Change the status of the selected rows",
+  "pipeline.batchStatusTitle": "Set the status of the {count} selected rows",
+  "pipeline.batchStatusConfirmTitle": "Change {count} statuses",
+  "pipeline.batchStatusConfirm": "Set all {count} selected rows to “{status}”? They will leave the Evaluated tab.",
+  "pipeline.batchStatusCancel": "Cancel",
+  "pipeline.batchStatusGo": "Confirm",
+  "pipeline.batchStatusWriting": "Writing {count}…",
+  "pipeline.batchStatusPartial": "{ok} of {total} changed to “{status}” · {failed} failed: {detail}",
+  "pipeline.batchStatusFailed": "Nothing changed for the {failed} rows: {detail}",
   "pipeline.suggestCheckup": "Suggest checkup",
   "pipeline.suggestCheckupTitle": "Meets the ADR-0025 checkup criteria (score ≥ 4.0 or a Block-G warning) and has no checkup record yet — select it to batch-check-up. A hint only, never automatic.",
 
@@ -546,6 +559,17 @@ export const zh: Dict = {
   "pipeline.batchCheckup": "批量体检 {count} 项",
   "pipeline.batchCheckupTitle": "对所选 {count} 家公司逐一运行公司体检（每批最多 {max} 家）——无头 worker 执行，进度见 /jobs",
   "pipeline.batchCheckupTooMany": "勾选过多——单批体检最多 {max} 家",
+  // ── 批量改状态（仅「已评估」tab，2026-12-10） ──
+  "pipeline.batchStatusPlaceholder": "改状态…",
+  "pipeline.batchStatusAria": "批量修改所选行的状态",
+  "pipeline.batchStatusTitle": "修改所选 {count} 项的状态",
+  "pipeline.batchStatusConfirmTitle": "修改 {count} 项状态",
+  "pipeline.batchStatusConfirm": "将所选 {count} 项统一改为「{status}」？改完这些行会离开「已评估」标签页。",
+  "pipeline.batchStatusCancel": "取消",
+  "pipeline.batchStatusGo": "确认修改",
+  "pipeline.batchStatusWriting": "正在写入 {count} 项…",
+  "pipeline.batchStatusPartial": "{total} 项中 {ok} 项已改为「{status}」，{failed} 项失败：{detail}",
+  "pipeline.batchStatusFailed": "{failed} 项都没改成：{detail}",
   "pipeline.suggestCheckup": "建议体检",
   "pipeline.suggestCheckupTitle": "符合体检建议口径（score≥4.0 或 Block G ⚠）且尚无体检记录——可勾选后批量体检。仅提示，不做任何自动决策。",
 
