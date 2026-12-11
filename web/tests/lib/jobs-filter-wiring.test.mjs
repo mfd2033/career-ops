@@ -46,6 +46,15 @@ test("旧失败剔除：合并排序后先过 filterSupersededFailures，计数�
   assert.ok(drop > 0 && count > drop && buckets > drop, "剔除顺序必须早于计数与分段过滤");
 });
 
+test("职位链接去重：同一链接只留最新一张，去重同样早于计数与分段过滤", () => {
+  assert.match(PAGE_CODE, /from "@\/lib\/jobs-filter\.mjs"/);
+  assert.match(PAGE_CODE, /filterDuplicatePostingLinks\(/);
+  const dedupe = PAGE_CODE.indexOf("filterDuplicatePostingLinks(");
+  const drop = PAGE_CODE.indexOf("filterSupersededFailures(");
+  const count = PAGE_CODE.indexOf("jobFilterCounts(merged)");
+  assert.ok(dedupe > 0 && dedupe < drop && count > drop, "去重必须包住旧失败剔除，并早于计数");
+});
+
 test("批量条：常显挂载，可勾选集合复用 retryableJobIds（不重判 canRetryJob）", () => {
   assert.match(PAGE_CODE, /<BatchRetryBar/);
   // 条体只按 receipt / 勾选态分支，不按「有没有选中」条件渲染（常显）。

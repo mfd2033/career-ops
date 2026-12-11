@@ -22,9 +22,16 @@
  * 只要后面又跑过（排队 / 进行中 / 已完成 / 再次失败），旧失败卡就从列表剔除
  * （ADR-0103 修订 2）。批量父卡不参与：台账 input 是「首个 URL + 数量」，scoped
  * 重试后会变，按它比对会误伤别的批次。
+ *
+ * 修订 3 再把这条口径推广到「职位链接重复」：同一个职位链接被重复评估时只留
+ * 最新一张卡，被覆盖的旧卡不论状态都从列表剔除（ADR-0103 修订 3）。唯一的例外
+ * 是「成功卡不隐藏」——最新一次失败时，组里最新那张已完成卡也留着，报告号入口
+ * 不该因为一次失败的重复评估而消失。去重只作用于单条评估（kind=evaluate 且
+ * input 是一条职位 URL），PDF / 体检按编号的旧口径不变。
  */
 
 import { BATCH_JOB_KINDS, canRetryJob } from "./job-retry.mjs";
+import { jobPostingUrl } from "./job-posting-url.mjs";
 
 /** 筛选段清单——顺序即页面分段控件的顺序。 */
 export const JOB_FILTER_BUCKETS = Object.freeze(["all", "active", "failed", "done"]);
@@ -211,6 +218,88 @@ export function supersededFailureIds(jobs) {
 export function filterSupersededFailures(jobs) {
   const list = Array.isArray(jobs) ? jobs : [];
   const stale = supersededFailureIds(list);
+  if (stale.size === 0) return list;
+  return list.filter((job) => !stale.has(String(job?.id)));
+}
+
+/**
+ * 一张卡的「职位链接」去重键。只有单条评估（kind=evaluate）且 input 恰好是
+ * 一条可打开的 http(s) URL 时才有链接；批量卡（input 是多行清单）、PDF / 体检
+ * （input 是编号）、fix-portal（公司名）一律返回 null，不参与链接去重。
+ *
+ * 链接按 origin + pathname 归一：招聘站的查询串全是追踪参数，同一职位每次抓取
+ * 都不同，按完整串比对会把同一职位认成两个（与 ADR-0103 修订 2 同口径）。
+ * @param {{ kind?: string, input?: string } | null | undefined} job
+ * @returns {string | null}
+ */
+export function postingLinkKey(job) {
+  if (job?.kind !== "evaluate") return null;
+  const url = jobPostingUrl(job.input);
+  return url ? identityInput(url) : null;
+}
+
+/**
+ * 列表排序键（与 /jobs 合并排序同口径）：listAnchorAt 优先，其次 startedAt。
+ * 缺时间按 0（最老），保证「最新」的判定和用户看到的顺序一致。
+ */
+function listOrderAt(job) {
+  const t = job?.listAnchorAt ?? job?.startedAt;
+  return typeof t === "number" && Number.isFinite(t) ? t : 0;
+}
+
+/**
+ * 被同一职位链接的更新评估覆盖的旧卡 id 集合（ADR-0103 修订 3）。
+ *
+ * 同一个职位链接重复评估时只留最新一张：更旧的卡不论 done / error / running
+ * 一律剔除——「全部」与各分段读同一份结果，不会出现同一职位两条记录。
+ *
+ * 例外是「成功卡不隐藏」：最新那张是 error 时，组里最新的已完成卡也留着。
+ * 一次失败的重复评估不该把上一轮的报告号入口一起抹掉；此时列表里最多两条
+ * （最新失败 + 最新完成），其余更旧的仍然剔除。
+ * @param {Array<Record<string, unknown>>} jobs 已按最新在前的顺序排好的合并列表
+ * @returns {Set<string>}
+ */
+export function duplicatePostingLinkIds(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  /** @type {Map<string, Array<Record<string, unknown>>>} */
+  const groups = new Map();
+  for (const job of list) {
+    const key = postingLinkKey(job);
+    if (!key) continue;
+    const group = groups.get(key);
+    if (group) group.push(job);
+    else groups.set(key, [job]);
+  }
+  /** @type {Set<string>} */
+  const stale = new Set();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    // 同刻并列时保留列表靠前那张（`>` 而非 `>=`），与页面排序一致。
+    const newest = group.reduce((a, b) => (listOrderAt(b) > listOrderAt(a) ? b : a));
+    for (const job of group) {
+      if (job === newest || typeof job?.id !== "string") continue;
+      stale.add(job.id);
+    }
+    if (newest?.status === "error") {
+      const done = group.filter((job) => job?.status === "done");
+      if (done.length > 0) {
+        const newestDone = done.reduce((a, b) => (listOrderAt(b) > listOrderAt(a) ? b : a));
+        if (typeof newestDone?.id === "string") stale.delete(newestDone.id);
+      }
+    }
+  }
+  return stale;
+}
+
+/**
+ * 剔除同一职位链接下被更新评估覆盖的旧卡。无重复时原引用返回（与
+ * filterSupersededFailures 同口径，避免多造一份数组）。
+ * @param {Array<Record<string, unknown>>} jobs
+ * @returns {Array<Record<string, unknown>>}
+ */
+export function filterDuplicatePostingLinks(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const stale = duplicatePostingLinkIds(list);
   if (stale.size === 0) return list;
   return list.filter((job) => !stale.has(String(job?.id)));
 }

@@ -7,11 +7,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   JOB_FILTER_BUCKETS,
+  duplicatePostingLinkIds,
+  filterDuplicatePostingLinks,
   filterJobsByBucket,
   filterSupersededFailures,
   jobFilterBucket,
   jobFilterCounts,
   jobIdentityKey,
+  postingLinkKey,
   retryableJobIds,
   shiftRangeIds,
   supersededFailureIds,
@@ -240,6 +243,80 @@ test("filterSupersededFailures：无过期失败时原引用返回；入参缺�
 
 test("剔除旧失败后四段计数仍然自洽", () => {
   const jobs = filterSupersededFailures([failedRun("old-fail"), doneRun("new-done"), running]);
+  const counts = jobFilterCounts(jobs);
+  assert.deepEqual(counts, { all: 2, active: 1, failed: 0, done: 1 });
+  assert.equal(counts.active + counts.failed + counts.done, counts.all);
+});
+
+// —— ADR-0103 修订 3：同一职位链接只留最新一张卡 ——
+// doneRun / failedRun 的 input 是同一职位路径（查询串不同），正好代表重复评估。
+
+test("postingLinkKey：只认单条评估卡的职位链接，按 origin+pathname 归一", () => {
+  assert.equal(postingLinkKey(failedRun("e1")), "https://www.zhipin.com/job_detail/abc.html");
+  assert.equal(postingLinkKey(doneRun("d1")), postingLinkKey(failedRun("e1")));
+  // 批量清单、其它 kind、非 URL 的 input 都不算职位链接。
+  assert.equal(postingLinkKey({ kind: "evaluate", input: "https://a/1\nhttps://b/2" }), null);
+  assert.equal(postingLinkKey({ kind: "batch-evaluate", input: "https://a/1" }), null);
+  assert.equal(postingLinkKey({ kind: "pdf", input: "1093" }), null);
+  assert.equal(postingLinkKey({ kind: "evaluate", input: "1093" }), null);
+  assert.equal(postingLinkKey(null), null);
+});
+
+test("重复评估两次都完成 → 只留最新那张", () => {
+  const jobs = [doneRun("new-done", { startedAt: 300 }), doneRun("old-done", { startedAt: 1 })];
+  assert.deepEqual([...duplicatePostingLinkIds(jobs)], ["old-done"]);
+  assert.deepEqual(filterDuplicatePostingLinks(jobs).map((j) => j.id), ["new-done"]);
+});
+
+test("旧失败 + 新完成 → 只留新的完成卡（与修订 2 结果一致）", () => {
+  const jobs = [doneRun("new-done"), failedRun("old-fail")];
+  assert.deepEqual(filterDuplicatePostingLinks(jobs).map((j) => j.id), ["new-done"]);
+});
+
+test("旧完成 + 新失败 → 成功卡不隐藏：两条都留，报告号入口不丢", () => {
+  const jobs = [failedRun("new-fail"), doneRun("old-done", { startedAt: 1, endedAt: 2 })];
+  assert.deepEqual(duplicatePostingLinkIds(jobs).size, 0);
+  assert.deepEqual(filterDuplicatePostingLinks(jobs).map((j) => j.id), ["new-fail", "old-done"]);
+});
+
+test("只保留最新的完成卡：最新失败时，更旧的旧完成卡仍然剔除", () => {
+  const jobs = [
+    failedRun("new-fail"),
+    doneRun("mid-done", { startedAt: 5, endedAt: 6 }),
+    doneRun("old-done", { startedAt: 1, endedAt: 2 }),
+  ];
+  assert.deepEqual(filterDuplicatePostingLinks(jobs).map((j) => j.id), ["new-fail", "mid-done"]);
+});
+
+test("最新那张是进行中/排队 → 旧卡照常剔除（最新记录代表当前状态）", () => {
+  for (const status of ["running", "queued"]) {
+    const jobs = [doneRun("new-run", { status, startedAt: 300 }), doneRun("old-done", { startedAt: 1 })];
+    assert.deepEqual(filterDuplicatePostingLinks(jobs).map((j) => j.id), ["new-run"], status);
+  }
+});
+
+test("不同职位链接 / 不同 kind 的同一 URL 不互删", () => {
+  const other = doneRun("other", { input: "https://www.zhipin.com/job_detail/xyz.html" });
+  const asPdf = doneRun("pdf", { kind: "pdf", input: "https://www.zhipin.com/job_detail/abc.html" });
+  const jobs = [doneRun("new-done"), doneRun("old-done", { startedAt: 1 }), other, asPdf];
+  assert.deepEqual(filterDuplicatePostingLinks(jobs).map((j) => j.id), ["new-done", "other", "pdf"]);
+});
+
+test("时间并列时保留列表靠前那张；无重复时原引用返回", () => {
+  const top = doneRun("top", { startedAt: 10 });
+  const same = doneRun("same", { startedAt: 10 });
+  assert.deepEqual(filterDuplicatePostingLinks([top, same]).map((j) => j.id), ["top"]);
+  const single = [failedRun("only-fail")];
+  assert.equal(filterDuplicatePostingLinks(single), single);
+  assert.deepEqual(filterDuplicatePostingLinks(undefined), []);
+});
+
+test("按链接去重后四段计数仍然自洽", () => {
+  const jobs = filterDuplicatePostingLinks([
+    doneRun("new-done"),
+    doneRun("old-done", { startedAt: 1 }),
+    running,
+  ]);
   const counts = jobFilterCounts(jobs);
   assert.deepEqual(counts, { all: 2, active: 1, failed: 0, done: 1 });
   assert.equal(counts.active + counts.failed + counts.done, counts.all);
