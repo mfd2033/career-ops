@@ -219,10 +219,13 @@
   }
 
   /**
-   * 解析详情页 HTML / 文档 → { title, text }。desc 取职位描述区（.job-sec-text 为主）；
-   * 不足 80 字视为没抓到（多半是验证页/骨架页），此时 text 只剩标题+薪资，
-   * 由 fetchCardJd 按长度判失败 —— 这里不抛错，便于区分「HTML 能读但没描述」
-   * 与「网络就失败」两种成因，报错文案不同。
+   * 解析详情页 HTML / 文档 → { title, text, hasDesc }。desc 取职位描述区（.job-sec-text
+   * 为主）。**判定依据是「desc 元素在不在、有没有内容」，不是字数** —— BOSS 上存在
+   * 只有一两句话的岗位（实证：某岗位正文 33 字「全栈开发工程师。我们自己要做一个投标
+   * 自动化软件，有能力的直接联系。」），按字数判会被误当成没抓到而弹「详情页没返回
+   * 职位描述（可能需要验证）」。真没描述（风控页/已下线页）时 desc 为空串，
+   * hasDesc=false，由 fetchCardJd 按空判失败 —— 这里不抛错，便于区分「HTML 能读但没
+   * 描述」与「网络就失败」两种成因，报错文案不同。
    */
   function readJdFromDoc(doc) {
     const pick = (sel) => {
@@ -233,10 +236,15 @@
     const title = pick("h1, .job-banner .name h1, [class*='job-name']");
     const price = pick(".job-banner .salary, [class*='job-salary'], [class*='salary']");
     const desc = pick(".job-sec-text, .job-detail-section .text, [class*='job-sec'] .text");
+    const hasDesc = desc.length > 0;
     const parts = [title];
     if (price) parts.push(price);
-    if (desc.length >= 80) parts.push(desc);
-    return { title, text: parts.filter(Boolean).join("\n").trim().slice(0, 12000) };
+    if (hasDesc) parts.push(desc);
+    return {
+      title,
+      text: parts.filter(Boolean).join("\n").trim().slice(0, 12000),
+      hasDesc,
+    };
   }
 
   function parseDetailHtml(html) {
@@ -290,7 +298,8 @@
         }
         if (!doc || typeof doc.querySelector !== "function") return;
         const jd = readJdFromDoc(doc);
-        if (jd.text.length >= 80) succeed(jd);
+        // 与 fetchCardJd 同一条判据：拿到描述区就算成功，短正文也是真职位。
+        if (jd.hasDesc || jd.text.length >= 80) succeed(jd);
       };
       pollId = setInterval(tick, 400);
       timerId = setTimeout(giveUp, timeoutMs || 15000);
@@ -311,7 +320,8 @@
     const html = await res.text();
     if (!isSecurityChallenge(res, html)) {
       const jd = parseDetailHtml(html);
-      if (jd.text.length >= 80) return jd;
+      // 描述区存在即成功：BOSS 有正文只有几十个字的岗位，按字数判会把它们当失败。
+      if (jd.hasDesc || jd.text.length >= 80) return jd;
       throw new Error("详情页没返回职位描述（可能需要验证）");
     }
     // 风控拦截页：站内 fetch 解不了挑战，改走隐藏 iframe 的真实导航。
