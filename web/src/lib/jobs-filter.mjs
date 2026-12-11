@@ -15,9 +15,16 @@
  *
  * 可勾选性不在这里重判：直接复用 `canRetryJob`（ADR-0061/0095 的唯一判定），
  * 否则「全选」与实际能派发的集合必然分叉。
+ *
+ * 台账是逐次 run 的记录，列表是逐任务的卡片（ADR-0061 原卡复用）：一次评估失败
+ * 后又被重试，旧 run 的台账行仍会作为 ledger-only 卡出现，status 还是 error。
+ * 那是「已过期的失败」，不是还要处理的失败——同一身份（kind + 规范化 input）
+ * 只要后面又跑过（排队 / 进行中 / 已完成 / 再次失败），旧失败卡就从列表剔除
+ * （ADR-0103 修订 2）。批量父卡不参与：台账 input 是「首个 URL + 数量」，scoped
+ * 重试后会变，按它比对会误伤别的批次。
  */
 
-import { canRetryJob } from "./job-retry.mjs";
+import { BATCH_JOB_KINDS, canRetryJob } from "./job-retry.mjs";
 
 /** 筛选段清单——顺序即页面分段控件的顺序。 */
 export const JOB_FILTER_BUCKETS = Object.freeze(["all", "active", "failed", "done"]);
@@ -112,4 +119,98 @@ export function shiftRangeIds(jobs, anchorId, targetId) {
   const lo = Math.min(from, to);
   const hi = Math.max(from, to);
   return candidates.slice(lo, hi + 1);
+}
+
+const HTTP_URL = /^https?:\/\//i;
+
+/**
+ * 身份比对用的 input：URL 只取 origin + pathname。
+ *
+ * 招聘站的查询串全是追踪参数（zhipin 的 securityId、liepin 的 pgRef、zhaopin
+ * 的 refcode…），同一职位每次抓取都不同；按完整串比对会把一次评估认成两次，
+ * 旧失败卡永远剔不掉。职位标识在这些站点都在路径里。非 URL 的 input（体检号、
+ * 报告号、公司名）本来就是身份本身，用原文比对。
+ * @param {string} input
+ * @returns {string}
+ */
+function identityInput(input) {
+  const raw = input.trim();
+  if (!HTTP_URL.test(raw)) return raw;
+  try {
+    const url = new URL(raw);
+    return `${url.origin.toLowerCase()}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * 一张卡的身份键：`kind|规范化 input`。返回 null = 不参与过期失败剔除。
+ *
+ * 批量父卡（batch-evaluate / batch-checkup）排除：它们的 input 是「首个 URL +
+ * 数量」，ADR-0095 的 scoped 重试只跑失败子项，首个 URL 可能被跳过，重试前后
+ * 对不上；拿它比对会误伤另一个批次（ADR-0103 修订 2 决策 4）。
+ * @param {{ kind?: string, input?: string } | null | undefined} job
+ * @returns {string | null}
+ */
+export function jobIdentityKey(job) {
+  const kind = job?.kind;
+  if (typeof kind !== "string" || kind.length === 0) return null;
+  if (BATCH_JOB_KINDS.includes(kind)) return null;
+  const input = job.input;
+  if (typeof input !== "string" || input.trim().length === 0) return null;
+  return `${kind}|${identityInput(input)}`;
+}
+
+/** 卡片落终态/起跑的时刻，用于判「谁更晚」；缺失按 0（最老）。 */
+function attemptAt(job) {
+  const t = job?.endedAt ?? job?.startedAt;
+  return typeof t === "number" && Number.isFinite(t) ? t : 0;
+}
+
+/**
+ * 已被后续尝试覆盖的失败卡 id 集合。
+ *
+ * 一条 `status=error` 的卡，只要同一身份下存在**更晚**的记录——排队中、进行中、
+ * 已完成、再次失败都算——就视为过期失败（ADR-0103 修订 2 决策 2）：重试一旦
+ * 发出，旧失败就不该继续挂在失败段（否则「全选重试」会为同一评估重复派发）。
+ * 失败证据由最新那张卡承载。
+ * @param {Array<Record<string, unknown>>} jobs 合并后的列表（本地卡 + 台账卡）
+ * @returns {Set<string>}
+ */
+export function supersededFailureIds(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  /** @type {Map<string, Array<Record<string, unknown>>>} */
+  const groups = new Map();
+  for (const job of list) {
+    const key = jobIdentityKey(job);
+    if (!key) continue;
+    const group = groups.get(key);
+    if (group) group.push(job);
+    else groups.set(key, [job]);
+  }
+  /** @type {Set<string>} */
+  const stale = new Set();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (const job of group) {
+      if (job?.status !== "error" || typeof job.id !== "string") continue;
+      const at = attemptAt(job);
+      if (group.some((other) => other !== job && attemptAt(other) > at)) stale.add(job.id);
+    }
+  }
+  return stale;
+}
+
+/**
+ * 从列表里剔掉已被后续尝试覆盖的失败卡。无过期失败时原引用返回（调用方是
+ * useMemo 里的排序结果，避免多造一份数组）。
+ * @param {Array<Record<string, unknown>>} jobs
+ * @returns {Array<Record<string, unknown>>}
+ */
+export function filterSupersededFailures(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const stale = supersededFailureIds(list);
+  if (stale.size === 0) return list;
+  return list.filter((job) => !stale.has(String(job?.id)));
 }

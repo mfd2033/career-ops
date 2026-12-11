@@ -8,10 +8,13 @@ import assert from "node:assert/strict";
 import {
   JOB_FILTER_BUCKETS,
   filterJobsByBucket,
+  filterSupersededFailures,
   jobFilterBucket,
   jobFilterCounts,
+  jobIdentityKey,
   retryableJobIds,
   shiftRangeIds,
+  supersededFailureIds,
   visibleSelectedIds,
 } from "../../src/lib/jobs-filter.mjs";
 
@@ -157,4 +160,87 @@ test("shiftRangeIds：没有锚点 / 锚点不在当前视图 → null，退化�
 test("shiftRangeIds：目标本身不可重试 → null（不可重试的卡没有复选框，也接不了 Shift）", () => {
   assert.equal(shiftRangeIds(shiftView, "s1", "s-block"), null);
   assert.deepEqual(retryableJobIds(shiftView), ["s1", "s2", "s3", "s4"]);
+});
+
+// —— ADR-0103 修订 2：失败后被重试的旧台账行不再算「失败」 ——
+// 台账逐 run 落盘，重试成功不会抹掉旧失败行；列表是逐任务投影，同一评估只该
+// 有一张卡（最新一次）。身份 = kind + 规范化 input（URL 丢查询串与 hash）。
+
+const failedRun = (id, extra = {}) => ({
+  id,
+  status: "error",
+  kind: "evaluate",
+  input: "https://www.zhipin.com/job_detail/abc.html?securityId=old",
+  startedAt: 100,
+  endedAt: 200,
+  ...extra,
+});
+const doneRun = (id, extra = {}) => ({
+  id,
+  status: "done",
+  kind: "evaluate",
+  input: "https://www.zhipin.com/job_detail/abc.html?securityId=new",
+  startedAt: 300,
+  endedAt: 400,
+  ...extra,
+});
+
+test("jobIdentityKey：URL 丢查询串与 hash，职位标识留在路径里", () => {
+  assert.equal(jobIdentityKey(failedRun("e1")), jobIdentityKey(doneRun("d1")));
+  assert.equal(jobIdentityKey(failedRun("e1")), "evaluate|https://www.zhipin.com/job_detail/abc.html");
+  assert.equal(jobIdentityKey({ kind: "pdf", input: " 1093 " }), "pdf|1093");
+  assert.equal(jobIdentityKey({ status: "error" }), null);
+  assert.equal(jobIdentityKey(null), null);
+});
+
+test("supersededFailureIds：同一职位失败后又成功（查询串不同）→ 旧失败卡过期", () => {
+  const jobs = [failedRun("old-fail"), doneRun("new-done")];
+  assert.deepEqual([...supersededFailureIds(jobs)], ["old-fail"]);
+  assert.deepEqual(filterSupersededFailures(jobs).map((j) => j.id), ["new-done"]);
+});
+
+test("supersededFailureIds：之后又跑过就算覆盖 — 进行中/排队/再次失败都剔旧失败", () => {
+  for (const status of ["running", "queued", "error"]) {
+    const jobs = [failedRun("old-fail"), doneRun("new-attempt", { status, endedAt: undefined, startedAt: 300 })];
+    assert.deepEqual(filterSupersededFailures(jobs).map((j) => j.id), ["new-attempt"], status);
+  }
+});
+
+test("supersededFailureIds：只有更早的成功 → 最新那次失败仍算失败", () => {
+  const jobs = [doneRun("old-done", { startedAt: 1, endedAt: 2 }), failedRun("new-fail")];
+  assert.deepEqual(filterSupersededFailures(jobs).map((j) => j.id), ["old-done", "new-fail"]);
+});
+
+test("supersededFailureIds：不同 kind 的同一 URL 不是同一次评估", () => {
+  const jobs = [failedRun("fail"), doneRun("done", { kind: "pdf", input: "https://www.zhipin.com/job_detail/abc.html" })];
+  assert.deepEqual(supersededFailureIds(jobs).size, 0);
+  assert.equal(filterSupersededFailures(jobs).length, 2);
+});
+
+test("supersededFailureIds：批量父卡不参与（input 是「首个 URL + 数量」，重试后会变）", () => {
+  const failedBatch = { id: "b1", status: "error", kind: "batch-evaluate", input: "https://x/1 +9", endedAt: 200 };
+  const doneBatch = { id: "b2", status: "done", kind: "batch-evaluate", input: "https://x/1 +3", endedAt: 400 };
+  assert.equal(jobIdentityKey(failedBatch), null);
+  assert.deepEqual(supersededFailureIds([failedBatch, doneBatch]).size, 0);
+});
+
+test("supersededFailureIds：非 URL 的单条任务（PDF 号 / 体检号）同样按身份比对", () => {
+  const jobs = [
+    { id: "pdf-fail", status: "error", kind: "pdf", input: "1093", startedAt: 10, endedAt: 20 },
+    { id: "pdf-done", status: "done", kind: "pdf", input: "1093", startedAt: 30, endedAt: 40 },
+  ];
+  assert.deepEqual(filterSupersededFailures(jobs).map((j) => j.id), ["pdf-done"]);
+});
+
+test("filterSupersededFailures：无过期失败时原引用返回；入参缺失不抛", () => {
+  const jobs = [failedRun("only-fail")];
+  assert.equal(filterSupersededFailures(jobs), jobs);
+  assert.deepEqual(filterSupersededFailures(undefined), []);
+});
+
+test("剔除旧失败后四段计数仍然自洽", () => {
+  const jobs = filterSupersededFailures([failedRun("old-fail"), doneRun("new-done"), running]);
+  const counts = jobFilterCounts(jobs);
+  assert.deepEqual(counts, { all: 2, active: 1, failed: 0, done: 1 });
+  assert.equal(counts.active + counts.failed + counts.done, counts.all);
 });

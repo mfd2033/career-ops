@@ -36,6 +36,16 @@ test("筛选：四段来自纯函数模块，选中态走 aria-pressed，状态�
   assert.doesNotMatch(PAGE_CODE, /useSearchParams|router\.replace/);
 });
 
+test("旧失败剔除：合并排序后先过 filterSupersededFailures，计数与列表同读这一份", () => {
+  // 失败后重试成功的旧台账行仍是 error，不剔掉会赖在失败段并被重复派发。
+  assert.match(PAGE_CODE, /filterSupersededFailures\(\s*\[\.\.\.jobs, \.\.\.ledgerOnlyJobs\]/);
+  // 剔除必须在 jobFilterCounts / filterJobsByBucket 之前，否则四段计数与列表各说各话。
+  const drop = PAGE_CODE.indexOf("filterSupersededFailures(");
+  const count = PAGE_CODE.indexOf("jobFilterCounts(merged)");
+  const buckets = PAGE_CODE.indexOf("filterJobsByBucket(merged, bucket)");
+  assert.ok(drop > 0 && count > drop && buckets > drop, "剔除顺序必须早于计数与分段过滤");
+});
+
 test("批量条：常显挂载，可勾选集合复用 retryableJobIds（不重判 canRetryJob）", () => {
   assert.match(PAGE_CODE, /<BatchRetryBar/);
   // 条体只按 receipt / 勾选态分支，不按「有没有选中」条件渲染（常显）。

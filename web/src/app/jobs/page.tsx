@@ -26,7 +26,7 @@ import { PostingLinkButton } from "@/components/jobs/posting-link-button";
 import { jobPostingUrl } from "@/lib/job-posting-url.mjs";
 import { canRetryJob } from "@/lib/job-retry.mjs";
 import { isStopped, jobStatusLabelKey } from "@/lib/job-stop.mjs";
-import { filterJobsByBucket, jobFilterCounts, retryableJobIds, shiftRangeIds } from "@/lib/jobs-filter.mjs";
+import { filterJobsByBucket, filterSupersededFailures, jobFilterCounts, retryableJobIds, shiftRangeIds } from "@/lib/jobs-filter.mjs";
 import type { Job, JobItem } from "@/components/jobs/job-store";
 
 /** ADR-0103 筛选段：顺序即分段控件顺序。 */
@@ -70,11 +70,16 @@ export default function JobsHistory() {
   // 排序用 listAnchorAt（首次进入列表的时刻）而非 startedAt：重试会刷新
   // startedAt，若照它排序，点一下重试卡片就跳回列表顶部，滚动位置看着像被
   // 拉走。锚点让重试卡留在当前行，滚动条不动。
+  // 合并后先剔掉「已被后续尝试覆盖」的旧失败卡（ADR-0103 修订 2）：失败后重试
+  // 成功，旧 run 的台账行仍是 error，不剔掉就会赖在失败段、还能再被批量重试派发
+  // 一次。计数与列表都读这一份，四段仍然互斥完备。
   const merged = useMemo(
     () =>
-      [...jobs, ...ledgerOnlyJobs].sort(
-        (a, b) => (b.listAnchorAt ?? b.startedAt) - (a.listAnchorAt ?? a.startedAt),
-      ),
+      filterSupersededFailures(
+        [...jobs, ...ledgerOnlyJobs].sort(
+          (a, b) => (b.listAnchorAt ?? b.startedAt) - (a.listAnchorAt ?? a.startedAt),
+        ),
+      ) as Job[],
     [jobs, ledgerOnlyJobs],
   );
   // 四段计数与列表共用同一份合并结果，页头总数与分段计数不会各说各话。
