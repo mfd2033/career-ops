@@ -26,7 +26,7 @@ import { PostingLinkButton } from "@/components/jobs/posting-link-button";
 import { jobPostingUrl } from "@/lib/job-posting-url.mjs";
 import { canRetryJob } from "@/lib/job-retry.mjs";
 import { isStopped, jobStatusLabelKey } from "@/lib/job-stop.mjs";
-import { filterJobsByBucket, jobFilterCounts, retryableJobIds } from "@/lib/jobs-filter.mjs";
+import { filterJobsByBucket, jobFilterCounts, retryableJobIds, shiftRangeIds } from "@/lib/jobs-filter.mjs";
 import type { Job, JobItem } from "@/components/jobs/job-store";
 
 /** ADR-0103 筛选段：顺序即分段控件顺序。 */
@@ -57,6 +57,9 @@ export default function JobsHistory() {
   // 集合本身就会变，写进 URL 只会让刷新后的视图与页面内容脱节。
   const [bucket, setBucket] = useState<FilterBucket>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Shift 连选的锚点 = 上一次点的卡（ADR-0103 修订 1）。与选择集同生共死：
+  // 切筛选、清除选择、派发后都清掉，不留一个指向旧视图的锚点。
+  const [anchorId, setAnchorId] = useState<string | null>(null);
   // 上一次批量派发的条数（一次性回执）；切换筛选或手动勾选即清空。
   const [receipt, setReceipt] = useState<number | null>(null);
 
@@ -85,19 +88,35 @@ export default function JobsHistory() {
     if (next === bucket) return;
     setBucket(next);
     setSelected(new Set());
+    setAnchorId(null);
     setReceipt(null);
   };
 
-  const toggleRow = (id: string) => {
+  const toggleRow = (id: string, shiftKey: boolean) => {
     setReceipt(null);
+    // Shift：把「锚点 → 这一张」整段并入选择，只加不减（Shift 的语义是扩展
+    // 选择，按着 Shift 连点两张时不该有任何一张被取消）。没有可用锚点时退化
+    // 成单点选中，也不走 toggle。
+    const range = shiftKey ? shiftRangeIds(visible, anchorId, id) : null;
     setSelected((prev) => {
       const next = new Set(prev);
+      if (range) {
+        for (const rangeId of range) next.add(rangeId);
+        return next;
+      }
+      if (shiftKey) {
+        next.add(id);
+        return next;
+      }
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+    setAnchorId(id);
   };
 
+  // 「全选可重试」不动锚点（ADR-0103 修订 1）：它是一次视图级操作，不是某张卡
+  // 的点击，不该改写下一次 Shift 的起点。
   const selectAllRetryable = (checked: boolean) => {
     setReceipt(null);
     setSelected(checked ? new Set(retryableJobIds(visible)) : new Set());
@@ -110,6 +129,7 @@ export default function JobsHistory() {
     const targets = ids.map((id) => byId.get(id)).filter((job): job is Job => !!job && canRetryJob(job));
     for (const job of targets) retryJob(job);
     setSelected(new Set());
+    setAnchorId(null);
     setReceipt(targets.length);
   };
 
@@ -172,6 +192,7 @@ export default function JobsHistory() {
             onSelectAll={selectAllRetryable}
             onClearSelection={() => {
               setSelected(new Set());
+              setAnchorId(null);
               setReceipt(null);
             }}
             onRetry={retrySelected}
@@ -199,7 +220,7 @@ export default function JobsHistory() {
                   job={j}
                   selectable={canRetryJob(j)}
                   checked={selected.has(j.id)}
-                  onToggleSelect={() => toggleRow(j.id)}
+                  onToggleSelect={(shiftKey) => toggleRow(j.id, shiftKey)}
                 />
               ))}
             </ul>
@@ -222,7 +243,8 @@ function JobsRow({
   /** ADR-0103：只有「有失败项可重跑」的卡给复选框；其余行留空槽保持列宽对齐。 */
   selectable: boolean;
   checked: boolean;
-  onToggleSelect: () => void;
+  /** shiftKey 为真时整段连选（ADR-0103 修订 1），由行内复选框的点击事件给出。 */
+  onToggleSelect: (shiftKey: boolean) => void;
 }) {
   const { t } = useI18n();
   const tone = pillTone(j);
@@ -300,7 +322,10 @@ function JobsRow({
             <input
               type="checkbox"
               checked={checked}
-              onChange={onToggleSelect}
+              // Shift 连选（ADR-0103 修订 1）：ChangeEvent 自身不带 shiftKey，而
+              // React 对复选框的 change 由原生 click 合成，nativeEvent 就是那次
+              // 点击的 MouseEvent；取不到即按普通点击处理（退化单点）。
+              onChange={(e) => onToggleSelect((e.nativeEvent as MouseEvent).shiftKey === true)}
               aria-label={t("jobs.batchSelectRow", { title: j.title })}
               className="size-4 cursor-pointer rounded border-border accent-brand"
             />

@@ -86,3 +86,30 @@ export function visibleSelectedIds(jobs, selected) {
     .filter((job) => picked.has(String(job.id)))
     .map((job) => String(job.id));
 }
+
+/**
+ * Shift 连选的区间（闭区间，两端都在内）。
+ *
+ * 口径（ADR-0103 修订 1）：范围取「锚点 → 这一张」在当前视图可重试序列里的
+ * 闭区间，**整段一律并入选择，不做取消**——Shift 的语义是扩展选择，用户按着
+ * Shift 连点两张时不该有任何一张被减掉。区间按可重试序列算而非按视图全量：
+ * 不可重试的卡本来就没有复选框，让它占一个索引只会莫名其妙地扩宽范围。
+ *
+ * 返回 `null` 表示退化单点：没有锚点、锚点已不在当前视图（切换筛选、卡被重试
+ * 后离开失败段）、或目标本身不可重试。调用方照普通点击处理，不报错。
+ *
+ * @param {Array<Record<string, unknown>>} jobs 当前筛选后的视图
+ * @param {string | null | undefined} anchorId 上一次点击的卡 id
+ * @param {string} targetId 这次点击的卡 id
+ * @returns {string[] | null}
+ */
+export function shiftRangeIds(jobs, anchorId, targetId) {
+  if (!anchorId || !targetId) return null;
+  const candidates = retryableJobIds(jobs);
+  const from = candidates.indexOf(String(anchorId));
+  const to = candidates.indexOf(String(targetId));
+  if (from < 0 || to < 0) return null;
+  const lo = Math.min(from, to);
+  const hi = Math.max(from, to);
+  return candidates.slice(lo, hi + 1);
+}

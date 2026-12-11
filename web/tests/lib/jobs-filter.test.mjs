@@ -11,6 +11,7 @@ import {
   jobFilterBucket,
   jobFilterCounts,
   retryableJobIds,
+  shiftRangeIds,
   visibleSelectedIds,
 } from "../../src/lib/jobs-filter.mjs";
 
@@ -116,4 +117,44 @@ test("visibleSelectedIds：选择集与当前视图求交，视图外选中不�
 test("visibleSelectedIds：空选择与空视图都给空数组", () => {
   assert.deepEqual(visibleSelectedIds(all, new Set()), []);
   assert.deepEqual(visibleSelectedIds([], new Set(["job-fail"])), []);
+});
+
+// Shift 连选的视图：可重试卡之间夹一张「全成功却落 error」的批量卡（不可勾选）。
+const shiftView = [
+  { id: "s1", status: "error", kind: "evaluate", input: "https://x/1" },
+  { id: "s2", status: "error", kind: "evaluate", input: "https://x/2" },
+  {
+    id: "s-block",
+    status: "error",
+    kind: "batch-evaluate",
+    input: "2 urls",
+    urls: ["https://a", "https://b"],
+    items: [
+      { key: "https://a", ok: true },
+      { key: "https://b", skipped: true },
+    ],
+  },
+  { id: "s3", status: "error", kind: "evaluate", input: "https://x/3" },
+  { id: "s4", status: "error", kind: "evaluate", input: "https://x/4" },
+];
+
+test("shiftRangeIds：锚点与新点之间的卡整段给出（含两端），跳过不可重试卡", () => {
+  assert.deepEqual(shiftRangeIds(shiftView, "s1", "s3"), ["s1", "s2", "s3"]);
+  assert.deepEqual(shiftRangeIds(shiftView, "s2", "s4"), ["s2", "s3", "s4"]);
+});
+
+test("shiftRangeIds：向上 Shift 与同一张都成立", () => {
+  assert.deepEqual(shiftRangeIds(shiftView, "s4", "s2"), ["s2", "s3", "s4"]);
+  assert.deepEqual(shiftRangeIds(shiftView, "s2", "s2"), ["s2"]);
+});
+
+test("shiftRangeIds：没有锚点 / 锚点不在当前视图 → null，退化单点", () => {
+  assert.equal(shiftRangeIds(shiftView, null, "s3"), null);
+  assert.equal(shiftRangeIds(shiftView, undefined, "s3"), null);
+  assert.equal(shiftRangeIds(shiftView, "ghost", "s3"), null);
+});
+
+test("shiftRangeIds：目标本身不可重试 → null（不可重试的卡没有复选框，也接不了 Shift）", () => {
+  assert.equal(shiftRangeIds(shiftView, "s1", "s-block"), null);
+  assert.deepEqual(retryableJobIds(shiftView), ["s1", "s2", "s3", "s4"]);
 });

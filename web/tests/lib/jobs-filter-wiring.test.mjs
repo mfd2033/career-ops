@@ -62,8 +62,8 @@ test("批量派发：逐张复用 retryJob，不新增派发路径", () => {
   assert.doesNotMatch(PAGE_CODE, /\/api\/batch-evaluate|kind: "batch-evaluate"/);
 });
 
-test("派发后：清空选择并给一次性回执（重试卡离开失败段，否则用户以为没生效）", () => {
-  assert.match(PAGE_CODE, /setSelected\(new Set\(\)\);\s*setReceipt\(targets\.length\)/);
+test("派发后：清空选择与锚点，并给一次性回执（重试卡离开失败段，否则用户以为没生效）", () => {
+  assert.match(PAGE_CODE, /setSelected\(new Set\(\)\);\s*setAnchorId\(null\);\s*setReceipt\(targets\.length\)/);
   assert.match(BAR_CODE, /t\("jobs\.batchRetryReceipt", \{ n: receipt \}\)/);
 });
 
@@ -73,8 +73,26 @@ test("二次确认：内嵌弹窗，不用 window.confirm，文案不承诺「�
   assert.doesNotMatch(BAR_CODE, /jobs\.retryConfirmBody/, "整批重跑是 ADR-0095 之前的旧语义，不能用作批量重试文案");
 });
 
-test("i18n：ADR-0103 新增键在 en/zh 两份字典各有一处", () => {
-  for (const key of [
+test("Shift 连选：区间交给纯函数算，Shift 分支只加不减", () => {
+  assert.match(PAGE_CODE, /shiftRangeIds\(visible, anchorId, id\)/);
+  // 按住 Shift 却没有可用锚点时必须走「只选中」，不能落回 toggle 把卡取消掉。
+  assert.match(PAGE_CODE, /if \(shiftKey\) \{\s*next\.add\(id\);\s*return next;/);
+  // 复选框按键状态取自原生点击事件：ChangeEvent 没有 shiftKey，写成 e.shiftKey
+  // 会永远取到 undefined，用户看到的就是「Shift 只选中了两张」（修订 1 的起因）。
+  assert.match(PAGE_CODE, /\(e\.nativeEvent as MouseEvent\)\.shiftKey === true/);
+  assert.doesNotMatch(PAGE_CODE, /onChange=\{\(e\) => onToggleSelect\(e\.shiftKey\)\}/);
+});
+
+test("Shift 连选：锚点与选择集同生共死（切筛选 / 清空 / 派发都清）", () => {
+  assert.match(PAGE_CODE, /const \[anchorId, setAnchorId\] = useState<string \| null>\(null\)/);
+  const resets = PAGE_CODE.match(/setAnchorId\(null\)/g) ?? [];
+  assert.ok(resets.length >= 3, `切筛选、清除选择、派发后都应清锚点，实际 ${resets.length} 处`);
+  // 「全选可重试」是一次视图级操作，不改写锚点。
+  const selectAll = PAGE_CODE.slice(PAGE_CODE.indexOf("const selectAllRetryable"));
+  assert.doesNotMatch(selectAll.slice(0, 260), /setAnchorId/);
+});
+
+test("i18n：ADR-0103 新增键在 en/zh 两份字典各有一处", () => {  for (const key of [
     "jobs.filterAria",
     "jobs.filterAll",
     "jobs.filterActive",
