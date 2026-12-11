@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Check, AlertTriangle, Loader2, Trash2, Clock, ChevronRight, Square } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
@@ -17,14 +17,30 @@ import { formatRunEngine } from "@/lib/cli-labels.mjs";
 import { batchSummary } from "@/lib/batch-summary.mjs";
 import { mergeBatchItems, shouldPollBatch } from "@/lib/batch-live.mjs";
 import { BatchItemList } from "@/components/jobs/batch-item-list";
+import { BatchRetryBar } from "@/components/jobs/batch-retry-bar";
 import { RetryJobButton } from "@/components/jobs/retry-job-button";
 import { StopJobButton } from "@/components/jobs/stop-job-button";
 import { RemoveJobButton } from "@/components/jobs/remove-job-button";
 import { CliSessionButton } from "@/components/jobs/cli-session-button";
 import { PostingLinkButton } from "@/components/jobs/posting-link-button";
 import { jobPostingUrl } from "@/lib/job-posting-url.mjs";
+import { canRetryJob } from "@/lib/job-retry.mjs";
 import { isStopped, jobStatusLabelKey } from "@/lib/job-stop.mjs";
+import { filterJobsByBucket, jobFilterCounts, retryableJobIds } from "@/lib/jobs-filter.mjs";
 import type { Job, JobItem } from "@/components/jobs/job-store";
+
+/** ADR-0103 筛选段：顺序即分段控件顺序。 */
+type FilterBucket = "all" | "active" | "failed" | "done";
+
+const FILTER_ORDER: FilterBucket[] = ["all", "active", "failed", "done"];
+
+/** 段名 -> i18n 键（四段各有自己的名字，不拼接）。 */
+const FILTER_LABEL_KEY: Record<FilterBucket, string> = {
+  all: "jobs.filterAll",
+  active: "jobs.filterActive",
+  failed: "jobs.filterFailed",
+  done: "jobs.filterDone",
+};
 
 const TONE_CHIP = {
   good: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
@@ -35,8 +51,14 @@ const TONE_CHIP = {
 
 
 export default function JobsHistory() {
-  const { jobs, ledgerOnlyJobs, clearFinished } = useJobs();
+  const { jobs, ledgerOnlyJobs, clearFinished, retryJob } = useJobs();
   const { t } = useI18n();
+  // ADR-0103：筛选与选择是页面本地状态，不写 URL——列表是实时投影，刷新后卡片
+  // 集合本身就会变，写进 URL 只会让刷新后的视图与页面内容脱节。
+  const [bucket, setBucket] = useState<FilterBucket>("all");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 上一次批量派发的条数（一次性回执）；切换筛选或手动勾选即清空。
+  const [receipt, setReceipt] = useState<number | null>(null);
 
   // Server run ledger (ADR-0027 follow-up): terminated runs dispatched outside
   // this browser (API, script, another tab) exist only in the server ledger.
@@ -45,9 +67,51 @@ export default function JobsHistory() {
   // 排序用 listAnchorAt（首次进入列表的时刻）而非 startedAt：重试会刷新
   // startedAt，若照它排序，点一下重试卡片就跳回列表顶部，滚动位置看着像被
   // 拉走。锚点让重试卡留在当前行，滚动条不动。
-  const merged = [...jobs, ...ledgerOnlyJobs].sort(
-    (a, b) => (b.listAnchorAt ?? b.startedAt) - (a.listAnchorAt ?? a.startedAt),
+  const merged = useMemo(
+    () =>
+      [...jobs, ...ledgerOnlyJobs].sort(
+        (a, b) => (b.listAnchorAt ?? b.startedAt) - (a.listAnchorAt ?? a.startedAt),
+      ),
+    [jobs, ledgerOnlyJobs],
   );
+  // 四段计数与列表共用同一份合并结果，页头总数与分段计数不会各说各话。
+  const counts = useMemo(() => jobFilterCounts(merged), [merged]);
+  const visible = useMemo(() => filterJobsByBucket(merged, bucket) as Job[], [merged, bucket]);
+
+  // 切筛选即清空选择与回执：选择集只活在一个视图里，避免出现「选中的卡在当前
+  // 视图外」这种需要额外文案解释的中间态（ADR-0103 决策 2）。点当前段是空操作，
+  // 不顺手把已勾选清掉。
+  const switchBucket = (next: FilterBucket) => {
+    if (next === bucket) return;
+    setBucket(next);
+    setSelected(new Set());
+    setReceipt(null);
+  };
+
+  const toggleRow = (id: string) => {
+    setReceipt(null);
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectAllRetryable = (checked: boolean) => {
+    setReceipt(null);
+    setSelected(checked ? new Set(retryableJobIds(visible)) : new Set());
+  };
+
+  // 批量重试 = 逐张复用 retryJob（原卡复用、ADR-0095 scoped 计划、引擎取派发
+  // 这一刻的最新设置）。不合并成一张新批量卡：原卡才是失败证据的载体。
+  const retrySelected = (ids: string[]) => {
+    const byId = new Map(visible.map((job) => [job.id, job]));
+    const targets = ids.map((id) => byId.get(id)).filter((job): job is Job => !!job && canRetryJob(job));
+    for (const job of targets) retryJob(job);
+    setSelected(new Set());
+    setReceipt(targets.length);
+  };
 
   return (
     <div className="mx-auto max-w-4xl px-6 py-10">
@@ -73,11 +137,74 @@ export default function JobsHistory() {
           {t("jobs.empty")}
         </div>
       ) : (
-        <ul className="mt-6 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/40">
-          {merged.map((j) => (
-            <JobsRow key={j.id} job={j} />
-          ))}
-        </ul>
+        <>
+          {/* 分段筛选（ADR-0103）：单层四段、互斥且完备，每段带计数。 */}
+          <div
+            role="group"
+            aria-label={t("jobs.filterAria")}
+            className="mt-6 inline-flex flex-wrap gap-1 rounded-lg border border-border bg-surface p-1"
+          >
+            {FILTER_ORDER.map((b) => (
+              <button
+                key={b}
+                type="button"
+                onClick={() => switchBucket(b)}
+                aria-pressed={bucket === b}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors",
+                  bucket === b
+                    ? "bg-brand-soft font-semibold text-brand-text"
+                    : "text-muted hover:bg-surface-hover hover:text-foreground",
+                )}
+              >
+                {t(FILTER_LABEL_KEY[b])}
+                <span className={cn("font-medium tabular-nums", bucket === b ? "text-brand-text" : "text-faint")}>
+                  {counts[b]}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* 批量条常显（未勾选是常态）：可勾选集合 = 当前视图内 canRetryJob 为真的卡。 */}
+          <BatchRetryBar
+            viewJobs={visible}
+            selected={selected}
+            onSelectAll={selectAllRetryable}
+            onClearSelection={() => {
+              setSelected(new Set());
+              setReceipt(null);
+            }}
+            onRetry={retrySelected}
+            receipt={receipt}
+            onDismissReceipt={() => setReceipt(null)}
+          />
+
+          {visible.length === 0 ? (
+            // 筛选空态与「还没有工作器」是两件事：前者是筛没了，后者是从没跑过。
+            <div className="mt-6 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-12 text-center text-sm text-muted">
+              <p>{t("jobs.filterEmpty")}</p>
+              <button
+                type="button"
+                onClick={() => switchBucket("all")}
+                className="mt-3 cursor-pointer text-xs text-brand-text underline-offset-2 hover:underline"
+              >
+                {t("jobs.filterEmptyBack", { n: counts.all })}
+              </button>
+            </div>
+          ) : (
+            <ul className="mt-6 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/40">
+              {visible.map((j) => (
+                <JobsRow
+                  key={j.id}
+                  job={j}
+                  selectable={canRetryJob(j)}
+                  checked={selected.has(j.id)}
+                  onToggleSelect={() => toggleRow(j.id)}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
   );
@@ -85,7 +212,18 @@ export default function JobsHistory() {
 
 // One history row as its own component: the 评估用时 + report-number resolution
 // needs hooks (useJobTiming), which can't be called inside the map callback.
-function JobsRow({ job: j }: { job: Job }) {
+function JobsRow({
+  job: j,
+  selectable,
+  checked,
+  onToggleSelect,
+}: {
+  job: Job;
+  /** ADR-0103：只有「有失败项可重跑」的卡给复选框；其余行留空槽保持列宽对齐。 */
+  selectable: boolean;
+  checked: boolean;
+  onToggleSelect: () => void;
+}) {
   const { t } = useI18n();
   const tone = pillTone(j);
   // 用户停止是主动终态：状态列读「已停止」，图标用中性方块而非红色失败三角。
@@ -155,6 +293,19 @@ function JobsRow({ job: j }: { job: Job }) {
   return (
     <li>
       <div className="flex items-stretch">
+        {/* ADR-0103 选择列：可重试的卡才有复选框，其余行留同宽空槽——不给按不动
+            的控件画一个框。复选框是 Link 的兄弟节点，勾选不会触发导航。 */}
+        <span className="flex w-7 shrink-0 items-center justify-center">
+          {selectable && (
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={onToggleSelect}
+              aria-label={t("jobs.batchSelectRow", { title: j.title })}
+              className="size-4 cursor-pointer rounded border-border accent-brand"
+            />
+          )}
+        </span>
         {expandable && (
           <button
             type="button"

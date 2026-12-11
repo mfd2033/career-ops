@@ -148,6 +148,32 @@ export const en: Dict = {
   // ADR-0093 修订 1：父批量已终态但该条结论从未到达（流断在在跑那一条上）。
   "jobs.batchItemNoConclusion":
     "No result arrived for this item (the batch stream ended first) \u2014 retry to get one.",
+  // ADR-0103 工作器列表的状态筛选与批量重试：分段控件、勾选、批量条、
+  // 二次确认、一次性回执与筛选空态。
+  "jobs.filterAria": "Filter workers by state",
+  "jobs.filterAll": "All",
+  "jobs.filterActive": "Active",
+  "jobs.filterFailed": "Failed",
+  "jobs.filterDone": "Done",
+  "jobs.filterEmpty": "No workers under this filter.",
+  "jobs.filterEmptyBack": "Show all ({n})",
+  "jobs.batchSelectRow": "Select {title}",
+  "jobs.batchSelectAllRetryable": "Select all retryable",
+  "jobs.batchNeedSelection": "Select at least one worker first",
+  "jobs.batchNoneSelected": "None selected",
+  "jobs.batchSelected": "{n} selected",
+  "jobs.batchRetryableHint": "{n} worker(s) in this view can be retried",
+  "jobs.batchRetryableSkipped": "{n} failed worker(s) have nothing to re-run and stay unselectable",
+  "jobs.batchRetrySelected": "Retry selected ({n})",
+  "jobs.batchRetrySelectedTitle": "Re-dispatch these {n} workers",
+  "jobs.batchClearSelection": "Clear selection",
+  "jobs.batchRetryConfirmTitle": "Retry these {n} workers?",
+  "jobs.batchRetryConfirmBody":
+    "They will be re-dispatched one by one with the current model settings. Failure records and already-succeeded sub-items are kept.",
+  "jobs.batchRetryConfirmAfter": "Retried workers leave this filter \u2014 follow them under Active.",
+  "jobs.batchRetryConfirmConfirm": "Retry {n}",
+  "jobs.batchRetryReceipt": "Re-dispatched {n} worker(s) \u2014 follow them under Active",
+  "jobs.batchRetryReceiptDismiss": "Got it",
 };
 
 // Simplified Chinese strings. Every key in en must have a matching key here.
@@ -277,4 +303,28 @@ export const zh: Dict = {
   "jobs.batchItemRetryTitle": "重试评估",
   // ADR-0093 修订 1：与 en 一一对应。
   "jobs.batchItemNoConclusion": "该条结论未收到（批量流先断了）\u2014\u2014点重试重新评估。",
+  // ADR-0103：与 en 一一对应。
+  "jobs.filterAria": "按状态筛选工作器",
+  "jobs.filterAll": "全部",
+  "jobs.filterActive": "进行中",
+  "jobs.filterFailed": "失败",
+  "jobs.filterDone": "已完成",
+  "jobs.filterEmpty": "这个筛选下没有工作器。",
+  "jobs.filterEmptyBack": "查看全部 {n} 条",
+  "jobs.batchSelectRow": "选择 {title}",
+  "jobs.batchSelectAllRetryable": "全选可重试",
+  "jobs.batchNeedSelection": "先勾选至少一个工作器",
+  "jobs.batchNoneSelected": "未选择",
+  "jobs.batchSelected": "已选 {n} 项",
+  "jobs.batchRetryableHint": "当前视图有 {n} 张卡可重试",
+  "jobs.batchRetryableSkipped": "{n} 张失败卡没有可重跑项，不可勾选",
+  "jobs.batchRetrySelected": "重试所选 {n} 项",
+  "jobs.batchRetrySelectedTitle": "重新派发这 {n} 个工作器",
+  "jobs.batchClearSelection": "清除选择",
+  "jobs.batchRetryConfirmTitle": "重试这 {n} 个工作器？",
+  "jobs.batchRetryConfirmBody": "它们会逐张按当前模型设置重新派发；原先的失败记录与已成功的子项结论都保留。",
+  "jobs.batchRetryConfirmAfter": "重试后它们离开本筛选，可在「进行中」跟进度。",
+  "jobs.batchRetryConfirmConfirm": "重试 {n} 项",
+  "jobs.batchRetryReceipt": "已重新派发 {n} 项 · 在「进行中」查看进度",
+  "jobs.batchRetryReceiptDismiss": "知道了",
 };
