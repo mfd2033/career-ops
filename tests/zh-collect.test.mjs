@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeJobUrl, dedupeJobs, isKickedUrl, shouldRetryCollect } from "../zh-collect.mjs";
+import { normalizeJobUrl, dedupeJobs, isKickedUrl, shouldRetryCollect, map51JobApiItems } from "../zh-collect.mjs";
 
 // ── normalizeJobUrl ──
 
@@ -180,4 +180,75 @@ test("last attempt on a kicked URL never retries", () => {
   // 已用尽重试次数：即始仍被踢也不重试（防悬挂）。
   const p = { platform: "zhipin", jobs: 15, url: "https://www.zhipin.com/web/user/", attempt: 2, maxAttempts: 3 };
   assert.equal(shouldRetryCollect(p), false);
+});
+
+// ── map51JobApiItems：51job 列表接口条目 → listing job ──
+// 数据来自接口（jobName/jobAreaString/provideSalaryString/jobDescribe），
+// 详情地址必须剥掉整段查询串：同一职位在不同列表位带不同 s/t/req。
+
+const JOB51_ITEMS = [
+  {
+    jobId: 164928722,
+    jobName: "运维工程师",
+    jobAreaString: "郑州-金水区",
+    provideSalaryString: "6-9千",
+    jobHref: "https://jobs.51job.com/guanchenghuizuqu/164928722.html?s=sou_sou_soulb&t=0_0&req=abc123",
+    jobDescribe: "负责服务器日常运维、监控告警与故障处理。",
+  },
+  {
+    jobId: 164928723,
+    jobName: "  系统运维工程师 ",
+    jobAreaString: "郑州",
+    provideSalaryString: "8千-1万",
+    jobHref: "https://jobs.51job.com/guanchenghuizuqu/164928723.html",
+    jobDescribe: "",
+  },
+];
+
+test("51job api items map to title/url/city/salary/jdText", () => {
+  const jobs = map51JobApiItems(JOB51_ITEMS);
+  assert.equal(jobs.length, 2);
+  assert.deepEqual(jobs[0], {
+    title: "运维工程师",
+    url: "https://jobs.51job.com/guanchenghuizuqu/164928722.html",
+    city: "郑州-金水区",
+    salary: "6-9千",
+    jdText: "负责服务器日常运维、监控告警与故障处理。",
+  });
+  // 标题内部空白折叠；空 jobDescribe 不产出 jdText 字段。
+  assert.equal(jobs[1].title, "系统运维工程师");
+  assert.equal(Object.prototype.hasOwnProperty.call(jobs[1], "jdText"), false);
+});
+
+test("51job same posting at two list positions collapses to one url", () => {
+  const shifted = { ...JOB51_ITEMS[0], jobHref: "https://jobs.51job.com/guanchenghuizuqu/164928722.html?s=sou_sou_soulb&t=3_1&req=zzz999" };
+  const jobs = map51JobApiItems([JOB51_ITEMS[0], shifted]);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].url, "https://jobs.51job.com/guanchenghuizuqu/164928722.html");
+});
+
+test("51job item without jobHref falls back to the jobId detail url", () => {
+  const jobs = map51JobApiItems([{ jobId: "164928799", jobName: "网络工程师" }]);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].url, "https://jobs.51job.com/all/164928799.html");
+});
+
+test("51job items without a usable id or title are dropped (never guessed)", () => {
+  const jobs = map51JobApiItems([
+    { jobName: "无 id 职位" },
+    { jobId: 1, jobName: "" },
+    null,
+    undefined,
+  ]);
+  assert.deepEqual(jobs, []);
+});
+
+test("51job empty api result stays empty (never fabricated)", () => {
+  assert.deepEqual(map51JobApiItems([]), []);
+  assert.deepEqual(map51JobApiItems(undefined), []);
+});
+
+test("51job mapping caps at max", () => {
+  const jobs = map51JobApiItems(JOB51_ITEMS, 1);
+  assert.equal(jobs.length, 1);
 });

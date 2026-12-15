@@ -48,6 +48,9 @@ const DEFAULT_MAX = 200;
 const SPA_ROWS_TIMEOUT_MS = 15_000;   // SPA 首屏行渲染轮询预算
 const COLLECT_RETRIES = 3;            // 风控踢出后的最大重导航次数（BOSS 实测 ~1/3 放行）
 const KICK_RETRY_BREATHE_MS = 1_500;  // 重试前的喘息（等 anti-bot 判定窗口过去）
+const JOB51_API_PATH = '/api/job/search-pc'; // 51job 列表数据接口（带 sign，只能拦不能调）
+const JOB51_PAGE_SETTLE_MS = 12_000;  // 点一次分页后等接口回新数据的预算
+const JOB51_MAX_PAGES = 25;           // 分页上限（实测共 12 页，留余量；--max 仍兜底）
 
 // 归一化时剥掉的职位链接跟踪参数（同职位不同列表位会带不同 ka/pos，去重需先剥）。
 const TRACKING_PARAMS = [
@@ -349,6 +352,186 @@ async function paginateCollect(page, { max = DEFAULT_MAX, maxPages = 25, timeout
   return { url: finalUrl, jobs: dedupeJobs([...collected.values()], finalUrl, max) };
 }
 
+/**
+ * 51job 列表接口条目 → listing job。纯函数，供单测与采集器共用。
+ *
+ * 与另三站的区别：数据来自接口而不是 DOM 锚点，所以标题/城市/薪资都是结构化
+ * 原文字段（`jobName`/`jobAreaString`/`provideSalaryString`），不用再从卡片文本
+ * 里猜。`jobDescribe` 是职位描述全文——详情页对未登录自动化返回滑块验证页，
+ * 列表接口是唯一稳定的 JD 来源，直接内联进 `jdText`（ADR-0104 D5）。
+ *
+ * @param {Array<object>} items 接口 `resultbody.job.items`
+ * @param {number} [max]
+ * @returns {Array<{ title: string, url: string, city?: string, salary?: string, jdText?: string }>}
+ */
+export function map51JobApiItems(items, max = DEFAULT_MAX) {
+  const seen = new Set();
+  const jobs = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const title = String(item?.jobName ?? '').replace(/\s+/g, ' ').trim();
+    const url = job51DetailUrl(item);
+    if (!title || !url || seen.has(url)) continue;
+    seen.add(url);
+    const job = { title, url };
+    const city = String(item?.jobAreaString ?? '').trim();
+    if (city) job.city = city;
+    const salary = String(item?.provideSalaryString ?? '').trim();
+    if (salary) job.salary = salary;
+    const jdText = String(item?.jobDescribe ?? '').trim();
+    if (jdText) job.jdText = jdText;
+    jobs.push(job);
+    if (jobs.length >= max) break;
+  }
+  return jobs;
+}
+
+/**
+ * 单条职位的详情地址。优先用接口给的 `jobHref`，但整段剥掉查询串：同一职位
+ * 在不同列表位置会带不同的 `?s=…&t=…&req=…`，不剥就会重复采集、也会把
+ * 去重键（url）打得七零八落。不把 `s`/`t`/`req` 塞进全局 `TRACKING_PARAMS`——
+ * 太通用的参数名会改到另三站的去重口径（ADR-0104 D3/D5）。
+ * `jobHref` 缺失或不可解析时用 `jobId` 拼兜底地址。
+ */
+function job51DetailUrl(item) {
+  const href = String(item?.jobHref ?? '').trim();
+  if (href) {
+    try {
+      const u = new URL(href);
+      return `${u.origin}${u.pathname}`;
+    } catch {
+      /* 不可解析 → 落到 jobId 兜底 */
+    }
+  }
+  const id = String(item?.jobId ?? '').trim();
+  return id ? `https://jobs.51job.com/all/${id}.html` : '';
+}
+
+/**
+ * 51job 列表接口响应累加器。
+ *
+ * 只拦响应、绝不直接 fetch 接口：接口要求 `sign` 请求头 + `decode__1048` 查询参数，
+ * 去掉签名后仍返回 HTTP 200 + message「成功」+ `items: []`——会把「被拦」伪装成
+ * 「该关键词没有职位」，这是最难排查的失败形态（ADR-0104 实测）。让页面自己发
+ * 请求，我们只读它拿到的数据。
+ *
+ * @param {import('playwright-core').Page} page
+ */
+function create51JobApiCollector(page) {
+  const jobs = new Map(); // 详情地址 → job
+  let responses = 0; // 已完成的搜索接口响应数（翻页等待的判据）
+  const handler = (response) => {
+    let reqUrl = '';
+    try {
+      reqUrl = response.url();
+    } catch {
+      return;
+    }
+    if (!reqUrl.includes(JOB51_API_PATH)) return;
+    response
+      .json()
+      .then((body) => {
+        for (const job of map51JobApiItems(body?.resultbody?.job?.items)) {
+          if (!jobs.has(job.url)) jobs.set(job.url, job);
+        }
+      })
+      .catch(() => {
+        /* 非 JSON / 被中断的响应不计入，也不让整次采集陪葬 */
+      })
+      .finally(() => {
+        responses += 1;
+      });
+  };
+  page.on('response', handler);
+  return {
+    jobs,
+    get responses() {
+      return responses;
+    },
+    dispose() {
+      try {
+        page.off('response', handler);
+      } catch {
+        /* 页面/上下文已关闭 */
+      }
+    },
+  };
+}
+
+/** 轮询直到条件成立或预算耗尽（返回最后一次判定）。 */
+async function waitForCondition(predicate, timeoutMs, stepMs = 300) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  return predicate();
+}
+
+/**
+ * 等 51job 首屏渲染：接口回条目 或 卡片出现即算就绪。空首屏（SPA 还没渲染、
+ * 接口还没回）不能被当成「没有职位」直接交出空列表。
+ * jobData 用于登录预检：拿到条目或卡片都说明页面给出了真实职位数据。
+ */
+async function wait51JobFirstPage(page, collector, { timeoutMs = SPA_ROWS_TIMEOUT_MS } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let cards = 0;
+  while (Date.now() < deadline) {
+    if (collector.jobs.size > 0) break;
+    cards = await page.locator('.joblist-item').count().catch(() => 0);
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return { url: page.url(), cards, jobData: collector.jobs.size > 0 || cards > 0 };
+}
+
+/**
+ * 点 51job 自己的分页控件翻到第 pageNum 页：优先点数字按钮，数字不在可视窗口
+ * 时退回「下一页」。返回是否点到了控件（点不到 = 已到最后一页）。
+ */
+async function click51JobPage(page, pageNum) {
+  const number = page.locator('.el-pager li.number').filter({ hasText: new RegExp(`^\\s*${pageNum}\\s*$`) });
+  if ((await number.count().catch(() => 0)) > 0) {
+    try {
+      await number.first().click({ timeout: 5_000 });
+      return true;
+    } catch {
+      return false; // 元素失效（分页重渲染），这一轮到此为止
+    }
+  }
+  const next = page.locator('.btn-next:not([disabled])').first();
+  if ((await next.count().catch(() => 0)) > 0) {
+    try {
+      await next.click({ timeout: 5_000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * 51job 专用策略：接口分页采集。
+ *
+ * 每点一次分页，等接口再回一次响应（`responses` 增长）后才算这一页采完；
+ * 连续 2 页没有新增、点不到分页控件、达到分页上限或 `--max` 时收尾。
+ * 接口真返回空数组时结果就是空列表——如实反映，不伪造。
+ */
+async function apiPagedCollect(page, { max = DEFAULT_MAX, collector, maxPages = JOB51_MAX_PAGES, timeoutMs = 90_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let emptyRounds = 0;
+  for (let pageNum = 2; pageNum <= maxPages && Date.now() < deadline; pageNum += 1) {
+    if (collector.jobs.size >= max) break;
+    const jobsBefore = collector.jobs.size;
+    const responsesBefore = collector.responses;
+    const clicked = await click51JobPage(page, pageNum).catch(() => false);
+    if (!clicked) break;
+    await waitForCondition(() => collector.responses > responsesBefore, JOB51_PAGE_SETTLE_MS);
+    emptyRounds = collector.jobs.size > jobsBefore ? 0 : emptyRounds + 1;
+    if (emptyRounds >= 2) break; // 两页都没新职位 → 到底
+  }
+  return { url: page.url(), jobs: [...collector.jobs.values()].slice(0, max) };
+}
+
 /** 轮询直到登录态恢复（05：用户扫码后自动续扫）。 */
 async function pollUntilLoggedIn(page, platform, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -406,18 +589,24 @@ async function collect({ url, platform, profileDir, max, loginWait, loginTimeout
 
 /** 单次导航 + 预检 + 按平台策略采集（失败踢出由外层重试）。 */
 async function collectOnce(page, { url, platform, max, loginWait, loginTimeoutMs, wheelTimeoutMs, allowLoginWait }) {
+  // 51job 的响应监听必须在首次导航**之前**挂上：第 1 页的数据请求随首屏渲染
+  // 就发出去了，晚一步挂监听就永远少一页（ADR-0104 D4）。
+  const job51 = platform === '51job' ? create51JobApiCollector(page) : null;
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATE_TIMEOUT_MS }).catch(() => {
     /* 被踢/超时也让 waitForRows 的兜底读一次页面，交给 isKickedUrl 判定 */
   });
 
   // ── 登录预检（multi-signal）：先预热首屏行，用真实职位量当 jobData ──
-  const firstRaw = await waitForRows(page);
-  const firstUrl = String(firstRaw?.url || page.url());
-  const jobData = zhListingAnchors(firstRaw?.anchors ?? [], firstUrl).length > 0;
+  // 51job 的职位不是 DOM 锚点（卡片没有详情链接），首屏就绪与 jobData 都改看
+  // 接口条目 / 卡片数量，不能套 zhListingAnchors。
+  const first = job51 ? await wait51JobFirstPage(page, job51) : await waitForRows(page);
+  const firstUrl = String(first?.url || page.url());
+  const jobData = job51 ? Boolean(first?.jobData) : zhListingAnchors(first?.anchors ?? [], firstUrl).length > 0;
   // 被踢短路：预检阶段页面就被清空/重定向（about:blank / 登录墙），无职位可采。
   // 立即返回空 listing 让外层重试——不白跑 wheel 预算（被踢尝试 ~17s 而非 ~57s，
   // 3 次也在 browser-scan.ts 的 300s 预算内）。
   if (!jobData && isKickedUrl(firstUrl)) {
+    job51?.dispose();
     return { url: firstUrl, jobs: [] };
   }
   const signals = { ...(await collectLoginSignals(page, platform)), jobData };
@@ -459,10 +648,15 @@ async function collectOnce(page, { url, platform, max, loginWait, loginTimeoutMs
     }
   }
 
-  // ── 按平台策略采集全量（猎聘分页走自身 90s 预算，不用 wheel 预算）──
-  return platform === 'liepin'
-    ? await paginateCollect(page, { max })
-    : await wheelCollect(page, { max, timeoutMs: wheelTimeoutMs });
+  // ── 按平台策略采集全量（猎聘/51job 各走自身 90s 预算，不用 wheel 预算）──
+  const listing =
+    platform === 'liepin'
+      ? await paginateCollect(page, { max })
+      : platform === '51job'
+        ? await apiPagedCollect(page, { max, collector: job51 })
+        : await wheelCollect(page, { max, timeoutMs: wheelTimeoutMs });
+  job51?.dispose();
+  return listing;
 }
 
 /** 构造带 code 的采集失败（走 stderr，调用方按 code 分流）。 */
