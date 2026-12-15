@@ -77,17 +77,26 @@ test("超时被杀 → 原因明确写成 timed out，不误报成退出码", ()
 
 // web 端这份域名集合必须与 lib/zh-jobs.mjs 完全一致，否则会出现
 // 「代码说不需要 bsk、worker 却走进验证墙」。
-test("国内招聘站判定：四个域及其子域命中，反例不误伤", () => {
+test("国内招聘站判定：五个域及其子域命中，反例不误伤", () => {
   for (const url of [
     "https://www.zhipin.com/job_detail/abc.html",
     "https://kanzhun.com/job/1",
     "https://m.liepin.com/job/1986662929.shtml",
     "https://jobs.zhaopin.com/CC1.htm",
     "https://WWW.ZHAOPIN.COM/jobdetail/x.htm",
+    "https://we.51job.com/pc/search?jobArea=170200&keyword=x",
+    "https://jobs.51job.com/guanchenghuizuqu/164928722.html",
+    "https://www.51job.com/",
   ]) {
     assert.equal(isBskBoardUrl(url), true, url);
   }
-  for (const url of ["https://notzhipin.com/job/1", "https://example.com/zhipin.com", "not a url", ""]) {
+  for (const url of [
+    "https://notzhipin.com/job/1",
+    "https://example.com/zhipin.com",
+    "https://not51job.com/job/1",
+    "not a url",
+    "",
+  ]) {
     assert.equal(isBskBoardUrl(url), false, url);
   }
 });

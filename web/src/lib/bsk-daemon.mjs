@@ -18,7 +18,8 @@ export const BSK_PROBE_TIMEOUT_MS = 10_000;
 
 // 国内招聘站域名。权威口径在 lib/zh-jobs.mjs（browser-extract / bsk-extract 共用），
 // 但 web 构建不跨出 web/ 取模块，所以这里保留同集合副本；测试同时锁定两者口径。
-const BSK_BOARD_HOSTS = ["zhipin.com", "kanzhun.com", "liepin.com", "zhaopin.com"];
+// 51job（前程无忧）同属验证墙站点：搜索页 we.51job.com、详情页 jobs.51job.com。
+const BSK_BOARD_HOSTS = ["zhipin.com", "kanzhun.com", "liepin.com", "zhaopin.com", "51job.com"];
 
 /**
  * 这条 URL 是否属于「无头/未登录浏览器会被验证墙拦住、只能走 bsk」的招聘站。

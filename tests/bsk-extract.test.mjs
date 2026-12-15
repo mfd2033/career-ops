@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { pass, fail, ROOT } from './helpers.mjs';
 import { pickExtractor } from '../browser-extract.mjs';
 import { extractWithBsk, parseSessionId, zhListingAnchors, listingWithCities, extractCityFromText, extractSalaryFromText, shouldReloadListing, isObservationRefusal, isRetryableEvaluateFailure, parseSyncOutput, execWithHardTimeout } from '../bsk-extract.mjs';
-import { isZhJobDetailUrl } from '../lib/zh-jobs.mjs';
+import { isZhJobDetailUrl, isZhJobHost } from '../lib/zh-jobs.mjs';
 
 const NODE = process.execPath;
 const BSK_EXTRACT = join(ROOT, 'bsk-extract.mjs');
@@ -158,6 +158,11 @@ const detailUrlCases = [
   ['https://app.zhipin.com/', false],
   ['https://www.zhipin.com/accessible_job/', false],
   ['https://www.zhipin.com/', false],
+  // 前程无忧：详情页「城市拼音目录 + 数字 id」，公司页 /all/co<数字>.html 不算职位。
+  ['https://jobs.51job.com/guanchenghuizuqu/164928722.html', true],
+  ['https://jobs.51job.com/guanchenghuizuqu/164928722.html?s=sou_sou_soulb&t=0_0&req=abc123', true],
+  ['https://jobs.51job.com/all/co1234567890.html', false],
+  ['https://we.51job.com/pc/search?jobArea=170200&keyword=%E8%BF%90%E7%BB%B4', false],
   ['about:blank', false],
   [undefined, false],
   ['', false],
@@ -168,6 +173,26 @@ for (const [href, expected] of detailUrlCases) {
     pass(`isZhJobDetailUrl(${JSON.stringify(href)}) -> ${expected}`);
   } else {
     fail(`isZhJobDetailUrl(${JSON.stringify(href)}) -> ${got}, expected ${expected}`);
+  }
+}
+
+// 域名闸门：51job 的搜索页/详情页/首页三个子域都要认成国内招聘站。这组 URL 与
+// web/tests/lib/bsk-daemon.test.mjs 的 isBskBoardUrl 用例一致——web 侧那份域名
+// 副本没法跨目录 import，只能靠两边跑同一组用例锁住口径。
+const zhHostCases = [
+  ['https://we.51job.com/pc/search?jobArea=170200&keyword=x', true],
+  ['https://jobs.51job.com/guanchenghuizuqu/164928722.html', true],
+  ['https://www.51job.com/', true],
+  ['https://51job.com/', true],
+  ['https://not51job.com/job/1', false],
+  ['not a url', false],
+];
+for (const [url, expected] of zhHostCases) {
+  const got = isZhJobHost(url);
+  if (got === expected) {
+    pass(`isZhJobHost(${JSON.stringify(url)}) -> ${expected}`);
+  } else {
+    fail(`isZhJobHost(${JSON.stringify(url)}) -> ${got}, expected ${expected}`);
   }
 }
 
