@@ -306,6 +306,11 @@ const LAYER_LEAK_BASELINE = new Set([
   'scan.mjs -> local/scan-dedup.mjs',
   'tests/bsk-extract.test.mjs -> bsk-extract.mjs',
   'tests/bsk-extract.test.mjs -> lib/zh-jobs.mjs',
+  // 2026-12-15：两个测试直接 import fork 专属的 Chrome 扩展 content script
+  // （extension/ 整棵子树都是 fork 自建，上游无此目录）验证页内取数逻辑。
+  // 之前被上方的孤立文件检查提前 exit 挡住，补登记后浮现，属既有事实不是新债。
+  'tests/boss-detail-jd-fallback.test.mjs -> extension/site-boss.js',
+  'tests/zhaopin-url-cache.test.mjs -> extension/site-zhaopin.js',
   'tests/checkup-ledger.test.mjs -> lib/log-checkup.mjs',
   'tests/login-check.test.mjs -> lib/login-check.mjs',
   'tests/zh-collect.test.mjs -> zh-collect.mjs',

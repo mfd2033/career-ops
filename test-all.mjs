@@ -3897,13 +3897,15 @@ if (
 const trackerModeDoc = readFile('modes/tracker.md');
 const patternsModeDoc = readFile('modes/patterns.md');
 if (
-  ofertaMode.includes('Advertised (JD)') &&
+  // 表头字面量跟的是 ADR-0099 的改名：挂牌薪资可能来自职位页标题旁的薪资角标，
+  // 不只在 JD 正文里，所以首行标签从「Advertised (JD)」改成「Advertised (posting)」。
+  ofertaMode.includes('Advertised (posting)') &&
   ofertaMode.includes('salary-observations.tsv') &&
   ofertaMode.includes('advertised_comp')
 ) {
   pass('oferta pins the verbatim advertised figure (Block D first row + advertised_comp) and gates desired observations on an explicit user ask');
 } else {
-  fail('oferta missing Advertised (JD) row, salary-observations.tsv append rule, or advertised_comp requirement');
+  fail('oferta missing Advertised (posting) row, salary-observations.tsv append rule, or advertised_comp requirement');
 }
 
 if (
@@ -6766,7 +6768,16 @@ if (!hasBrowser) {
     const archiveOut = run('node', ['archive-posting.mjs', liveJobUrl], { timeout: 60000 });
 
     if (archiveOut === null) {
-      fail('live archive: script exited non-zero on live URL');
+      // 站点侧不可用不等于归档器回归：实测 boards.greenhouse.io 在弱网/风控下会让
+      // page.goto 等满 30s 超时、脚本随之非零退出——这与上面「Greenhouse API 不可达
+      // 就 warn」是同一类外部依赖问题，不该把网络状态变成红套件。只有非导航类的
+      // 失败（脚本自身出错）才判 fail，避免把真正的回归一起咽掉。
+      const navFailure = `${lastRunFailure()?.stdout ?? ''}${lastRunFailure()?.stderr ?? ''}`;
+      if (/page\.goto:.*(?:Timeout \d+ms exceeded|net::ERR_)/.test(navFailure)) {
+        warn('archive render skipped — live page navigation timed out (site/network side, not an archiver regression)');
+      } else {
+        fail('live archive: script exited non-zero on live URL');
+      }
     } else {
       pass('live archive: exited 0');
 

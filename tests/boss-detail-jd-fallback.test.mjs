@@ -109,6 +109,11 @@ globalThis.document = {
 };
 
 // fetch 桩：可切换「风控页」与「短正文真职位」两种响应。
+// 本套件与其它 discovered 套件同进程串行跑，收尾必须还原真 fetch：这个桩只实现了
+// text()，留在 globalThis 上会让后面真正打本地 HTTP 的套件（user-agent、
+// providers/http-timeout）撞上 "res.json is not a function"——全量跑时按文件顺序
+// 偶发失败即此因。
+const nativeFetch = globalThis.fetch;
 const fetchState = { url: SECURITY_URL, redirected: true, html: CHALLENGE_HTML };
 globalThis.fetch = async () => ({
   ok: true,
@@ -215,3 +220,6 @@ if (stillFails) {
 } else {
   fail('S5b 无描述区的页面被当成成功，判据过松');
 }
+
+// 还原全局 fetch（见安装处的说明）。
+globalThis.fetch = nativeFetch;

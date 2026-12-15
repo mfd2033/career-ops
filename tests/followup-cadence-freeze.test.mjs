@@ -91,14 +91,17 @@ test('applied 最近跟进 20 天前且已读（默认）→ 建议冻结', () =
   assert.equal(e.freezeSuggested, true);
 });
 
-test('最近一次跟进带 [unread] → readState=unread，永不建议冻结', () => {
+// ADR-0079 修订（2026-11-12）：「对方未读」标注下线，freezeSuggested 不再看 readState。
+// readState 仍原样输出，只为历史行不留错、token 不混进 notes，不参与任何判定——
+// 所以带 [unread] 的历史行与不带标记的行走同一条沉默天数规则。
+test('最近一次跟进带 [unread]：readState 保留展示，但不再阻止冻结建议', () => {
   const c = analyzeFromContent(
     tracker(trackerRow(1, 'Applied', 40)),
     followups(fuRow(1, 1, 20, true)),
   );
   const e = entryFor(c, 1);
   assert.equal(e.readState, 'unread');
-  assert.equal(e.freezeSuggested, false);
+  assert.equal(e.freezeSuggested, true);
 });
 
 test('[unread] 只看最近一次：旧跟进带标记、最近跟进不带 → readState=read', () => {
