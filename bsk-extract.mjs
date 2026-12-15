@@ -103,8 +103,8 @@ export function extractSalaryFromText(text) {
  * 齐全，足够还原一条职位。
  *
  * sensorsdata 不含 jobHref，所以 href 用 `jobId` 拼兜底地址 `/all/<id>.html`
- * ——与真实地址 `/城市拼音/<id>.html` 共用同一个职位 id。该拼法在真人登录会话里
- * 能否解析到对应职位仍待复测（ADR-0104 待复测第 3 条）。
+ * ——与真实地址 `/城市拼音/<id>.html` 共用同一个职位 id。该拼法已复测：同一 id
+ * 两条 URL 的标题/公司/薪资一致（ADR-0104 复测记录，2026-12-15）。
  *
  * Pure —— 导出供测试，同时经 toString() 内联进 READ_DOM_JS，页面脚本与 Node 侧
  * 测试共用同一份实现。注意：本函数会被塞进模板字符串，内部不能出现反引号或
@@ -162,6 +162,12 @@ const READ_DOM_JS = `(() => {
   };
   const heading = pickText(['h1', '.name-box span.name', '[class*="name-box"] [class*="name"]']);
   let salary = pickText(['span.salary', '.name-box [class*="salary"]', '[class*="job-salary"]', '[class*="job-price"]']);
+  // 前程无忧详情页（登录态）：薪资只挂在 .tHeader .jTitle strong，上面那组通用
+  // 选择器（span.salary / -salary / -price）全不命中。只在本站兜底，不往通用列表里
+  // 加 .tHeader 这类结构性选择器，免得撞到别站同名结构。
+  if (!salary && /(^|\\.)51job\\.com$/i.test(location.hostname)) {
+    salary = pickText(['.tHeader .jTitle strong']);
+  }
   if (!salary) {
     const nb = document.querySelector('.name-box');
     if (nb) salary = extractSalaryFromText(nb.innerText || '');

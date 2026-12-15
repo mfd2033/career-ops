@@ -2,7 +2,7 @@
 
 ## 状态
 
-Proposed (2026-12-15)。采集侧决策已定。A 组（工单 01–04）已实现并实测；登录态相关的两张表与详情页字段仍待复测，复测完成后转 Accepted。
+Accepted (2026-12-15)。采集侧决策已定。A 组（工单 01–04）已实现并实测；登录信号与详情页字段已于 2026-12-15 在登录态浏览器复测收敛（见「复测记录」），原先靠猜的两张表换成实测值。
 
 ## 背景
 
@@ -83,6 +83,16 @@ Proposed (2026-12-15)。采集侧决策已定。A 组（工单 01–04）已实�
    - `bsk-extract.mjs` 的 `READ_DOM_JS` 增加 51job 卡片分支：解析 `.joblist-item [sensorsdata]`，合成 anchor（`label=jobTitle`、`city=jobArea`、`salary=jobSalary`、`href` 拼 `https://jobs.51job.com/all/<jobId>.html`）。sensorsdata 不含 `jobHref`，这是兜底拼法。
    - 详情页的标题/薪资/正文选择器**暂不写**：详情页在未登录自动化下是滑块验证页，没有取证条件。硬写只能靠猜。
 
+## 决策修订（2026-12-15，登录态复测后）
+
+D2 与 D6 里「靠猜」的部分已被实测替换，结论如下（证据见「复测记录」）：
+
+- **cookie 名不是登录证据，改用服务端探针。** `uid`/`JSESSIONID`/`guid`/`acw_tc` 在登录前后都存在，没有一个能单独区分。新增 `PLATFORM_SESSION_PROBES['51job']`，打站点自己的 `https://oauth.51job.com/ajax/get_token.php`：未登录 `{"status":"-1"}`，登录后 `{"status":"1"}`。`collectLoginSignals` 用它的结果覆盖 cookie 名单（探针失败时保留 cookie 结果、不猜）。探针只取 `status` 字段，不读取或记录任何 cookie 值、不落 token。
+  - 为什么不继续找 cookie 名：要拿到 HttpOnly 会话 cookie 名必须读会话凭证本身，收益只是省一次同站请求，代价是隐私面扩大；站点接口本来就回答了这个问题。
+- **用户区选择器收敛为 `div.user-info` / `a[href*="/pc/my"]` / `span.name-span`。** 未登录 headless 页面上三者命中数为 0，登录态页头 `div.user-info` 内是用户名 `span.name-span`。原候选里的 `[class*="avatar"]` 永远不命中——头像只是 `img src` 里的字面量，不是 class。
+- **详情页在登录态下不再要滑块，字段可采。** 登录态打开 `jobs.51job.com/<拼音>/<id>.html` 直接得到标题 / 薪资 / 完整 JD；未登录自动化仍是「滑动验证页面」。因此详情字段分支只在**登录态通道**（bsk / Chrome 扩展）有意义，Playwright 未登录通道仍只吃列表接口的 `jdText`。实测选择器：标题 `.tHeader .jTitle h1`、薪资 `.tHeader .jTitle strong`、城市 `.tHeader .msg .type_2`、正文 `.job-detail .bmsg.job_msg`。
+- **`/all/<id>.html` 与 `/<城市拼音>/<id>.html` 是同一职位。** 同一 id（172996306）两条路径的标题、公司、薪资完全一致，D6 的 bsk 兜底拼法成立。
+
 ## 被拒方案
 
 - **直接调 `search-pc` 接口拿数据**（拒绝）：无签名静默返回空数组，且 `message` 还写「成功」。这条路径会把「被拦」伪装成「无职位」，属于最难排查的失败形态。
@@ -101,7 +111,7 @@ Proposed (2026-12-15)。采集侧决策已定。A 组（工单 01–04）已实�
 - 已知限制：
   - 未登录搜索会被降级到默认城市（实测 `000000` → 郑州 `170200`），要全国范围必须显式传城市码。城市码表不在本篇。
   - 翻页上限实测 12 页（约 240 条），`--max` 仍作兜底。
-  - 登录信号表是半成品：`uid` 等 cookie 未登录即有，不能单独作判据；登录态下的真信号和用户区选择器待复测。
+  - 登录信号不是 cookie 名：四个候选 cookie 登录前后都存在，真信号走 `get_token.php` 探针（见「决策修订」）。
   - 未登录自动化下详情页仍被 WAF 拦；`jobs.51job.com/all/<id>.html` 这个兜底拼法已在真人登录浏览器里验到解析到对应职位（见「复测记录」）。
 - 回滚：去掉 `51job` 的白名单项与 `apiPagedCollect` 分支即可，无数据迁移、无接口变更。
 
@@ -111,11 +121,28 @@ Proposed (2026-12-15)。采集侧决策已定。A 组（工单 01–04）已实�
 - **搜索页的 51job 详情锚点全在推荐模块里**：bsk 通道读 `we.51job.com` 搜索页时，`a[href]` 命中 6 条 `jobs.51job.com/<目录>/<id>.html?s=pchome_jobgroup_joblist&t=0_0&req=…`，label 是「标题 薪资 公司 城市」糊成一串，且与卡片合成条目重复（同 id 两种路径）。因此 READ_DOM_JS 在 51job 页面上把 51job 域名的详情锚点整批丢弃，只信 `.joblist-item [sensorsdata]` 合成条目 —— 过滤后同一页面拿到 20 条干净条目，无重复、无推荐位。
 - **`zh-collect` 实测**：`--platform 51job --max 40 --no-login-wait` 一次跑通，回 40 条（两页），每条带标题/去参数详情地址/城市/薪资原文/`jdText` 全文；单次尝试即完成，未触发踢出重试。
 
+## 复测记录（2026-12-15，登录态）
+
+环境：bsk 连本机 Edge（站内已登录，页头显示用户名「马先生」）＋ 未登录 headless Chromium（独立 profile）做对照。
+
+| 观测项 | 登录态实测 | 未登录实测 |
+|--------|-----------|-----------|
+| `oauth.51job.com/ajax/get_token.php` | `{"status":"1","message":"成功"}` | `{"status":"-1","message":"未登录"}` |
+| 用户区选择器 `div.user-info` / `a[href*="/pc/my"]` / `span.name-span` | 页头 `div.user-info` 内命中用户名 | 三者命中数均为 0 |
+| 详情页 `jobs.51job.com/<拼音>/<id>.html` | 完整 JD，无滑块 | 「滑动验证页面」 |
+| `/all/<id>.html` 与 `/<拼音>/<id>.html` | 同 id 172996306 两条 URL 的标题/公司/薪资一致 | — |
+
+登录态详情页字段（DOM 实测）：`.tHeader .jTitle h1`（标题）、`.tHeader .jTitle strong`（薪资原文）、`.tHeader .msg .type_2`（城市）、`.job-detail .bmsg.job_msg`（JD 正文）。页头用户区结构：`div.user-info > a[href*="/pc/my/myjob"] > div.img-wrap > img` + `span.name-span`。
+
+「登录/注册」按钮文案在未登录 headless 页面上没有渲染出可见元素（hydrate 后仍为 0），该常量保留但**不能**当作 51job 的强负信号依赖；51job 的判定实际由探针 + 用户区两点支撑。
+
 ## 待复测（需要登录态）
 
-1. 登录 51job 后，哪个 cookie 名才算会话信号、用户区命中哪个选择器 → 收敛 D2 两张表。
-2. 登录后打开详情页是否仍要滑块 → 决定 D6 的详情字段分支要不要落代码。
-3. ~~`jobs.51job.com/all/<id>.html` 与 `jobs.51job.com/<拼音>/<id>.html` 是否指向同一职位~~ → 已复测，见上方「复测记录」。
+全部完成，结论并入「决策修订」：
+
+1. ~~登录 51job 后，哪个 cookie 名才算会话信号、用户区命中哪个选择器~~ → 无可用 cookie 名，改服务端探针；用户区 `div.user-info` 等三项落地。
+2. ~~登录后打开详情页是否仍要滑块~~ → 不要，字段选择器已实测。
+3. ~~`jobs.51job.com/all/<id>.html` 与 `jobs.51job.com/<拼音>/<id>.html` 是否指向同一职位~~ → 同一职位。
 
 ## Out of scope
 

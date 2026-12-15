@@ -19,6 +19,7 @@ import {
   LOGIN_URLS,
   LOGIN_BUTTON_TEXTS,
   PLATFORM_COOKIE_HINTS,
+  PLATFORM_SESSION_PROBES,
   USER_AREA_SELECTORS,
 } from "../lib/login-check.mjs";
 
@@ -97,12 +98,20 @@ test("verdicts are platform-agnostic at the pure-function layer", () => {
 
 // 51job 的未登录入口文案是「登录/注册」，精确匹配 `登录` 抓不到——不加这条，
 // 强负信号对 51job 等于失效。平台标签缺键会打 `[undefined]` 到采集日志。
-test("51job is a registered platform (label + login-button text)", () => {
+// 会话真信号用的是服务端探针（cookie 名登录前后无差别，见 ADR-0104 复测第 1 条）。
+test("51job is a registered platform (label + login-button text + session probe)", () => {
   assert.equal(PLATFORM_LABEL["51job"], "前程无忧");
   assert.equal(LOGIN_URLS["51job"], "https://we.51job.com/pc/search");
   assert.ok(LOGIN_BUTTON_TEXTS.includes("登录/注册"));
   assert.ok(Array.isArray(PLATFORM_COOKIE_HINTS["51job"]) && PLATFORM_COOKIE_HINTS["51job"].length > 0);
   assert.ok(Array.isArray(USER_AREA_SELECTORS["51job"]) && USER_AREA_SELECTORS["51job"].length > 0);
+  // 用户区选择器是登录态实测值：未登录 headless 页面上这些选择器命中数为 0，
+  // 所以它们既能当正信号，也不会在未登录时误报。
+  assert.deepEqual(USER_AREA_SELECTORS["51job"], ["div.user-info", 'a[href*="/pc/my"]', "span.name-span"]);
+  // 探针要能区分两头：登录后 status=1，未登录 status=-1。
+  assert.equal(PLATFORM_SESSION_PROBES["51job"].url, "https://oauth.51job.com/ajax/get_token.php");
+  assert.equal(PLATFORM_SESSION_PROBES["51job"].loggedInStatus, "1");
+  assert.equal(PLATFORM_SESSION_PROBES["51job"].loggedOutStatus, "-1");
 });
 
 // ── 非法输入：不明平台不抛错。全局强信号（jobData/loginButton）照常生效，
