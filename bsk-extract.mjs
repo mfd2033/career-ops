@@ -2,7 +2,7 @@
 /**
  * bsk-extract.mjs — fetch a job page through the user's OWN logged-in browser
  * (browser-skill / `bsk` CLI), for boards that wall headless and logged-out
- * browsers: BOSS直聘, 猎聘, 智联招聘.
+ * browsers: BOSS直聘, 猎聘, 智联招聘, 前程无忧(51job).
  *
  * WHY THIS EXISTS
  * Those boards serve captcha / anti-bot walls headlessly and to logged-out
@@ -94,6 +94,43 @@ export function extractSalaryFromText(text) {
   return m ? m[0].trim() : '';
 }
 
+/**
+ * 前程无忧职位卡片（`.joblist-item` 上的 `[sensorsdata]` 埋点 JSON）→ 合成 anchor。
+ *
+ * 为什么必须合成：51job 卡片里唯一的 `<a>` 是公司主页（`jobs.51job.com/all/co….html`），
+ * 没有职位详情锚点。照搬「a[href] + isZhJobDetailUrl」在 51job 上必然采到 0 条，
+ * 还会把公司页当成职位（ADR-0104 实测）。埋点属性里 jobId/jobTitle/jobSalary/jobArea
+ * 齐全，足够还原一条职位。
+ *
+ * sensorsdata 不含 jobHref，所以 href 用 `jobId` 拼兜底地址 `/all/<id>.html`
+ * ——与真实地址 `/城市拼音/<id>.html` 共用同一个职位 id。该拼法在真人登录会话里
+ * 能否解析到对应职位仍待复测（ADR-0104 待复测第 3 条）。
+ *
+ * Pure —— 导出供测试，同时经 toString() 内联进 READ_DOM_JS，页面脚本与 Node 侧
+ * 测试共用同一份实现。注意：本函数会被塞进模板字符串，内部不能出现反引号或
+ * 美元大括号。
+ *
+ * @param {string|object} raw 埋点属性原文（getAttribute 已解码 HTML 实体）
+ * @returns {{href: string, label: string, city: string, salary: string}|null}
+ */
+export function sensors51ToAnchor(raw) {
+  let data;
+  try {
+    data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return null;
+  }
+  const jobId = String(data?.jobId ?? '').trim();
+  const label = String(data?.jobTitle ?? '').replace(/\s+/g, ' ').trim();
+  if (!jobId || !label) return null;
+  return {
+    href: 'https://jobs.51job.com/all/' + jobId + '.html',
+    label,
+    city: String(data?.jobArea ?? '').trim(),
+    salary: String(data?.jobSalary ?? '').trim(),
+  };
+}
+
 // SPA listing pages (zhipin search, liepin search) render their rows
 // asynchronously: domcontentloaded fires on an empty body, and a single
 // immediate read returns zero anchors. Poll until the page has content.
@@ -107,6 +144,7 @@ const READ_DOM_JS = `(() => {
   const CITY_NAMES = ${JSON.stringify(CITY_NAMES)};
   ${extractCityFromText.toString()}
   ${extractSalaryFromText.toString()}
+  ${sensors51ToAnchor.toString()}
   const title = (document.querySelector('h1')?.innerText || document.title || '').trim();
   // 本岗标题 / 薪资**定点**提取（实证 2026-11-04 猎聘 #1217）：猎聘把标题区块
   // .job-apply-container（含 .name-box 与 span.salary）放在 <main> 之外，root 命中
@@ -149,6 +187,11 @@ const READ_DOM_JS = `(() => {
   const anchors = Array.from(document.querySelectorAll('a[href]'))
     .filter((el) => {
       if (el.closest('nav, header, footer')) return false;
+      // 前程无忧：真实列表卡片没有职位锚点（见下方 .joblist-item 分支），页面上能
+      // 命中的 jobs.51job.com 详情锚点全部来自「相关推荐 / 热门职位」等模块，label
+      // 是「标题 薪资 公司 城市」糊成一串。51job 页面上把这些锚点整批丢掉，只信
+      // 合成条目——不过滤会混进推荐位，还会与合成条目重复（实测 2026-12-15）。
+      if (/(^|\.)51job\.com$/i.test(location.hostname) && /(^|\.)51job\.com$/i.test(el.hostname)) return false;
       const s = window.getComputedStyle(el);
       if (s.display === 'none' || s.visibility === 'hidden') return false;
       return el.getClientRects().length > 0;
@@ -200,7 +243,21 @@ const READ_DOM_JS = `(() => {
         .filter((a) => a.label && a.href);
     }
   } catch (e) { /* a state read must never sink the DOM read */ }
-  return JSON.stringify({ title: title || heading, heading, salary, text, anchors: anchors.concat(synth), url: location.href });
+  // 前程无忧：职位卡片是 .joblist-item，卡内唯一的 <a> 是公司主页，职位字段只在
+  // [sensorsdata] 埋点属性里。按所属卡片排除右侧推荐位（[class*="rightbox"]
+  // .job-item）与页脚 SEO 区（.seo-tab-panel a.list-item）——那两处也挂着
+  // jobs.51job.com 链接，不排除就会被当成职位混进 listing（ADR-0104 实测）。
+  let job51 = [];
+  try {
+    job51 = Array.from(document.querySelectorAll('.joblist-item'))
+      .filter((card) => !card.closest('[class*="rightbox"], .seo-tab-panel'))
+      .map((card) => {
+        const holder = card.matches('[sensorsdata]') ? card : card.querySelector('[sensorsdata]');
+        return holder ? sensors51ToAnchor(holder.getAttribute('sensorsdata')) : null;
+      })
+      .filter(Boolean);
+  } catch (e) { /* 埋点属性格式变化不能拖垮整页读取 */ }
+  return JSON.stringify({ title: title || heading, heading, salary, text, anchors: anchors.concat(synth, job51), url: location.href });
 })()`;
 
 // ── bsk plumbing ─────────────────────────────────────────────────────────
@@ -372,7 +429,7 @@ export async function extractWithBsk({ url, mode = 'jd', max = 200, maxChars = 1
     throw e;
   }
   if (!allowNonZh && !isZhJobHost(url)) {
-    const e = new Error(`bsk extractor is wired for the Chinese boards (zhipin/liepin/zhaopin); got ${hostOf(url)}`);
+    const e = new Error(`bsk extractor is wired for the Chinese boards (zhipin/liepin/zhaopin/51job); got ${hostOf(url)}`);
     e.code = 'not_zh_job';
     throw e;
   }

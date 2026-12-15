@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 
 import { pass, fail, ROOT } from './helpers.mjs';
 import { pickExtractor } from '../browser-extract.mjs';
-import { extractWithBsk, parseSessionId, zhListingAnchors, listingWithCities, extractCityFromText, extractSalaryFromText, shouldReloadListing, isObservationRefusal, isRetryableEvaluateFailure, parseSyncOutput, execWithHardTimeout } from '../bsk-extract.mjs';
+import { extractWithBsk, parseSessionId, zhListingAnchors, listingWithCities, extractCityFromText, extractSalaryFromText, sensors51ToAnchor, shouldReloadListing, isObservationRefusal, isRetryableEvaluateFailure, parseSyncOutput, execWithHardTimeout } from '../bsk-extract.mjs';
 import { isZhJobDetailUrl, isZhJobHost } from '../lib/zh-jobs.mjs';
 
 const NODE = process.execPath;
@@ -487,7 +487,69 @@ for (const [desc, stdout, expected] of syncCases) {
   }
 }
 
-// ── S11: execWithHardTimeout（2026-09-20 #222 挂死回归锁）────────────────
+// ── S11: sensors51ToAnchor（前程无忧卡片埋点属性 → 合成职位条目）─────────────
+// 51job 卡片里唯一的 <a> 是公司主页，职位字段只在 [sensorsdata] 埋点 JSON 里。
+// 不合成的话 listing 模式在 51job 上恒为 0 条（ADR-0104 实测）。
+{
+  const SENSORS =
+    '{"jobId":"164928722","jobTitle":"运维工程师","jobSalary":"6-7千","jobArea":"郑州·管城回族区","companyId":"123456","jobTime":"2026-12-10"}';
+  const anchor = sensors51ToAnchor(SENSORS);
+  if (
+    anchor &&
+    anchor.label === '运维工程师' &&
+    anchor.href === 'https://jobs.51job.com/all/164928722.html' &&
+    anchor.city === '郑州·管城回族区' &&
+    anchor.salary === '6-7千'
+  ) {
+    pass('sensors51ToAnchor 还原 title/city/salary 并合成详情地址');
+  } else {
+    fail(`sensors51ToAnchor => ${JSON.stringify(anchor)}`);
+  }
+
+  // 参与合成的地址必须过详情 URL 闸门，否则 zhListingAnchors 会把它们全丢掉。
+  if (isZhJobDetailUrl(anchor && anchor.href)) pass('sensors51ToAnchor 合成地址通过 isZhJobDetailUrl');
+  else fail(`synthesized href rejected by isZhJobDetailUrl: ${anchor && anchor.href}`);
+
+  // 埋点缺失/坏掉时返回 null，不猜。
+  const broken = [
+    sensors51ToAnchor('not json'),
+    sensors51ToAnchor('{}'),
+    sensors51ToAnchor('{"jobId":"1"}'),
+    sensors51ToAnchor('{"jobTitle":"运维工程师"}'),
+    sensors51ToAnchor(undefined),
+  ];
+  if (broken.every((x) => x === null)) pass('sensors51ToAnchor 坏数据一律 null');
+  else fail(`sensors51ToAnchor(broken) => ${JSON.stringify(broken)}`);
+}
+
+{
+  // 合成 anchor 与真实详情锚点一起过滤网；公司主页 / 右侧推荐位残留都不许进。
+  const base = 'https://we.51job.com/pc/search?jobArea=170200&keyword=x';
+  const anchors = [
+    { href: 'https://jobs.51job.com/all/164928722.html', label: '运维工程师', city: '郑州', salary: '6-7千' },
+    { href: 'https://jobs.51job.com/zhengzhou/173973628.html?s=sou_sou_soulb&t=0_0', label: '驻场运维工程师' },
+    { href: 'https://jobs.51job.com/all/co1234567890.html', label: '河南某某信息技术有限公司' },
+    { href: 'https://we.51job.com/pc/search', label: '首页' },
+  ];
+  const filtered = zhListingAnchors(anchors, base);
+  const urls = filtered.map((a) => a.href);
+  const listing = listingWithCities({ url: base, anchors }, base, 200);
+  const synth = listing.jobs.find((j) => j.title === '运维工程师');
+  if (
+    filtered.length === 2 &&
+    urls.includes('https://jobs.51job.com/all/164928722.html') &&
+    urls.includes('https://jobs.51job.com/zhengzhou/173973628.html?s=sou_sou_soulb&t=0_0') &&
+    synth &&
+    synth.city === '郑州' &&
+    synth.salary === '6-7千'
+  ) {
+    pass('51job listing 保留合成条目与真实详情锚点，公司主页被挡掉');
+  } else {
+    fail(`51job listing => ${JSON.stringify(listing)}`);
+  }
+}
+
+// ── S12: execWithHardTimeout（2026-09-20 #222 挂死回归锁）────────────────
 // promisify(execFile) resolves on 'close' = exit AND every inherited stdio
 // handle closed. A grandchild that keeps the pipe open (what a bsk daemon
 // bootstrap does when no daemon is up) therefore made every timeoutMs in
