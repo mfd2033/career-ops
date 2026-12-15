@@ -3,21 +3,24 @@
  * zh-collect.mjs — 浏览器全量采集器（ADR-0001 D1/D2/D5）
  *
  * 用 Playwright 驱动系统 Edge（channel:'msedge'）+ 独立「求职 profile」目录，
- * 打开 BOSS直聘/猎聘/智联招聘 搜索页，按平台策略收全量职位链接：
+ * 打开 BOSS直聘/猎聘/智联招聘/前程无忧 搜索页，按平台策略收全量职位链接：
  *   - BOSS直聘 / 智联招聘：懒加载型，`page.mouse.wheel()`（CDP 原生 trusted
  *     滚轮，浏览器认可的真实输入）连续滚到底触发加载 —— 替代 bsk 只能 JS 设
  *     scrollTop 而拿不到全量（实测 17 vs 127）的缺陷。
  *   - 猎聘：分页型，识别分页控件逐页翻页；必须登录态（未登录返回空页）。
+ *   - 前程无忧：列表数据在带签名的 XHR 接口里，拦响应 + 点 Element UI 分页
+ *     控件翻页（ADR-0104 D4）。
  *
  * 采集前自动跑 multi-signal 登录预检（lib/login-check.mjs）；未登录时按
  * `--login-wait` 决定：等待扫码登录（自动弹窗 → 轮询已登录 → 自动关窗续采，
- * G8/A）或直接以未登录态采集（BOSS/智联可采；猎聘直接 login_required 失败）。
+ * G8/A）或直接以未登录态采集（BOSS/智联/51job 可采；猎聘直接 login_required 失败）。
  *
- * 输出契约 = BskListing：{ url, jobs: [{ title, url, city? }] }（职位链接去重、
- * 跟踪参数归一化）。退出码 0 = 成功；1 = 失败，stderr 输出 { error, code }。
+ * 输出契约 = BskListing：{ url, jobs: [{ title, url, city?, salary?, jdText? }] }
+ * （职位链接去重、跟踪参数归一化）。退出码 0 = 成功；1 = 失败，stderr 输出
+ * { error, code }。
  *
  * Usage:
- *   node zh-collect.mjs <url> --platform <zhipin|liepin|zhaopin>
+ *   node zh-collect.mjs <url> --platform <zhipin|liepin|zhaopin|51job>
  *       [--profile DIR] [--max N] [--login-wait|--no-login-wait]
  *       [--login-timeout S] [--wheel-timeout S] [--timeout MS]
  */
@@ -71,6 +74,14 @@ export function normalizeJobUrl(rawUrl) {
  */
 const NAV_LABEL_BLOCK = new Set(['查看更多信息', '查看全部', '查看更多', '更多职位', '查看详情']);
 
+// 搜索结果页主机白名单，分两档：
+//   - 前三站按精确主机名，口径与引入 51job 之前一字不差（改成后缀匹配会顺手把
+//     m.* 之类主机放进来，等于悄悄改了现有三站的判定）。
+//   - 51job 的采集入口会随城市/来源在 we./jobs./www. 之间漂移，按域后缀认；不这么
+//     放，它每次采集都会被判「被踢」，白跑 3 轮重导航（ADR-0104 D3）。
+const SEARCH_RESULT_HOSTS = new Set(['www.zhipin.com', 'www.zhaopin.com', 'www.liepin.com']);
+const SEARCH_RESULT_HOST_SUFFIXES = ['51job.com'];
+
 /**
  * 被风控踢出的判定：BOSS/智联的 anti-bot 二次判定会把已渲染的搜索页清空为
  * about:blank，或重定向到登录/用户页（web/user）。这些 URL 都不是搜索结果页
@@ -82,7 +93,11 @@ export function isKickedUrl(url) {
   if (!u || u === 'about:blank') return true;
   try {
     const p = new URL(u);
-    if (p.hostname !== 'www.zhipin.com' && p.hostname !== 'www.zhaopin.com' && p.hostname !== 'www.liepin.com') return true;
+    const host = p.hostname.toLowerCase();
+    const knownHost =
+      SEARCH_RESULT_HOSTS.has(host) ||
+      SEARCH_RESULT_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
+    if (!knownHost) return true;
     if (p.pathname.startsWith('/web/user') || p.pathname.startsWith('/web/passport')) return true;
   } catch {
     return true;
@@ -360,7 +375,7 @@ async function collect({ url, platform, profileDir, max, loginWait, loginTimeout
   const guard = rejectPrivateOrInvalid(url);
   if (guard) throw exitError(guard.code, guard.reason);
   if (!isZhJobHost(url)) {
-    throw exitError('not_zh_job', `collector is wired for zhipin/liepin/zhaopin; got ${hostOf(url)}`);
+    throw exitError('not_zh_job', `collector is wired for zhipin/liepin/zhaopin/51job; got ${hostOf(url)}`);
   }
 
   const { context, page, channel } = await launchProfileContext(profileDir);
@@ -410,7 +425,10 @@ async function collectOnce(page, { url, platform, max, loginWait, loginTimeoutMs
   notice(`[${PLATFORM_LABEL[platform]}] 登录预检：${verdict}`);
 
   if (verdict !== 'logged-in') {
-    if (loginWait && allowLoginWait) {
+    // 51job 未登录就能拿到列表（实测），强制登录等待只会白占 120s 预算把进程拖到
+    // browser-scan.ts 的超时线上，所以它跟猎聘/其余两站区别对待：直接以未登录态采
+    // （ADR-0104「被拒方案：强制登录才能采」）。
+    if (platform !== '51job' && loginWait && allowLoginWait) {
       notice(`[${PLATFORM_LABEL[platform]}] 未检测到登录态。请在弹出的窗口中扫码/登录（账号或验证码），登录后自动继续扫描（${Math.round(loginTimeoutMs / 1000)}s 超时）。`);
       // 被风控顶到登录墙/用户墙（如 BOSS 未登录重定向到 /web/user/）时，页面通常
       // 已自带登录引导（右上角「登录/注册」）。不要跳 platform 首页——BOSS 首页对
@@ -463,13 +481,13 @@ function hostOf(url) {
 }
 
 const USAGE = `Usage:
-  node zh-collect.mjs <url> --platform <zhipin|liepin|zhaopin> [options]
+  node zh-collect.mjs <url> --platform <zhipin|liepin|zhaopin|51job> [options]
 
-  --platform SRC       zhipin|liepin|zhaopin（必填）
+  --platform SRC       zhipin|liepin|zhaopin|51job（必填）
   --profile DIR        独立求职 profile 目录（默认 .cache/job-profile）
   --max N              listing 最大职位数（默认 ${DEFAULT_MAX}）
   --login-wait         未登录时自动等待扫码登录（默认开）
-  --no-login-wait      未登录直接采（BOSS/智联）或失败（猎聘）
+  --no-login-wait      未登录直接采（BOSS/智联/51job）或失败（猎聘）
   --login-timeout S    等待登录预算（默认 ${Math.round(DEFAULT_LOGIN_TIMEOUT_MS / 1000)}s）
   --wheel-timeout S    滚动/翻页采集预算（默认 ${Math.round(DEFAULT_WHEEL_TIMEOUT_MS / 1000)}s）
   --timeout MS         首次导航超时（默认 ${NAVIGATE_TIMEOUT_MS}ms）
@@ -503,7 +521,7 @@ function main() {
     else if (tok === '--timeout') navTimeoutMs = Number(next());
     else if (typeof tok === 'string' && !tok.startsWith('-') && url === undefined) url = tok;
   }
-  if (!url || !['zhipin', 'liepin', 'zhaopin'].includes(platform)) {
+  if (!url || !['zhipin', 'liepin', 'zhaopin', '51job'].includes(platform)) {
     console.error(JSON.stringify({ error: `usage: ${USAGE.split('\n')[1].trim()}`, code: 'bad_args' }));
     process.exit(1);
   }

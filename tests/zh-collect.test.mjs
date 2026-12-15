@@ -126,6 +126,19 @@ test("real search result pages are NOT kicked", () => {
   assert.equal(isKickedUrl("https://www.liepin.com/zhaopin/?key=x"), false);
 });
 
+// 51job 的搜索页与详情页会话在主域的不同子域上漂移（we./jobs./www.），按精确
+// 主机名认会把它每次都判成「被踢」，白跑 3 轮重导航。这条锁住后缀口径。
+test("51job subdomains are NOT kicked", () => {
+  assert.equal(isKickedUrl("https://we.51job.com/pc/search?jobArea=170200&keyword=x"), false);
+  assert.equal(isKickedUrl("https://jobs.51job.com/guanchenghuizuqu/164928722.html"), false);
+  assert.equal(isKickedUrl("https://www.51job.com/"), false);
+});
+
+test("51job-lookalike hosts are still kicked", () => {
+  assert.equal(isKickedUrl("https://not51job.com/pc/search"), true);
+  assert.equal(isKickedUrl("https://51job.com.evil.example/pc/search"), true);
+});
+
 // ── shouldRetryCollect：空结果 + 被踢 → 重试 ──
 
 test("empty jobs on a kicked URL retries while attempts remain", () => {
