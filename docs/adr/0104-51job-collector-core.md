@@ -136,6 +136,25 @@ D2 与 D6 里「靠猜」的部分已被实测替换，结论如下（证据见�
 
 「登录/注册」按钮文案在未登录 headless 页面上没有渲染出可见元素（hydrate 后仍为 0），该常量保留但**不能**当作 51job 的强负信号依赖；51job 的判定实际由探针 + 用户区两点支撑。
 
+## 复测记录（2026-12-15，扩展适配器）
+
+环境：bsk 连本机已登录 Edge，在真实页面上复核 `extension/site-51job.js` 的选择器与解析口径。只验 DOM 事实与纯函数输入，不含扩展进程。
+
+| 适配点 | 实测 |
+|--------|------|
+| `.joblist-item` + `[sensorsdata]` | 郑州「运维」搜索页 20 张卡全部解析出条目（`jobId` 纯数字、标题非空），无一张落空 |
+| 埋点容器位置 | `card.matches('[sensorsdata]')` 为 false，埋点挂在卡片内部元素上，`sensorsRaw` 走的是 `querySelector` 分支 |
+| 推荐位 / SEO 区混入 | 本次 0 条；`cardIsList` 的 `rightbox` / `.seo-tab-panel` 排除没有误伤正常卡 |
+| `.joblist-item-left` | 命中，`cardActionMounts` 的挂载点成立 |
+| `.cname` | 命中，取到公司名（快评前缀可用） |
+| 分页控件 | `.el-pagination` 1 个、未禁用 `.btn-next` 1 个、`.el-pager li.number` 7 个，`click51JobPage` 的数字优先路径与末页回退都有控件 |
+| `isDetailPath('/all/<id>.html')` | true；打开该地址页面标题即该职位，兜底拼法有效 |
+| 详情页四个选择器 | `.tHeader .jTitle h1` 标题 16 字、`.tHeader .jTitle strong` = 「1-2万」、`.job-detail .bmsg.job_msg` 611 字（不触发 `.job-detail` 回退）、`.com_msg .com_name` 命中公司名；登录态无滑块 |
+
+样本三条：`运营管理员-郑州(J11312)` / 1-2万 / 郑州；`项目运维主管/工程师` / 1-1.2万 / 郑州·中牟县；`系统运维专员` / 5千-1万 / 郑州。
+
+未覆盖：扩展进程内链路（`init` 注入、`fetch-detail-html` 消息往返、卡片浮窗 UI），需在 `chrome://extensions` 重载扩展后人工点验。
+
 ## 待复测（需要登录态）
 
 全部完成，结论并入「决策修订」：
@@ -144,10 +163,15 @@ D2 与 D6 里「靠猜」的部分已被实测替换，结论如下（证据见�
 2. ~~登录后打开详情页是否仍要滑块~~ → 不要，字段选择器已实测。
 3. ~~`jobs.51job.com/all/<id>.html` 与 `jobs.51job.com/<拼音>/<id>.html` 是否指向同一职位~~ → 同一职位。
 
-## Out of scope
+## 范围外与后续增量
 
-- B 组 Chrome 扩展：`extension/site-51job.js`、manifest 的 `host_permissions` 与 `content_scripts`、background 的 `DRIVE_SOURCES`。
-- C 组 Web 纯函数：`BROWSER_SOURCES` 源集合、城市码映射、薪资解析、`source-label` 文案。
-- D 组 UI 与文案：今日页入口、探索页平台选择、筛选器选项。
+原先划在范围外的 B/C/D 三组，已在实现阶段一并完成：
+
+- B 组 Chrome 扩展（`c602033`）：`extension/site-51job.js`、manifest 的 `host_permissions` 与 `content_scripts`、background 的 `DRIVE_SOURCES`，含 `fetch-detail-html` 跨子域代抓。
+- C 组 Web 纯函数（`d941d89`）：`BROWSER_SOURCES` 源集合、城市码映射、薪资解析、`source-label` 文案。
+- D 组 UI 与文案（`b6bf023`）：今日页站点入口、探索页平台选择、配置页每站采集上限。
+
+仍不在本 ADR 范围：
+
 - 城市码表与「全国」语义（要独立数据表 + `check-table-freshness.mjs` 口径）。
-- 详情页抓取、自动投递、登录态中途续扫。
+- 自动投递、登录态中途续扫。
