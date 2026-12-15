@@ -554,6 +554,12 @@ const DRIVE_SOURCES = {
     hostRe: /^https?:\/\/([^/]*\.)?zhaopin\.com\//i,
     isDetail: (p) => /^\/jobdetail\/[^/?#]+\.htm$/i.test(p),
   },
+  // 前程无忧：详情页是 /<目录>/<纯数字>.html（/all/ 与 /<城市拼音>/ 两种），
+  // 公司页 /all/co….html 不是纯数字，不会被当成详情页。
+  "51job": {
+    hostRe: /^https?:\/\/([^/]*\.)?51job\.com\//i,
+    isDetail: (p) => /^\/[A-Za-z0-9_-]+\/\d+\.html$/i.test(p),
+  },
 };
 
 // {source, url} → { scanId, tabId };同一 source+url 已有活跃驱动时,重复 drive-scan
@@ -1112,7 +1118,7 @@ async function resolveJobJump(msg, sender) {
 // 超限才是异常膨胀。被拦到验证/登录页由消费端「JD 文本过短」兜住。
 const FETCH_HTML_TIMEOUT_MS = 15000;
 const FETCH_HTML_MAX_CHARS = 400000;
-const FETCH_HTML_HOSTS = [/(^|\.)zhaopin\.com$/i, /(^|\.)zhipin\.com$/i, /(^|\.)liepin\.com$/i];
+const FETCH_HTML_HOSTS = [/(^|\.)zhaopin\.com$/i, /(^|\.)zhipin\.com$/i, /(^|\.)liepin\.com$/i, /(^|\.)51job\.com$/i];
 
 async function fetchDetailHtml(rawUrl) {
   let u;

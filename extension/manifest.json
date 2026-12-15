@@ -10,6 +10,7 @@
     "http://localhost/*",
     "http://127.0.0.1/*",
     "https://*.zhaopin.com/*",
+    "https://*.51job.com/*",
     "https://*.zhipin.com/*",
     "https://*.liepin.com/*"
   ],
@@ -56,6 +57,20 @@
         "card-status-pure.js",
         "core.js",
         "site-zhaopin.js",
+        "followup-send-pure.js",
+        "followup-send.js",
+        "followup-settle-bar.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://*.51job.com/*"],
+      "js": [
+        "scan-pure.js",
+        "detail-panel-pure.js",
+        "card-status-pure.js",
+        "core.js",
+        "site-51job.js",
         "followup-send-pure.js",
         "followup-send.js",
         "followup-settle-bar.js"

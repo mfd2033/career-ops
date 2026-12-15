@@ -1,0 +1,136 @@
+// site-51job 适配对象契约测试（ADR-0104）。
+//
+// 覆盖可脱离 DOM 的部分：
+//   • parseSensors51 —— 埋点 JSON → 职位字段，缺 jobId/标题即判失败；
+//   • detailUrlOf / isDetailPath —— /all/<id>.html 与 /<城市拼音>/<id>.html 都算详情页，
+//     公司页 /all/co….html 必须排除；
+//   • site 对象契约形状 —— hostMatch、选择器、分页扫描声明、evaluateInlineJd、
+//     跟踪参数表，以及前三站专属能力键不声明（core 以 typeof 守卫）。
+// 真实 DOM 提取（extractDetailJd / cardIsList / extractPosterName）依赖登录态页面，
+// 在浏览器里手工验证，node 无 jsdom 不重复测。
+//
+// Run:  node --test tests/lib/job51-site.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const mod = await import(pathToFileURL(join(ROOT, "extension", "site-51job.js")).href);
+// CJS 互操作: module.exports 对象即 default。
+const { JOB51_SITE, isDetailPath, parseSensors51, detailUrlOf, cardMeta } = mod.default ?? mod;
+
+// 真实埋点形态（2026-12-15 登录态搜索页 .joblist-item 取证，字段裁剪到本适配关心的那几个）。
+const SENSORS = JSON.stringify({
+  jobId: "171078064",
+  jobTitle: "系统运维工程师（郑州）(J13286)",
+  jobSalary: "7千-1.4万",
+  jobArea: "郑州·金水区",
+  companyId: "244442",
+  jobTime: "2026-05-15 17:23:18",
+});
+
+test("parseSensors51: 埋点 JSON 还原职位字段", () => {
+  assert.deepEqual(parseSensors51(SENSORS), {
+    jobId: "171078064",
+    title: "系统运维工程师（郑州）(J13286)",
+    salary: "7千-1.4万",
+    city: "郑州·金水区",
+  });
+});
+
+test("parseSensors51: 缺 jobId / 标题 / 坏 JSON 一律判失败（不产出半条职位）", () => {
+  assert.equal(parseSensors51(JSON.stringify({ jobTitle: "运维" })), null);
+  assert.equal(parseSensors51(JSON.stringify({ jobId: "171078064" })), null);
+  assert.equal(parseSensors51(JSON.stringify({ jobId: "abc", jobTitle: "运维" })), null);
+  assert.equal(parseSensors51("not json"), null);
+  assert.equal(parseSensors51(""), null);
+  assert.equal(parseSensors51(undefined), null);
+});
+
+test("parseSensors51: 标题里的连续空白归一成单空格", () => {
+  const s = parseSensors51(JSON.stringify({ jobId: "1", jobTitle: "  运维\n工程师  " }));
+  assert.equal(s.title, "运维 工程师");
+});
+
+test("detailUrlOf: 纯数字 id 拼 /all/ 兜底地址，非数字返回空串", () => {
+  assert.equal(detailUrlOf("172996306"), "https://jobs.51job.com/all/172996306.html");
+  assert.equal(detailUrlOf(""), "");
+  assert.equal(detailUrlOf("coUzcFZQJlAjgGZ1My"), "");
+  assert.equal(detailUrlOf(undefined), "");
+});
+
+test("isDetailPath: /all/ 与 /<城市拼音>/ 两种详情地址都算", () => {
+  assert.equal(isDetailPath("/all/172996306.html"), true);
+  assert.equal(isDetailPath("/zhengzhou/172996306.html"), true);
+  assert.equal(isDetailPath("/jinshuiqu/172996306.html"), true);
+});
+
+test("isDetailPath: 公司页 / 搜索页 / 其他路径都不算详情页", () => {
+  for (const p of [
+    "/all/coUzcFZQJlAjgGZ1My.html",
+    "/pc/search",
+    "/",
+    "/all/",
+    "/all/172996306.html/",
+    "",
+  ]) {
+    assert.equal(isDetailPath(p), false, `pathname=${JSON.stringify(p)}`);
+  }
+});
+
+test("cardMeta: 结构化字段优先取埋点，公司名取卡片 DOM", () => {
+  // 最小卡片桩：只实现本函数用到的 querySelector 面。
+  const nodes = {
+    "[sensorsdata]": { getAttribute: (name) => (name === "sensorsdata" ? SENSORS : null) },
+    ".cname": { innerText: " 曙光信息产业股份有限公司 " },
+  };
+  const card = { querySelector: (sel) => nodes[sel] || null };
+  const meta = cardMeta(card);
+  assert.equal(meta.url, "https://jobs.51job.com/all/171078064.html");
+  assert.equal(meta.title, "系统运维工程师（郑州）(J13286)");
+  assert.equal(meta.company, "曙光信息产业股份有限公司");
+  assert.equal(meta.salary, "7千-1.4万");
+  assert.equal(meta.city, "郑州·金水区");
+});
+
+test("JOB51_SITE: 契约形状（选择器、宿主、分页、详情内联评估）", () => {
+  assert.ok(JOB51_SITE, "site object must be exported");
+  assert.ok(JOB51_SITE.hostMatch instanceof RegExp);
+  assert.equal(JOB51_SITE.hostMatch.test("we.51job.com"), true);
+  assert.equal(JOB51_SITE.hostMatch.test("jobs.51job.com"), true);
+  assert.equal(JOB51_SITE.hostMatch.test("www.51job.com"), true);
+  assert.equal(JOB51_SITE.hostMatch.test("not51job.com"), false);
+  assert.equal(JOB51_SITE.source, "51job");
+  assert.equal(JOB51_SITE.cardSelector, ".joblist-item");
+  // 卡片没有职位锚点，linkSelector 指向埋点容器本身（职位字段的唯一来源）。
+  assert.equal(JOB51_SITE.linkSelector, "[sensorsdata]");
+  assert.equal(JOB51_SITE.isPageMode, true, "51job 搜索页是分页型，不是懒加载滚动");
+  assert.equal(typeof JOB51_SITE.findNextPageBtn, "function");
+  assert.equal(JOB51_SITE.evaluateInlineJd, true);
+  for (const key of ["isDetailPath", "cardIsList", "cardUrl", "extractDetailJd", "extractPosterName", "cardActionMounts", "cardCompany", "fetchCardJd"]) {
+    assert.equal(typeof JOB51_SITE[key], "function", `${key} must be a function`);
+  }
+});
+
+test("JOB51_SITE: 跟踪参数表只剥详情链接的 s/t/req（不动全局去重口径）", () => {
+  const params = JOB51_SITE.extraTrackingParams;
+  assert.ok(Array.isArray(params));
+  for (const name of ["s", "t", "req"]) {
+    assert.ok(params.some((re) => re.test(name)), `tracking param ${name} must be stripped`);
+  }
+  // 通用词之外的参数不剥（宁可多留一个参数，也不误伤别的站/别的语义）。
+  for (const name of ["jobId", "page", "keyword"]) {
+    assert.equal(params.some((re) => re.test(name)), false, `${name} must NOT be stripped`);
+  }
+});
+
+test("JOB51_SITE: 前三站专属能力键不声明（typeof 守卫契约）", () => {
+  assert.equal("ids" in JOB51_SITE, false);
+  assert.equal("ensureRightPaneButton" in JOB51_SITE, false);
+  assert.equal("extractListPaneJd" in JOB51_SITE, false);
+  assert.equal("currentActiveUrl" in JOB51_SITE, false);
+  assert.equal("fetchRestPages" in JOB51_SITE, false);
+});
