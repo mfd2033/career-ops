@@ -17,7 +17,7 @@ export const ATS_LABEL: Record<AtsSource, string> = {
  *  .mjs (browser-search.mjs) so node:test can import them; re-exported here
  *  (with the literal TS type restored) so client components and server routes
  *  share ONE closed set. */
-export type BrowserSource = "zhipin" | "liepin" | "zhaopin";
+export type BrowserSource = "zhipin" | "liepin" | "zhaopin" | "51job";
 export const BROWSER_SOURCES: BrowserSource[] = rawBrowserSources as BrowserSource[];
 export const cleanBrowserSources = ((v: unknown) => rawCleanBrowserSources(v)) as (v: unknown) => BrowserSource[];
 export const parseBrowserSources = ((s: string | null | undefined) =>
@@ -34,6 +34,7 @@ export const BROWSER_LABEL: Record<BrowserSource, string> = {
   zhipin: "BOSS直聘",
   liepin: "猎聘",
   zhaopin: "智联招聘",
+  "51job": "前程无忧",
 };
 
 /** The full UI filter state. The keyword/location lists mirror scan.mjs's

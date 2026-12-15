@@ -15,6 +15,7 @@ const HOST_LABELS = [
   ["zhipin.com", "BOSS直聘", "boss"],
   ["liepin.com", "猎聘", "liepin"],
   ["zhaopin.com", "智联招聘", "zhaopin"],
+  ["51job.com", "前程无忧", null],
   ["lagou.com", "拉勾", null],
   ["greenhouse.io", "Greenhouse", null],
   ["lever.co", "Lever", null],

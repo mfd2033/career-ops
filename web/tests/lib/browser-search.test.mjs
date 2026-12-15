@@ -157,6 +157,14 @@ test("parseSalaryText: 智联「万」按月薪 ×10 折算", () => {
   assert.deepEqual(parseSalaryText("2万-3万", "zhaopin"), { minK: 20, maxK: 30 });
 });
 
+test("parseSalaryText: 前程无忧「万」按月薪 ×10 折算（与智联同口径，不是猎聘的年薪）", () => {
+  // 51job 列表接口的 provideSalaryString 形态：2.5-5万 / 1-2万·13薪 / 8千-1.2万
+  assert.deepEqual(parseSalaryText("2.5-5万", "51job"), { minK: 25, maxK: 50 });
+  assert.deepEqual(parseSalaryText("1-2万·13薪", "51job"), { minK: 10, maxK: 20 });
+  assert.deepEqual(parseSalaryText("8千-1.2万", "51job"), { minK: 8, maxK: 12 });
+  assert.equal(parseSalaryText("面议", "51job"), null);
+});
+
 test("parseSalaryText: 猎聘裸「万」按年薪 ÷12 折算", () => {
   const r = parseSalaryText("20-35万", "liepin");
   assert.equal(r.minK, Math.round((200 / 12) * 10) / 10);

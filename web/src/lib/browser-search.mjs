@@ -8,7 +8,7 @@
 import { buildTitleFilterExplained } from "./core/title-keywords.mjs";
 
 /** The closed set of Chinese job boards the browser mode can search. */
-export const BROWSER_SOURCES = ["zhipin", "liepin", "zhaopin"];
+export const BROWSER_SOURCES = ["zhipin", "liepin", "zhaopin", "51job"];
 
 /**
  * Search-URL templates per platform. `{q}` is replaced with the URI-encoded
@@ -23,6 +23,10 @@ export const SEARCH_TEMPLATES = {
   zhipin: "https://www.zhipin.com/web/geek/job?query={q}",
   liepin: "https://www.liepin.com/zhaopin/?key={q}",
   zhaopin: "https://www.zhaopin.com/jobs?kw={q}",
+  // 51job 的「全国」码是 000000，但实测站点会把它换成登录账号的默认城市
+  // （2026-12-15：传 000000 实际按郑州 170200 返回）——这是站点行为，不是拼错。
+  // 要真按城市采，必须在 URL 里显式给 jobArea，见 BROWSER_CITY_MAP 的 51job 列。
+  "51job": "https://we.51job.com/pc/search?jobArea=000000&keyword={q}",
 };
 
 /**
@@ -35,43 +39,47 @@ export const SEARCH_TEMPLATES = {
  *   • zhipin → `&city={code}`  (e.g. 郑州 = 101180100)
  *   • liepin → `&dq={code}`   (dq 数字城市码，e.g. 郑州 = 150020; 替代已失效的 /city-{slug}/ 路径)
  *   • zhaopin → `&jl={code}`  (智联数字城市码，e.g. 郑州 = 719; 中文名 jl 已失效, 返回全国职位)
+ *   • 51job  → `&jobArea={code}` (51job 六位地区码，e.g. 郑州 = 170200)
+ *
+ * 51job 列的值取自站方自带的地区表 `seo_dd_areas.js`（搜索页加载的静态资源，
+ * 2026-12-15 抓取），不是逐城猜出来的；郑州 170200 与线上搜索结果的城市一致。
  */
 export const BROWSER_CITY_MAP = {
-  北京: { zhipin: "101010100", liepin: "010", zhaopin: "530" },
-  上海: { zhipin: "101020100", liepin: "020", zhaopin: "538" },
-  广州: { zhipin: "101280100", liepin: "050020", zhaopin: "763" },
-  深圳: { zhipin: "101280600", liepin: "050090", zhaopin: "765" },
-  杭州: { zhipin: "101210100", liepin: "070020", zhaopin: "653" },
-  成都: { zhipin: "101270100", liepin: "280020", zhaopin: "801" },
-  武汉: { zhipin: "101200100", liepin: "170020", zhaopin: "736" },
-  南京: { zhipin: "101190100", liepin: "060020", zhaopin: "635" },
-  苏州: { zhipin: "101190400", liepin: "060080", zhaopin: "639" },
-  西安: { zhipin: "101110100", liepin: "270020", zhaopin: "854" },
-  天津: { zhipin: "101030100", liepin: "030", zhaopin: "531" },
-  重庆: { zhipin: "101040100", liepin: "040", zhaopin: "551" },
-  郑州: { zhipin: "101180100", liepin: "150020", zhaopin: "719" },
-  长沙: { zhipin: "101250100", liepin: "180020", zhaopin: "749" },
-  济南: { zhipin: "101120100", liepin: "250020", zhaopin: "702" },
-  青岛: { zhipin: "101120200", liepin: "250070", zhaopin: "703" },
-  合肥: { zhipin: "101220100", liepin: "080020", zhaopin: "664" },
-  福州: { zhipin: "101230100", liepin: "090020", zhaopin: "681" },
-  厦门: { zhipin: "101230200", liepin: "090040", zhaopin: "682" },
-  昆明: { zhipin: "101290100", liepin: "310020", zhaopin: "831" },
-  贵阳: { zhipin: "101260100", liepin: "120020", zhaopin: "822" },
-  南宁: { zhipin: "101300100", liepin: "110020", zhaopin: "785" },
-  海口: { zhipin: "101310100", liepin: "130020", zhaopin: "799" },
-  南昌: { zhipin: "101240100", liepin: "200020", zhaopin: "691" },
-  太原: { zhipin: "101100100", liepin: "260020", zhaopin: "576" },
-  石家庄: { zhipin: "101090100", liepin: "140020", zhaopin: "565" },
-  呼和浩特: { zhipin: "101080100", liepin: "220020", zhaopin: "587" },
-  沈阳: { zhipin: "101070100", liepin: "210020", zhaopin: "599" },
-  大连: { zhipin: "101070200", liepin: "210040", zhaopin: "600" },
-  长春: { zhipin: "101060100", liepin: "190020", zhaopin: "613" },
-  哈尔滨: { zhipin: "101050100", liepin: "160020", zhaopin: "622" },
-  兰州: { zhipin: "101160100", liepin: "100020", zhaopin: "864" },
-  乌鲁木齐: { zhipin: "101130100", liepin: "300020", zhaopin: "890" },
-  西宁: { zhipin: "101150100", liepin: "240020", zhaopin: "878" },
-  银川: { zhipin: "101170100", liepin: "230020", zhaopin: "886" },
+  北京: { zhipin: "101010100", liepin: "010", zhaopin: "530", "51job": "010000" },
+  上海: { zhipin: "101020100", liepin: "020", zhaopin: "538", "51job": "020000" },
+  广州: { zhipin: "101280100", liepin: "050020", zhaopin: "763", "51job": "030200" },
+  深圳: { zhipin: "101280600", liepin: "050090", zhaopin: "765", "51job": "040000" },
+  杭州: { zhipin: "101210100", liepin: "070020", zhaopin: "653", "51job": "080200" },
+  成都: { zhipin: "101270100", liepin: "280020", zhaopin: "801", "51job": "090200" },
+  武汉: { zhipin: "101200100", liepin: "170020", zhaopin: "736", "51job": "180200" },
+  南京: { zhipin: "101190100", liepin: "060020", zhaopin: "635", "51job": "070200" },
+  苏州: { zhipin: "101190400", liepin: "060080", zhaopin: "639", "51job": "070300" },
+  西安: { zhipin: "101110100", liepin: "270020", zhaopin: "854", "51job": "200200" },
+  天津: { zhipin: "101030100", liepin: "030", zhaopin: "531", "51job": "050000" },
+  重庆: { zhipin: "101040100", liepin: "040", zhaopin: "551", "51job": "060000" },
+  郑州: { zhipin: "101180100", liepin: "150020", zhaopin: "719", "51job": "170200" },
+  长沙: { zhipin: "101250100", liepin: "180020", zhaopin: "749", "51job": "190200" },
+  济南: { zhipin: "101120100", liepin: "250020", zhaopin: "702", "51job": "120200" },
+  青岛: { zhipin: "101120200", liepin: "250070", zhaopin: "703", "51job": "120300" },
+  合肥: { zhipin: "101220100", liepin: "080020", zhaopin: "664", "51job": "150200" },
+  福州: { zhipin: "101230100", liepin: "090020", zhaopin: "681", "51job": "110200" },
+  厦门: { zhipin: "101230200", liepin: "090040", zhaopin: "682", "51job": "110300" },
+  昆明: { zhipin: "101290100", liepin: "310020", zhaopin: "831", "51job": "250200" },
+  贵阳: { zhipin: "101260100", liepin: "120020", zhaopin: "822", "51job": "260200" },
+  南宁: { zhipin: "101300100", liepin: "110020", zhaopin: "785", "51job": "140200" },
+  海口: { zhipin: "101310100", liepin: "130020", zhaopin: "799", "51job": "100200" },
+  南昌: { zhipin: "101240100", liepin: "200020", zhaopin: "691", "51job": "130200" },
+  太原: { zhipin: "101100100", liepin: "260020", zhaopin: "576", "51job": "210200" },
+  石家庄: { zhipin: "101090100", liepin: "140020", zhaopin: "565", "51job": "160200" },
+  呼和浩特: { zhipin: "101080100", liepin: "220020", zhaopin: "587", "51job": "280200" },
+  沈阳: { zhipin: "101070100", liepin: "210020", zhaopin: "599", "51job": "230200" },
+  大连: { zhipin: "101070200", liepin: "210040", zhaopin: "600", "51job": "230300" },
+  长春: { zhipin: "101060100", liepin: "190020", zhaopin: "613", "51job": "240200" },
+  哈尔滨: { zhipin: "101050100", liepin: "160020", zhaopin: "622", "51job": "220200" },
+  兰州: { zhipin: "101160100", liepin: "100020", zhaopin: "864", "51job": "270200" },
+  乌鲁木齐: { zhipin: "101130100", liepin: "300020", zhaopin: "890", "51job": "310200" },
+  西宁: { zhipin: "101150100", liepin: "240020", zhaopin: "878", "51job": "320200" },
+  银川: { zhipin: "101170100", liepin: "230020", zhaopin: "886", "51job": "290200" },
 };
 
 /**
@@ -97,6 +105,13 @@ export function applyBrowserCity(source, baseUrl, nativeValue) {
   const native = String(nativeValue ?? "").trim();
   if (!native) return baseUrl;
   switch (source) {
+    case "51job": {
+      // 51job 的模板自带 jobArea=000000（全国占位），有城市时**替换**而不是追加：
+      // 同一 URL 出现两个 jobArea 时站点取哪一个没有文档保证，替换只有一种解释。
+      const url = new URL(baseUrl);
+      url.searchParams.set("jobArea", native);
+      return url.toString();
+    }
     case "zhipin":
     case "zhaopin":
     case "liepin":
@@ -277,9 +292,9 @@ export function applyBrowserTitleGate(jobs, titleFilter) {
 /**
  * Parse a raw card salary string into a monthly-K range, or null when the text
  * carries no monthly-salary value (面议 / 元/天 / garbage). Pure — exported for
- * tests. `source` is the board id ("zhipin"/"liepin"/"zhaopin"); DiscoveredOffer's
+ * tests. `source` is the board id ("zhipin"/"liepin"/"zhaopin"/"51job"); DiscoveredOffer's
  * "browser-{source}" form is accepted too. An unknown source treats a bare 万
- * as monthly (智联's usage — the only board where 万 is the DEFAULT form).
+ * as monthly (智联's usage, and 51job's too — 前程无忧的「2.5-5万」就是月薪).
  * @param {string} [text]
  * @param {string} [source]
  * @returns {{ minK: number, maxK: number } | null}

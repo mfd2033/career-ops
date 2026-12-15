@@ -55,7 +55,7 @@ export function noteSalaryTail(note) {
  * （CONTEXT.md「薪资文本」）。收件箱行不带 source 列，从 URL host 推。
  * 纯 — 导出给测试。
  * @param {string} [url]
- * @returns {string} "zhipin" | "liepin" | "zhaopin" | ""（未知站点按缺省口径）
+ * @returns {string} "zhipin" | "liepin" | "zhaopin" | "51job" | ""（未知站点按缺省口径）
  */
 export function salaryBoardFromUrl(url) {
   let host = "";
@@ -67,6 +67,9 @@ export function salaryBoardFromUrl(url) {
   if (host === "zhipin.com" || host.endsWith(".zhipin.com")) return "zhipin";
   if (host === "liepin.com" || host.endsWith(".liepin.com")) return "liepin";
   if (host === "zhaopin.com" || host.endsWith(".zhaopin.com")) return "zhaopin";
+  // 前程无忧：详情页在 jobs.51job.com，公司页在 /all/co…；裸「万」（2.5-5万）是月薪，
+  // 与 parseSalaryText 的缺省口径一致，这里显式给站 id 只为语义清楚、日后好分叉。
+  if (host === "51job.com" || host.endsWith(".51job.com")) return "51job";
   return "";
 }
 

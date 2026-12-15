@@ -11,15 +11,17 @@
 // 站点 key 用探索页浏览器源名（explore.ts BrowserSource：zhipin/liepin/zhaopin），与
 // buildSearchUrls / expandSearchTargets 同口径，保证驱动消息能一一对上。
 
-/** 三站采集上限默认值。猎聘分页型抬到 1200；BOSS/智联懒加载保持 400 防风控。 */
+/** 四站采集上限默认值。猎聘分页型抬到 1200；BOSS/智联懒加载与 51job 分页都保持 400
+ *  （51job 接口 20 条/页、实测上限 12 页 ≈ 240，400 够用且不必调）。 */
 export const SCAN_MAX_DEFAULT = {
   zhipin: 400,
   liepin: 1200,
   zhaopin: 400,
+  "51job": 400,
 };
 
 /** 限制站点 key 白名单（给 TS 端用；单测/消歧义引用同一默认对象）。 */
-export const SCAN_MAX_SITES = ["zhipin", "liepin", "zhaopin"];
+export const SCAN_MAX_SITES = ["zhipin", "liepin", "zhaopin", "51job"];
 
 /** 配置值存放的 localStorage 主键（与扫描方式等共享同一个 career-ops:config 对象）。 */
 export const SCAN_MAX_KEY = "career-ops:config";
