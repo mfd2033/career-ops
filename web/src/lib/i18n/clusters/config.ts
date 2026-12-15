@@ -153,7 +153,7 @@ export const en: Dict = {
   "config.scanSourceBskDesc": "Scan the Chinese boards — BOSS直聘, 猎聘, 智联招聘 — through your own logged-in browser. Needs browser-skill.",
 
   "config.scanMaxTitle": "Per-site scan cap",
-  "config.scanMaxDesc": "Max postings collected per Chinese board in the Explorer browser scan. Liepin (paged) defaults to 1200 so large keywords aren't truncated at the 400 cap; BOSS/Zhaopin (lazy-load) keep 400.",
+  "config.scanMaxDesc": "Max postings collected per Chinese board in the Explorer browser scan. Liepin (paged) defaults to 1200 so large keywords aren't truncated at the 400 cap; BOSS/Zhaopin (lazy-load) and 51job (20 per page, ~12 pages max) keep 400.",
 
   "config.concurrencyTitle": "Global concurrency limit",
   "config.concurrencyDesc": "How many evaluation CLI processes may run at the SAME time across the web single-card, web batch, and browser extension. Extra tasks queue and show as 排队中.",
@@ -442,7 +442,7 @@ export const zh: Dict = {
   "config.scanSourceBskDesc": "通过你已登录的浏览器扫描国内平台 — BOSS直聘、猎聘、智联招聘。需安装 browser-skill。",
 
   "config.scanMaxTitle": "每站采集上限",
-  "config.scanMaxDesc": "探索页浏览器扫描时，每个国内平台最多采集的职位条数。猎聘（分页型）默认 1200，避免大关键词被 400 上限截掉末页；BOSS/智联（懒加载）保持 400。",
+  "config.scanMaxDesc": "探索页浏览器扫描时，每个国内平台最多采集的职位条数。猎聘（分页型）默认 1200，避免大关键词被 400 上限截掉末页；BOSS/智联（懒加载）与前程无忧（20 条/页、约 12 页上限）保持 400。",
 
   "config.concurrencyTitle": "全局并发上限",
   "config.concurrencyDesc": "web 单卡、web 批量、浏览器扩展同时运行的评估 CLI 子进程数量上限。超出部分自动排队（显示为“排队中”）。",

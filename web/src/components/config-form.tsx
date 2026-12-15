@@ -49,8 +49,8 @@ import { useI18n } from "@/lib/i18n/context";
 type ModelOption = { id: string; label: string };
 type ModelMeta = { flag: string; default: string; options: ModelOption[] };
 
-/** 浏览器扫描三站采集上限的站点 key（与 scan-max.mjs 白名单一致）。 */
-type BrowserSourceId = "zhipin" | "liepin" | "zhaopin";
+/** 浏览器扫描四站采集上限的站点 key（与 scan-max.mjs 白名单一致）。 */
+type BrowserSourceId = "zhipin" | "liepin" | "zhaopin" | "51job";
 
 type Cli = {
   id: string;
@@ -1188,10 +1188,11 @@ export function ConfigForm() {
               <span className="block text-[13px] font-semibold text-foreground">{t("config.scanMaxTitle")}</span>
               <p className="mb-2 mt-0.5 text-xs leading-relaxed text-faint">{t("config.scanMaxDesc")}</p>
               <div className="flex flex-col">
-                {/* 展示顺序对齐原型：猎聘(1200) 置顶（其默认值是该区要点）→ BOSS直聘 → 智联招聘。
+                {/* 展示顺序对齐原型：猎聘(1200) 置顶（其默认值是该区要点）→ BOSS直聘 → 智联招聘 → 前程无忧。
                     数据 key 与 scan-max.mjs 白名单不变，仅固定渲染顺序，不再跟随 Object.keys 的插入序。 */}
-                {(["liepin", "zhipin", "zhaopin"] as BrowserSourceId[]).map((src, i) => {
-                  const label = src === "zhipin" ? "BOSS直聘" : src === "liepin" ? "猎聘" : "智联招聘";
+                {(["liepin", "zhipin", "zhaopin", "51job"] as BrowserSourceId[]).map((src, i) => {
+                  const label =
+                    src === "zhipin" ? "BOSS直聘" : src === "liepin" ? "猎聘" : src === "zhaopin" ? "智联招聘" : "前程无忧";
                   return (
                     <div
                       key={src}

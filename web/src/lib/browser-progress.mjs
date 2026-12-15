@@ -16,7 +16,7 @@ import { SCAN_MAX_DEFAULT, clampSafe } from "./scan-max.mjs";
 
 /**
  * 把幂等表的 URL 键集合按招聘站归集成本次采集条数。
- * 纯函数：不修改传入集合；非三站 URL（含坏 URL）不进任何桶。
+ * 纯函数：不修改传入集合；非四站 URL（含坏 URL）不进任何桶。
  *
  * @param {Iterable<string>} urlKeys normalizeUrl 后的 URL 键（可含空串）
  * @returns {{zhipin: number, liepin: number, zhaopin: number, "51job": number}}

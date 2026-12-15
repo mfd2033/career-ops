@@ -8,7 +8,7 @@
 // 400。值持久化在 localStorage 的 career-ops:config（与 cliId/model/applyBehavior 同处），
 // 探索页发起 drive-scan 时逐站读入并随消息传给扩展。
 //
-// 站点 key 用探索页浏览器源名（explore.ts BrowserSource：zhipin/liepin/zhaopin），与
+// 站点 key 用探索页浏览器源名（explore.ts BrowserSource：zhipin/liepin/zhaopin/51job），与
 // buildSearchUrls / expandSearchTargets 同口径，保证驱动消息能一一对上。
 
 /** 四站采集上限默认值。猎聘分页型抬到 1200；BOSS/智联懒加载与 51job 分页都保持 400
@@ -35,7 +35,7 @@ export function clampSafe(value, fallback) {
   return n > 0 ? n : fallback;
 }
 
-/** 规整整份配置：只保留合法的三站 key，非法值回落该站默认。 */
+/** 规整整份配置：只保留合法的四站 key，非法值回落该站默认。 */
 export function cleanScanMax(value) {
   const obj = value && typeof value === "object" ? value : {};
   const out = {};

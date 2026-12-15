@@ -20,7 +20,7 @@ export const dynamic = "force-dynamic";
 // 判定;本条只管条数。
 //
 // ADR-0069: 除全局 collected 外,再按 URL host 把本 scanId 已采键归集成
-// perSource {zhipin, liepin, zhaopin} —— 探索页平台 chip 的「n/上限」逐平台进度。
+// perSource {zhipin, liepin, zhaopin, 51job} —— 探索页平台 chip 的「n/上限」逐平台进度。
 // 计数是原始采到数(采集门收尾才跑,两线口径的取舍见 ADR-0069 决议 4)。
 export async function GET(req: NextRequest) {
   const scanId = req.nextUrl.searchParams.get("scanId")?.trim() ?? "";

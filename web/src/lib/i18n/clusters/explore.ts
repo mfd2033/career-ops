@@ -442,7 +442,7 @@ export const zh: Dict = {
   "explore.disc.browserReveal": "在你选择的平台找到职位 — 免费",
   "explore.disc.castingNet": "正在 ATS 网络撒网…",
   "explore.disc.castingBrowser": "正在通过你的浏览器访问 BOSS直聘 / 猎聘 / 智联招聘…",
-  "explore.disc.castingExtension": "正在通过职位评估扩展采集三站…",
+  "explore.disc.castingExtension": "正在通过职位评估扩展采集各平台…",
   "explore.disc.collected": "已采集 {n} 条…",
   "explore.disc.walking": "正在遍历 {ats} — {n} 家公司",
   "explore.disc.browsing": "正在浏览器中访问 {platform}…",

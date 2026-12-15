@@ -32,6 +32,7 @@ const PORTALS = [
   { name: "Boss直聘", host: "zhipin.com", url: "https://www.zhipin.com/", logo: "/portals/zhipin.png" },
   { name: "智联招聘", host: "zhaopin.com", url: "https://www.zhaopin.com/", logo: "/portals/zhaopin.png" },
   { name: "猎聘", host: "liepin.com", url: "https://c.liepin.com/", logo: "/portals/liepin.png" },
+  { name: "前程无忧", host: "51job.com", url: "https://www.51job.com/", logo: "/portals/51job.png" },
 ] as const;
 
 // The retention "Today": a dual-loop action queue (the maintainer's
