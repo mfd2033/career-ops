@@ -153,7 +153,14 @@ D2 与 D6 里「靠猜」的部分已被实测替换，结论如下（证据见�
 
 样本三条：`运营管理员-郑州(J11312)` / 1-2万 / 郑州；`项目运维主管/工程师` / 1-1.2万 / 郑州·中牟县；`系统运维专员` / 5千-1万 / 郑州。
 
-未覆盖：扩展进程内链路（`init` 注入、`fetch-detail-html` 消息往返、卡片浮窗 UI），需在 `chrome://extensions` 重载扩展后人工点验。
+点验（重载扩展后真实点击）：20 张卡各 1 个操作行、40 个按钮全部 enabled，操作行 20/20 挂在 `.joblist-item-left` 内，无孤儿行。点「快评」暴露出详情抓取缺陷，修复见下条。
+
+### 详情抓取改为后台标签页（2026-12-15，点验修复）
+
+- **现象**：快评报「详情页没返回职位描述（可能需要登录或滑块验证）」。
+- **实测**：同一详情地址在页面内同源 fetch，带 cookie 回 `200` + 195,409 字节完整 JD；把 `credentials` 设成 `omit` 后回 `405` + 2,569 字节空壳。扩展 SW 从 `chrome-extension://` 发起的跨站请求不携带站点会话 cookie，`fetch-detail-html` 在 51job 上恒拿到空壳，`parseDetailHtml` 正文不足 80 字。
+- **决策**：51job 详情页改走后台标签页。`background.js` 新增 `fetchDetailHtmlViaTab`：`active:false` 的标签页做同源导航，`waitTabComplete` 后 `chrome.scripting.executeScript` 取 `outerHTML`，用完立即关闭；其余三站保持 SW fetch 不变，瘦身与体积校验抽成 `shapeDetailHtml` 两通道共用。
+- **复验**：错误信息变为 `quick-eval LLM HTTP 403`，详情抓取已通过，卡在模型端点鉴权（与本 ADR 的站点接入无关）。
 
 ## 待复测（需要登录态）
 

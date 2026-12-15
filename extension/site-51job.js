@@ -190,7 +190,13 @@
     const res = await new Promise((resolve) => C.sendMsg({ type: "fetch-detail-html", url }, resolve));
     if (!res || !res.ok) throw new Error((res && res.error) || "详情页抓取失败");
     const jd = parseDetailHtml(res.html);
-    if (jd.text.length < 80) throw new Error("详情页没返回职位描述（可能需要登录或滑块验证）");
+    if (jd.text.length < 80) {
+      // 抓到了 HTML 但正文不足：多半是登录墙/验证页。把返回页标题带出来，
+      // 否则只剩一句「没返回职位描述」，分不清是解析失配还是被抓到验证页。
+      const m = String(res.html || "").match(/<title[^>]*>([^<]{0,80})/i);
+      const title = m ? m[1].trim() : "";
+      throw new Error(`详情页没返回职位描述（可能需要登录或滑块验证）${title ? `\n返回页面标题：${title}` : ""}`);
+    }
     return jd;
   }
 

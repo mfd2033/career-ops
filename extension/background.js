@@ -1120,6 +1120,97 @@ const FETCH_HTML_TIMEOUT_MS = 15000;
 const FETCH_HTML_MAX_CHARS = 400000;
 const FETCH_HTML_HOSTS = [/(^|\.)zhaopin\.com$/i, /(^|\.)zhipin\.com$/i, /(^|\.)liepin\.com$/i, /(^|\.)51job\.com$/i];
 
+/** 把详情页 HTML 瘦身并做体积校验。两个抓取通道（SW fetch / 后台标签页）共用，
+ *  保证返回形状与错误文案一致：消费端只用 DOM 选择器取正文，脚本样式对它无用。 */
+function shapeDetailHtml(html, finalUrl) {
+  const slim = String(html || "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+  if (slim.length > FETCH_HTML_MAX_CHARS) {
+    // 净标记仍超限才是真异常：带出页面标题与最终 URL，复制错误信息即可定位。
+    const m = slim.match(/<title[^>]*>([^<]{0,120})/i);
+    const title = m ? m[1].trim() : "";
+    return {
+      ok: false,
+      error:
+        `详情页返回内容异常（过大）：净内容 ${slim.length} 字符（上限 ${FETCH_HTML_MAX_CHARS}）` +
+        (title ? `\n返回页面标题：${title}` : "") +
+        (finalUrl ? `\n最终 URL：${finalUrl}` : ""),
+    };
+  }
+  return { ok: true, html: slim };
+}
+
+/** 等后台标签页加载到 complete。监听挂上之前页面可能已经加载完，所以先探一次现状，
+ *  否则会白等到超时（本地缓存命中的详情页几百毫秒就 complete）。 */
+function waitTabComplete(tabId, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+      } catch {
+        /* 扩展正在卸载 */
+      }
+      fn(arg);
+    };
+    const timer = setTimeout(() => finish(reject, new Error("详情页加载超时")), timeoutMs);
+    function onUpdated(id, info) {
+      if (id === tabId && info && info.status === "complete") finish(resolve);
+    }
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs
+      .get(tabId)
+      .then((tab) => {
+        if (tab && tab.status === "complete") finish(resolve);
+      })
+      .catch(() => {
+        /* tab 已被关掉，交给超时或后续 updated 事件处理 */
+      });
+  });
+}
+
+/**
+ * 51job 专用：用后台标签页抓详情页。
+ *
+ * 为什么不用 SW fetch：前程无忧对无会话的详情请求直接回 405（实测同源带 cookie 是
+ * 200 + 195KB 完整 JD，去掉 cookie 只有 405 + 2.5KB 空壳）。扩展 SW 的跨站 fetch
+ * 不携带站点会话 cookie，拿回来必然没有正文。改成开一个不抢焦点的后台标签页做同源
+ * 导航，cookie 由浏览器正常带上，加载完成后取 outerHTML，用完立即关闭。
+ *
+ * 只在 51job 上走这条通道：另三站用 SW fetch 一直正常，不动它们的行为。
+ */
+async function fetchDetailHtmlViaTab(u) {
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({ url: u.toString(), active: false });
+    tabId = tab && tab.id;
+    if (tabId == null) return { ok: false, error: "详情页抓取失败：无法打开后台标签页" };
+    await waitTabComplete(tabId, FETCH_HTML_TIMEOUT_MS);
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => document.documentElement.outerHTML,
+    });
+    const html = String((res && res.result) || "");
+    if (!html) return { ok: false, error: "详情页抓取失败：后台标签页没有返回内容" };
+    return shapeDetailHtml(html, "");
+  } catch (err) {
+    const msg = (err && err.message) || String(err || "");
+    return { ok: false, error: /超时/.test(msg) ? "详情页抓取超时" : `详情页抓取失败：${msg}` };
+  } finally {
+    if (tabId != null) {
+      try {
+        await chrome.tabs.remove(tabId);
+      } catch {
+        /* tab 已被用户或浏览器关掉 */
+      }
+    }
+  }
+}
+
 async function fetchDetailHtml(rawUrl) {
   let u;
   try {
@@ -1129,31 +1220,15 @@ async function fetchDetailHtml(rawUrl) {
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") return { ok: false, error: "详情页地址无效" };
   if (!FETCH_HTML_HOSTS.some((re) => re.test(u.hostname))) return { ok: false, error: "详情页地址不在支持的站点内" };
+  // 51job 的会话 cookie 不随 SW 跨站请求发送，必须走标签页通道（见上方注释）。
+  if (/(^|\.)51job\.com$/i.test(u.hostname)) return fetchDetailHtmlViaTab(u);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), FETCH_HTML_TIMEOUT_MS);
   try {
     const res = await fetch(u.toString(), { credentials: "include", signal: ctrl.signal });
     const html = await res.text();
     if (!res.ok) return { ok: false, error: `详情页抓取失败：HTTP ${res.status}` };
-    // 剥掉脚本/样式/注释再校验体积：返回给消费端的是瘦身后的标记（消费端只用
-    // DOM 选择器取正文），顺带把 1.6MB+ 的消息回传体积也压下来。
-    const slim = html
-      .replace(/<!--[\s\S]*?-->/g, "")
-      .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
-    if (slim.length > FETCH_HTML_MAX_CHARS) {
-      // 净标记仍超限才是真异常：带出页面标题与最终 URL，复制错误信息即可定位。
-      const m = slim.match(/<title[^>]*>([^<]{0,120})/i);
-      const title = m ? m[1].trim() : "";
-      const finalUrl = res.url && res.url !== u.toString() ? `\n最终 URL：${res.url}` : "";
-      return {
-        ok: false,
-        error:
-          `详情页返回内容异常（过大）：净内容 ${slim.length} 字符（上限 ${FETCH_HTML_MAX_CHARS}）` +
-          (title ? `\n返回页面标题：${title}` : "") +
-          finalUrl,
-      };
-    }
-    return { ok: true, html: slim };
+    return shapeDetailHtml(html, res.url && res.url !== u.toString() ? res.url : "");
   } catch (err) {
     const aborted = err && (err.name === "AbortError" || err.code === 20);
     return { ok: false, error: aborted ? "详情页抓取超时" : `详情页抓取失败：${(err && err.message) || err}` };
