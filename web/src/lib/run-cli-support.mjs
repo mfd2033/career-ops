@@ -489,6 +489,18 @@ export function parseClaudeEvent(line) {
     return { status: STATUS_READY };
   }
 
+  // 无法启动会话时（如 CodeBuddy 的 Agent 模板缺失），CLI 会只输出一行
+  // {"type":"error","error":"…"} 并以 0 退出。不接这条事件，路由既没有文本
+  // 也没有 ev.error，终态会误报成「CLI 没有输出」，把真实死因藏起来。
+  if (ev.type === "error") {
+    const diagnostic =
+      (typeof ev.error === "string" && ev.error) ||
+      (typeof ev.message === "string" && ev.message) ||
+      (typeof ev.error?.message === "string" && ev.error.message) ||
+      "The CLI reported an error";
+    return { error: diagnostic };
+  }
+
   // The completed assistant message carries the tool_use block with its FULL
   // input — the `stream_event` content_block_start this file already parsed
   // starts with an empty input (the arguments arrive as later deltas), so only

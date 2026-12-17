@@ -122,6 +122,22 @@ test("a failed done line still reports the tokens it burned", () => {
   assert.ok(!("costUsd" in ev));
 });
 
+test("a CLI error line is surfaced, not dropped as no output", () => {
+  // 2.191.3 在 Agent 模板缺失时只输出这一行并以 0 退出。丢掉它，终态就会
+  // 误报「CLI 没有输出」，用户根本看不到真实死因。
+  const ev = parseCodebuddyEvent(line({
+    type: "error",
+    error: "Agent template is unavailable for get:default (desired default='unresolved' registered=0)",
+  }));
+  assert.deepEqual(ev, {
+    error: "Agent template is unavailable for get:default (desired default='unresolved' registered=0)",
+  });
+});
+
+test("an error line without a message still reports a generic failure", () => {
+  assert.deepEqual(parseCodebuddyEvent(line({ type: "error" })), { error: "The CLI reported an error" });
+});
+
 test("CodeBuddy-only line types carry no step and produce no event", () => {
   assert.equal(parseCodebuddyEvent(line({ type: "file-history-snapshot", id: "x", isSnapshotUpdate: false, snapshot: {} })), null);
   assert.equal(parseCodebuddyEvent(line({ type: "system", subtype: "status", status: "Requesting" })), null);
