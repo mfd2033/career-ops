@@ -13,6 +13,7 @@ import {
   ChevronRight,
   RefreshCw,
   Sparkles,
+  SquareTerminal,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CadenceSettings } from "@/components/followups/cadence-settings";
@@ -44,7 +45,7 @@ import {
 import { readScanMax, persistScanMax, SCAN_MAX_DEFAULT } from "@/lib/scan-max.mjs";
 import { writeConfigSnapshot } from "@/lib/config-store.mjs";
 import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
-import { hasCliAccount } from "@/lib/cli-account-shared.mjs";
+import { hasCliAccount, hasCliTui } from "@/lib/cli-account-shared.mjs";
 import { useI18n } from "@/lib/i18n/context";
 
 type ModelOption = { id: string; label: string };
@@ -380,6 +381,8 @@ export function ConfigForm() {
   // 「在终端里打开该 CLI 的官方登录」，完成后用户回来点刷新。
   const [account, setAccount] = useState<CliAccountState | null>(null);
   const [accountNotice, setAccountNotice] = useState<"switched" | "switch-failed" | null>(null);
+  // 「只能打开终端」的引擎（CodeBuddy）：账号在 TUI 里换，页面只记一个提示态。
+  const [tuiNotice, setTuiNotice] = useState<"opened" | "failed" | null>(null);
   // 读取是异步的：记住最后一次请求针对哪个引擎，快速切换工具时晚到的旧响应
   // 不能覆盖新工具的账号。
   const accountTarget = useRef<string>("");
@@ -449,6 +452,26 @@ export function ConfigForm() {
       setAccountNotice(res.ok ? "switched" : "switch-failed");
     } catch {
       setAccountNotice("switch-failed");
+    }
+  }
+
+  // 不走账号适配器的引擎（CodeBuddy）：只能把交互终端拉起来，登录命令由用户在
+  // 窗口里输入（/login、/logout），这里不代跑、也不判断登录是否完成。
+  useEffect(() => {
+    setTuiNotice(null);
+  }, [cliId]);
+
+  async function openCliTui() {
+    setTuiNotice(null);
+    try {
+      const res = await fetch("/api/clis/open-tui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cliId }),
+      });
+      setTuiNotice(res.ok ? "opened" : "failed");
+    } catch {
+      setTuiNotice("failed");
     }
   }
 
@@ -1282,6 +1305,43 @@ export function ConfigForm() {
                             className="basis-full text-[11.5px] leading-relaxed text-amber-700 dark:text-amber-400"
                           >
                             {t(accountNotice === "switched" ? "config.accountSwitched" : "config.accountSwitchFailed")}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {/* 只提供「打开终端」的引擎（CodeBuddy）：账号在它自己的 TUI 里换，
+                        页面读不到身份、也没有可代跑的登录子命令，所以不给「当前账号」。 */}
+                    {hasCliTui(cliId) && selectedCli?.installed && (
+                      <div className="flex flex-wrap items-center justify-between gap-x-[18px] gap-y-2.5 border-t border-border px-5 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            aria-hidden
+                            className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-surface-hover text-muted"
+                          >
+                            <SquareTerminal className="size-3.5" />
+                          </span>
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="text-[11px] text-faint">{t("config.tuiAccountLabel")}</span>
+                            <span className="text-[13.5px] font-semibold text-foreground">
+                              {t("config.tuiAccountValue")}
+                            </span>
+                            <span className="text-[11.5px] text-faint">· {t("config.tuiAccountHint")}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void openCliTui()}
+                          className="cursor-pointer rounded-lg border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px]"
+                        >
+                          {t("config.tuiOpen")}
+                        </button>
+                        {tuiNotice && (
+                          <p
+                            role="status"
+                            aria-live="polite"
+                            className="basis-full text-[11.5px] leading-relaxed text-amber-700 dark:text-amber-400"
+                          >
+                            {t(tuiNotice === "opened" ? "config.tuiOpened" : "config.tuiOpenFailed")}
                           </p>
                         )}
                       </div>

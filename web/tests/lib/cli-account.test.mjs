@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   hasCliAccount,
+  hasCliTui,
   cleanAccountName,
   parseClaudeStatus,
   parseClaudeIdentity,
@@ -31,6 +32,7 @@ import {
   parseCodexStatus,
   parseCodexAuth,
   switchAccountArgv,
+  openTuiArgv,
 } from "../../src/lib/cli-account-shared.mjs";
 import { readCliAccount } from "../../src/lib/cli-account.mjs";
 import { ensureLauncherFile, SESSION_LAUNCHER_CMD } from "../../src/lib/cli-session.mjs";
@@ -85,6 +87,16 @@ test("account names are cleaned and capped before they reach the UI", () => {
   assert.equal(cleanAccountName(""), null);
   assert.equal(cleanAccountName(null), null);
   assert.equal(cleanAccountName("a".repeat(200)).length, 80);
+});
+
+test("only codebuddy gets a bare terminal entry, not a login command", () => {
+  assert.equal(hasCliTui("codebuddy"), true);
+  for (const id of ["claude", "qoder-cn", "codex", "opencode", "", null]) {
+    assert.equal(hasCliTui(id), false, `${String(id)} 不应只有终端入口`);
+  }
+  assert.deepEqual(openTuiArgv("codebuddy", "C:\\cb\\codebuddy"), ["C:\\cb\\codebuddy"], "裸启动，不代输命令");
+  assert.equal(openTuiArgv("claude", "/bin/claude"), null, "有登录子命令的引擎不走裸终端");
+  assert.equal(openTuiArgv("codebuddy", ""), null, "没有 binPath 不能拼命令");
 });
 
 // ── 输出解析 ─────────────────────────────────────────────────────────────────
@@ -280,6 +292,25 @@ test("the config page reads the account only for adapter engines and wires both 
   );
 });
 
+test("POST /api/clis/open-tui opens a whitelisted interactive terminal", () => {
+  const route = read("src/app/api/clis/open-tui/route.ts");
+  assert.ok(route.includes("hasCliTui(cliId)"), "缺少终端入口白名单守卫");
+  assert.ok(route.includes("openTuiArgv(cliId, resolved.binPath)"), "启动命令必须走白名单构造");
+  assert.ok(route.includes('process.platform !== "win32"'), "非 Windows 平台必须明确拒绝");
+  assert.ok(route.includes("ensureLauncherFile("), "启动器写入必须与会话恢复共用实现");
+  assert.ok(route.includes('spawn("cmd.exe"'), "必须在可见终端里打开交互会话");
+  assert.ok(route.includes("detached: true"), "拉起终端必须 detached，不能拖住请求");
+  assert.ok(route.includes("status: 202"), "fire-and-forget 契约应返回 202");
+});
+
+test("the config page shows CodeBuddy's terminal entry, not an account row", () => {
+  const form = read("src/components/config-form.tsx");
+  assert.ok(form.includes("hasCliTui(cliId)"), "页面没有按终端入口清单收口");
+  assert.ok(form.includes('"/api/clis/open-tui"'), "没有调用打开终端端点");
+  assert.ok(form.includes('t("config.tuiOpen")'), "缺少打开终端按钮文案");
+  assert.ok(form.includes('role="status"'), "打开后的提示不是 live region");
+});
+
 test("every account string exists in both languages", () => {
   const dict = read("src/lib/i18n/clusters/config.ts");
   const zhStart = dict.indexOf("export const zh");
@@ -304,6 +335,12 @@ test("every account string exists in both languages", () => {
     "config.accountMethodOauth",
     "config.accountMethodApiKey",
     "config.accountMethodChatgpt",
+    "config.tuiAccountLabel",
+    "config.tuiAccountValue",
+    "config.tuiAccountHint",
+    "config.tuiOpen",
+    "config.tuiOpened",
+    "config.tuiOpenFailed",
   ];
   for (const key of keys) {
     assert.ok(dict.includes(`"${key}"`), `缺 ${key} 英文键`);

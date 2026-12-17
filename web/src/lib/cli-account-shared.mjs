@@ -48,6 +48,34 @@ export function hasCliAccount(cliId) {
 }
 
 /**
+ * 只能「打开终端」，不能由页面代跑登录的引擎。
+ *
+ * CodeBuddy 的登录/登出是 TUI 内的斜杠命令（/login、/logout），CLI 没有
+ * login/auth 子命令，也没有可读的账号接口。所以它不进 ACCOUNT_ADAPTERS
+ * （不显示「当前账号」），只给一个拉起交互终端的入口，由用户自己在窗口里换号。
+ * argv 为空 = 启动该 CLI 的交互会话。
+ */
+export const TUI_ENTRY_CLIS = Object.freeze({
+  codebuddy: { argv: [] },
+});
+
+/** 该引擎是否只提供「打开终端」入口（不含账号读取）。 */
+export function hasCliTui(cliId) {
+  return typeof cliId === "string" && Object.hasOwn(TUI_ENTRY_CLIS, cliId);
+}
+
+/**
+ * 「打开终端」的 argv。白名单之外一律 null，客户端无法借这个入口执行任意命令。
+ * @param {string} cliId
+ * @param {string} binPath
+ * @returns {string[] | null}
+ */
+export function openTuiArgv(cliId, binPath) {
+  if (!hasCliTui(cliId) || typeof binPath !== "string" || !binPath) return null;
+  return [binPath, ...TUI_ENTRY_CLIS[cliId].argv];
+}
+
+/**
  * 账号名清洗：去掉控制字符、压缩首尾空白、限长。
  * 账号名来自第三方 CLI 的 stdout，长度不可控；页面虽然没有注入面（React 转义），
  * 但一个超长串会把账号条撑破，所以在这里收口。
