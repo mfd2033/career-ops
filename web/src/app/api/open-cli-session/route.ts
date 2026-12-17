@@ -1,34 +1,23 @@
 import { spawn } from "node:child_process";
-import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCli } from "@/lib/clis";
 import {
   canResumeSession,
+  ensureLauncherFile,
   isValidSessionId,
   sessionResumeArgv,
   findOpencodeSessionByTitle,
   opencodeRunTitle,
-  SESSION_LAUNCHER_CMD,
 } from "@/lib/cli-session.mjs";
 
 /**
- * 恢复窗口的启动器（.career-ops-web/open-session.cmd）：成功关窗、失败留窗显示
- * 退出码。内容随代码走，首次使用写入、内容变了就覆盖（幂等，不动其他文件）。
- * 每次写都是同一份常量，不存在并发写坏文件的问题（最坏是两次写入同样内容）。
+ * 恢复窗口的启动器（.career-ops-web/open-session.cmd）落在仓库内固定目录；
+ * 写入实现与账号切换入口共用 ensureLauncherFile，内容未变即跳过。
  */
 function launcherPath(): string {
-  const dir = path.join(careerOpsRoot(), ".career-ops-web");
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "open-session.cmd");
-  try {
-    if (fs.readFileSync(file, "utf8") === SESSION_LAUNCHER_CMD) return file;
-  } catch {
-    /* 不存在 → 下面写 */
-  }
-  fs.writeFileSync(file, SESSION_LAUNCHER_CMD, "utf8");
-  return file;
+  return ensureLauncherFile(path.join(careerOpsRoot(), ".career-ops-web"), "open-session.cmd");
 }
 
 export const runtime = "nodejs";

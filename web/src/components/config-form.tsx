@@ -44,6 +44,7 @@ import {
 import { readScanMax, persistScanMax, SCAN_MAX_DEFAULT } from "@/lib/scan-max.mjs";
 import { writeConfigSnapshot } from "@/lib/config-store.mjs";
 import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
+import { hasCliAccount } from "@/lib/cli-account-shared.mjs";
 import { useI18n } from "@/lib/i18n/context";
 
 type ModelOption = { id: string; label: string };
@@ -69,6 +70,16 @@ type Cli = {
 };
 
 type Mode = "cli" | "key" | "manual";
+
+/** 引擎账号行的页面态（服务端只回身份，不回凭据）。 */
+type CliAccountState = {
+  cliId: string;
+  status: "loading" | "ready" | "failed" | "unsupported";
+  loggedIn?: boolean;
+  name?: string | null;
+  method?: string | null;
+  code?: string;
+};
 
 /** `POST /api/clis/verify` 的回执（ADR-0097）：只存在于本页，不落库。 */
 type DirCheck = {
@@ -363,6 +374,84 @@ export function ConfigForm() {
     }
   }
 
+  // ── AI 引擎「当前账号」（适配器驱动） ─────────────────────────────────────
+  // 只有带账号适配器的引擎才显示这一行（hasCliAccount 与后端同一份清单）。
+  // 账号从 CLI 自己的状态命令读，页面与服务的都不保存凭据；切换账号只是
+  // 「在终端里打开该 CLI 的官方登录」，完成后用户回来点刷新。
+  const [account, setAccount] = useState<CliAccountState | null>(null);
+  const [accountNotice, setAccountNotice] = useState<"switched" | "switch-failed" | null>(null);
+  // 读取是异步的：记住最后一次请求针对哪个引擎，快速切换工具时晚到的旧响应
+  // 不能覆盖新工具的账号。
+  const accountTarget = useRef<string>("");
+
+  const loadAccount = useCallback(async (targetCliId: string) => {
+    accountTarget.current = targetCliId;
+    setAccount({ cliId: targetCliId, status: "loading" });
+    try {
+      const res = await fetch(`/api/clis/account?cli=${encodeURIComponent(targetCliId)}`);
+      const data = (await res.json()) as {
+        supported?: boolean;
+        loggedIn?: boolean | null;
+        name?: string | null;
+        method?: string | null;
+        code?: string;
+      };
+      if (accountTarget.current !== targetCliId) return;
+      if (!res.ok || data.supported === false) {
+        setAccount({ cliId: targetCliId, status: "unsupported" });
+        return;
+      }
+      setAccount({
+        cliId: targetCliId,
+        // loggedIn:null = 状态命令与身份文件都答不上来（probe-failed），
+        // 与「未登录」分开，页面给的是重试而不是登录。
+        status: data.loggedIn === null ? "failed" : "ready",
+        loggedIn: data.loggedIn === true,
+        name: data.name ?? null,
+        method: data.method ?? null,
+        code: data.code,
+      });
+    } catch {
+      if (accountTarget.current !== targetCliId) return;
+      setAccount({ cliId: targetCliId, status: "failed" });
+    }
+  }, []);
+
+  // 「当前选中的引擎已安装」用布尔值进依赖：检测列表每次刷新都是新数组，
+  // 直接依赖 clis 会让每一次模型刷新/重新检测都额外起一次账号状态子进程。
+  const accountEngineInstalled = !!clis?.some((c) => c.id === cliId && c.installed);
+
+  useEffect(() => {
+    if (mode !== "cli" || !cliId || !hasCliAccount(cliId) || !accountEngineInstalled) {
+      accountTarget.current = "";
+      setAccount(null);
+      setAccountNotice(null);
+      return;
+    }
+    setAccountNotice(null);
+    void loadAccount(cliId);
+  }, [cliId, mode, accountEngineInstalled, loadAccount]);
+
+  function refreshCliAccount() {
+    if (!cliId) return;
+    setAccountNotice(null);
+    void loadAccount(cliId);
+  }
+
+  async function switchCliAccount() {
+    setAccountNotice(null);
+    try {
+      const res = await fetch("/api/clis/switch-account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cliId }),
+      });
+      setAccountNotice(res.ok ? "switched" : "switch-failed");
+    } catch {
+      setAccountNotice("switch-failed");
+    }
+  }
+
   // ADR-0097：测试一个指定目录。只问服务端「这个目录里有没有这个引擎、它跑不跑得起来」，
   // 不落库——落库是底部统一保存的事（一次回车就永久改掉派发路径比多按一次保存危险）。
   async function testCliDir(cliId: string, dirOverride?: string) {
@@ -570,6 +659,30 @@ export function ConfigForm() {
   // The "current model" readout follows the PERSISTED pick — it must not jump
   // to whatever the user is previewing in the dropdown before clicking Save.
   const currentModel = savedModel || selectedCli?.model.default || "";
+  // 账号行的派生状态：只认「当前选中引擎」那一份。cliId 对不上时当作还没读到，
+  // 避免切换工具的一瞬间把上一个工具的账号挂在下面。
+  const accountSupported = hasCliAccount(cliId);
+  const accountOfCli = account && account.cliId === cliId ? account : null;
+  const accountBusy = !accountOfCli || accountOfCli.status === "loading";
+  const accountMethodLabel = (() => {
+    switch (accountOfCli?.method) {
+      case "browser":
+        return t("config.accountMethodBrowser");
+      case "oauth":
+        return t("config.accountMethodOauth");
+      case "api_key":
+        return t("config.accountMethodApiKey");
+      case "chatgpt":
+        return t("config.accountMethodChatgpt");
+      default:
+        return null;
+    }
+  })();
+  // 名字缺省时把「工具没返回账号名」补进说明，不留一段空白让人以为坏了。
+  const accountMeta = accountOfCli?.loggedIn
+    ? [accountMethodLabel, accountOfCli.name ? null : t("config.accountNoName")].filter(Boolean).join(" · ")
+    : "";
+  const accountMonogram = (accountOfCli?.name?.trim()?.[0] ?? selectedCli?.name?.[0] ?? "?").toUpperCase();
   // 检测时间戳的本地化显示（引擎头部与空态重检行共用）。
   const fmtChecked = (ms: number) =>
     new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en-US", { dateStyle: "short", timeStyle: "short" }).format(ms);
@@ -1091,6 +1204,88 @@ export function ConfigForm() {
                         )}
                       </div>
                     </div>
+                    {/* AI 引擎「当前账号」行（适配器驱动）：只有带账号适配器的引擎才
+                        显示。账号是 CLI 自己的登录状态，页面只读身份、不存凭据；
+                        切换账号在终端里走该 CLI 的官方 login，完成后回到这里刷新。 */}
+                    {accountSupported && selectedCli?.installed && (
+                      <div className="flex flex-wrap items-center justify-between gap-x-[18px] gap-y-2.5 border-t border-border px-5 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            aria-hidden
+                            className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-surface-hover text-[11px] font-bold text-muted"
+                          >
+                            {accountMonogram}
+                          </span>
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="text-[11px] text-faint">{t("config.accountLabel")}</span>
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "size-1.5 shrink-0 rounded-full",
+                                accountBusy
+                                  ? "bg-faint/60"
+                                  : accountOfCli?.status === "failed"
+                                    ? "bg-amber-500"
+                                    : accountOfCli?.loggedIn
+                                      ? "bg-emerald-500"
+                                      : "bg-faint",
+                              )}
+                            />
+                            <span className="text-[13.5px] font-semibold text-foreground">
+                              {accountBusy
+                                ? t("config.accountLoading")
+                                : accountOfCli?.status === "failed"
+                                  ? t("config.accountUnreadable")
+                                  : accountOfCli?.loggedIn
+                                    ? (accountOfCli.name ?? t("config.accountLoggedIn"))
+                                    : t("config.accountLoggedOut")}
+                            </span>
+                            {!accountBusy && accountOfCli?.status === "ready" && accountOfCli.loggedIn && accountMeta && (
+                              <span className="text-[11.5px] text-faint">· {accountMeta}</span>
+                            )}
+                            {!accountBusy && accountOfCli?.status === "ready" && !accountOfCli.loggedIn && (
+                              <span className="text-[11.5px] text-faint">· {t("config.accountLoggedOutHint")}</span>
+                            )}
+                            {!accountBusy && accountOfCli?.status === "failed" && (
+                              <span className="text-[11.5px] text-faint">· {t("config.accountUnreadableHint")}</span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={refreshCliAccount}
+                            disabled={accountBusy || rechecking}
+                            className="cursor-pointer rounded-lg border border-transparent px-2 py-1 text-xs text-faint transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
+                          >
+                            {accountOfCli?.status === "failed" ? t("config.accountRetry") : t("config.accountRefresh")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void switchCliAccount()}
+                            className={cn(
+                              "cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition-colors max-sm:min-h-[44px]",
+                              accountOfCli?.status === "ready" && !accountOfCli.loggedIn
+                                ? "border-brand/55 bg-brand text-brand-foreground hover:bg-brand-200"
+                                : "border-border bg-surface text-muted hover:bg-surface-hover hover:text-foreground",
+                            )}
+                          >
+                            {accountOfCli?.status === "ready" && !accountOfCli.loggedIn
+                              ? t("config.accountSignIn")
+                              : t("config.accountSwitch")}
+                          </button>
+                        </div>
+                        {accountNotice && (
+                          <p
+                            role="status"
+                            aria-live="polite"
+                            className="basis-full text-[11.5px] leading-relaxed text-amber-700 dark:text-amber-400"
+                          >
+                            {t(accountNotice === "switched" ? "config.accountSwitched" : "config.accountSwitchFailed")}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <p className="mt-2 text-[11px] leading-relaxed text-faint">
                     {t("config.cliWorksWith")} {t("config.bestOn1")}{" "}

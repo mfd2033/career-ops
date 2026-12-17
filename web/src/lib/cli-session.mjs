@@ -6,6 +6,8 @@
 // 路径（route.ts、tests）保持不变。
 
 import { execFile as execFileCb } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import { isValidSessionId, OPENCODE_TITLE_PREFIX } from "./cli-session-shared.mjs";
 
@@ -41,6 +43,29 @@ export const SESSION_LAUNCHER_CMD = [
   "echo [career-ops] session resume failed - exit code %errorlevel%",
   "pause",
 ].join("\r\n") + "\r\n";
+
+/**
+ * 交互终端启动器的落盘（会话恢复与账号切换共用同一份内容）。
+ *
+ * 为什么抽出来：两个入口都要「新开一个控制台跑交互式 CLI，成功关窗、失败留窗」，
+ * 各自复制一遍写盘逻辑迟早漂移（其中一份忘了 CRLF，或忘了幂等）。
+ * 内容未变即跳过写入，避免每次请求都碰盘。
+ *
+ * @param {string} dir - 落盘目录（调用方负责定位到仓库内的固定目录）
+ * @param {string} fileName - 启动器文件名
+ * @returns {string} 启动器的绝对路径
+ */
+export function ensureLauncherFile(dir, fileName) {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, fileName);
+  try {
+    if (fs.readFileSync(file, "utf8") === SESSION_LAUNCHER_CMD) return file;
+  } catch {
+    /* 不存在 → 下面写 */
+  }
+  fs.writeFileSync(file, SESSION_LAUNCHER_CMD, "utf8");
+  return file;
+}
 
 /**
  * 终态后反查 opencode 会话 id：`<bin> session list --format json` 输出
