@@ -18,6 +18,7 @@ import { batchSummary } from "@/lib/batch-summary.mjs";
 import { mergeBatchItems, shouldPollBatch } from "@/lib/batch-live.mjs";
 import { BatchItemList } from "@/components/jobs/batch-item-list";
 import { BatchRetryBar } from "@/components/jobs/batch-retry-bar";
+import { WorkerEtaSummary } from "@/components/jobs/worker-eta";
 import { RetryJobButton } from "@/components/jobs/retry-job-button";
 import { StopJobButton } from "@/components/jobs/stop-job-button";
 import { RemoveJobButton } from "@/components/jobs/remove-job-button";
@@ -150,6 +151,7 @@ export default function JobsHistory() {
           <p className="mt-1 text-sm text-muted">
             {t("jobs.historyIntro")}<span className="tabular-nums">{merged.length}</span>{t("jobs.total")}
           </p>
+          <WorkerEtaSummary jobs={merged} variant="page" />
         </div>
         {merged.some((j) => j.status !== "running" && j.status !== "queued") && (
           <button

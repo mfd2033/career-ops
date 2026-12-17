@@ -174,6 +174,16 @@ export const en: Dict = {
   "jobs.batchRetryConfirmConfirm": "Retry {n}",
   "jobs.batchRetryReceipt": "Re-dispatched {n} worker(s) \u2014 follow them under Active",
   "jobs.batchRetryReceiptDismiss": "Got it",
+  // 剩余任务预计完成时间：/jobs 页头与侧栏工作器托盘共用一套估算口径。
+  "jobs.etaSummary": "Remaining {n} \u00b7 ETA {time} ({duration})",
+  "jobs.etaTray": "ETA {time} \u00b7 {duration}",
+  "jobs.etaHint":
+    "Estimated from the average duration of recent completed runs and the current concurrency limit \u2014 for reference only.",
+  "jobs.etaAbout": "about {duration}",
+  "jobs.etaUnderMinute": "under 1 min",
+  "jobs.etaMinutes": "{n} min",
+  "jobs.etaHours": "{h} h",
+  "jobs.etaHoursMinutes": "{h} h {m} min",
 };
 
 // Simplified Chinese strings. Every key in en must have a matching key here.
@@ -327,4 +337,13 @@ export const zh: Dict = {
   "jobs.batchRetryConfirmConfirm": "重试 {n} 项",
   "jobs.batchRetryReceipt": "已重新派发 {n} 项 · 在「进行中」查看进度",
   "jobs.batchRetryReceiptDismiss": "知道了",
+  // 剩余任务预计完成时间：与 en 一一对应。
+  "jobs.etaSummary": "剩余 {n} 个任务 · 预计 {time} 完成（{duration}）",
+  "jobs.etaTray": "预计 {time} 完成 · {duration}",
+  "jobs.etaHint": "按最近已完成任务的平均用时与当前并发上限估算，仅供参考。",
+  "jobs.etaAbout": "约 {duration}",
+  "jobs.etaUnderMinute": "不到 1 分钟",
+  "jobs.etaMinutes": "{n} 分钟",
+  "jobs.etaHours": "{h} 小时",
+  "jobs.etaHoursMinutes": "{h} 小时 {m} 分钟",
 };

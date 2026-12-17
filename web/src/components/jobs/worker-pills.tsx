@@ -11,6 +11,7 @@ import { RetryJobButton } from "@/components/jobs/retry-job-button";
 import { StopJobButton } from "@/components/jobs/stop-job-button";
 import { RemoveJobButton } from "@/components/jobs/remove-job-button";
 import { CliSessionButton } from "@/components/jobs/cli-session-button";
+import { WorkerEtaSummary } from "@/components/jobs/worker-eta";
 import { pickTrayJobs } from "@/lib/tray-jobs.mjs";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
@@ -147,17 +148,20 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
           : "mt-4 border-t border-border pt-3",
       )}
     >
-      <div className={cn("mb-2 flex items-center gap-2 px-1", fitToHeight && "shrink-0")}>
-        <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-faint">{t("jobs.workers")}</span>
-        {running > 0 && <span className="text-[10px] tabular-nums text-brand">{t("jobs.running", { n: running })}</span>}
-        <Link href="/jobs" className="ml-auto text-faint transition-colors hover:text-foreground" title={t("jobs.historyTitle")} aria-label={t("jobs.historyAria")}>
-          <History className="size-3.5" />
-        </Link>
-        {finished > 0 && (
-          <button onClick={clearFinished} className="text-[10px] text-faint transition-colors hover:text-foreground" title={t("jobs.clearFinished")}>
-            {t("jobs.clear")}
-          </button>
-        )}
+      <div className={cn("mb-2", fitToHeight && "shrink-0")}>
+        <div className="flex items-center gap-2 px-1">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-faint">{t("jobs.workers")}</span>
+          {running > 0 && <span className="text-[10px] tabular-nums text-brand">{t("jobs.running", { n: running })}</span>}
+          <Link href="/jobs" className="ml-auto text-faint transition-colors hover:text-foreground" title={t("jobs.historyTitle")} aria-label={t("jobs.historyAria")}>
+            <History className="size-3.5" />
+          </Link>
+          {finished > 0 && (
+            <button onClick={clearFinished} className="text-[10px] text-faint transition-colors hover:text-foreground" title={t("jobs.clearFinished")}>
+              {t("jobs.clear")}
+            </button>
+          )}
+        </div>
+        <WorkerEtaSummary jobs={jobs} variant="tray" />
       </div>
       {fitToHeight ? (
         // 相对容器里：可见列表 flex-1 min-h-0 拿到确切可用高度。
