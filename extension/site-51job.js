@@ -3,13 +3,17 @@
 // 站点无关逻辑（徽章、详情页按钮、消息、observer、diag）在 core.js；
 // 本文件只含 51job 专属事实，末尾把适配对象交给 core 启动。
 //
-// 与前三家的核心差异：**列表卡片没有职位锚点**。卡内唯一的 <a> 是公司主页
+// 与前三家的核心差异：**搜索页列表卡片没有职位锚点**。卡内唯一的 <a> 是公司主页
 // （jobs.51job.com/all/co….html），职位字段全挂在卡片上的 [sensorsdata] 埋点 JSON
 // （jobId / jobTitle / jobSalary / jobArea）。照搬「a[href] + 详情 URL 判定」在
-// 51job 上必然采到 0 条，还会把公司页当成职位。因此：
+// 搜索页必然采到 0 条，还会把公司页当成职位。因此：
 //   • cardUrl 由 jobId 拼 https://jobs.51job.com/all/<id>.html —— 实测与真实地址
 //     /<城市拼音>/<id>.html 指向同一职位（ADR-0104 复测第 3 条）；
 //   • linkSelector 只是给 core 的 diag / 去重形状用的占位，指向埋点容器本身。
+//
+// 投递记录页（i.51job.com/userset/my_apply.php）是另一套骨架 `.exrt .e`：没有埋点，
+// 但卡片里有真实职位锚点 a.zhn.gt，字段在 .xz/.gs/.dq。两套骨架都进 cardSelector，
+// 由 cardIsList 分流解析。
 //
 // 详情页在**未登录自动化**下是滑块验证页，登录态正常。扩展跑在用户登录态浏览器里，
 // 但列表页在 we.51job.com、详情页在 jobs.51job.com，跨子域 fetch 实测被 CORS 拦
@@ -18,10 +22,20 @@
 (function () {
   "use strict";
 
-  const CARD_SELECTOR = ".joblist-item";
-  // 卡片里职位字段的唯一来源（见文件头）。用属性选择器而不是 class，避免埋点容器
-  // class 随前端构建漂移。
-  const LINK_SELECTOR = "[sensorsdata]";
+  // 两套列表骨架：
+  //   • 搜索页 .joblist-item —— 职位字段挂在 [sensorsdata] 埋点 JSON；
+  //   • 投递记录页（i.51job.com/userset/my_apply.php）.exrt .e —— 无埋点，但卡片里
+  //     有真实职位锚点 a.zhn.gt（jobs.51job.com/all/<id>.html），薪资/公司/城市在
+  //     .xz / .gs / .dq。只认搜索页骨架时投递记录页整页匹配 0 张卡，按钮不注入。
+  const CARD_SELECTOR = ".joblist-item, .exrt .e";
+  const SENSORS_SELECTOR = "[sensorsdata]";
+  // 给 core diag / 去重形状用的锚点选择器（两套骨架各自的职位字段来源）。
+  const LINK_SELECTOR = "[sensorsdata], a.zhn.gt";
+  const APPLY_CARD_SELECTOR = ".exrt .e";
+  const APPLY_ROW_STYLE_ID = "career-ext-51job-apply-row-style";
+  const APPLY_ROW_CSS =
+    ".exrt .e{height:auto!important;overflow:hidden;}" +
+    '.exrt .e div[data-career-actions="row"]{clear:both;}';
 
   // 详情页路径：/<目录>/<纯数字>.html。/all/<id>.html 与 /<城市拼音>/<id>.html 两种
   // 都算；公司页 /all/co….html 不是纯数字，天然排除。
@@ -32,7 +46,7 @@
   /** 卡片上的埋点 JSON 原文（getAttribute 已解码 HTML 实体）。 */
   function sensorsRaw(card) {
     if (!card) return "";
-    const holder = card.matches && card.matches(LINK_SELECTOR) ? card : card.querySelector(LINK_SELECTOR);
+    const holder = card.matches && card.matches(SENSORS_SELECTOR) ? card : card.querySelector(SENSORS_SELECTOR);
     return holder ? holder.getAttribute("sensorsdata") || "" : "";
   }
 
@@ -66,22 +80,105 @@
     return /^\d+$/.test(id) ? "https://jobs.51job.com/all/" + id + ".html" : "";
   }
 
+  /** 投递记录页卡片？容器 .exrt 只在该页出现，与搜索页 .joblist-item 互斥。 */
+  function isApplyCard(card) {
+    return !!(card && typeof card.matches === "function" && card.matches(APPLY_CARD_SELECTOR));
+  }
+
+  /** 从职位链接 href 抽纯数字 jobId；公司页（co…）与非详情路径返回空串。 */
+  function detailJobIdFromHref(href) {
+    const raw = String(href || "").trim();
+    if (!raw) return "";
+    let pathname;
+    try {
+      pathname = new URL(raw, "https://jobs.51job.com").pathname;
+    } catch {
+      return "";
+    }
+    if (!isDetailPath(pathname)) return "";
+    const m = pathname.match(/\/(\d+)\.html$/i);
+    return m ? m[1] : "";
+  }
+
+  /** 投递记录卡里的职位锚点：优先 a.zhn.gt，兜底扫任意指向详情路径的链接。 */
+  function applyJobAnchor(card) {
+    if (!card || typeof card.querySelector !== "function") return null;
+    const preferred = card.querySelector("a.zhn.gt");
+    if (preferred) return preferred;
+    if (typeof card.querySelectorAll !== "function") return null;
+    for (const a of card.querySelectorAll("a[href]")) {
+      if (detailJobIdFromHref(a.getAttribute && a.getAttribute("href"))) return a;
+    }
+    return null;
+  }
+
+  /** 节点文本：优先 innerText/textContent，空时退回 title 属性；空白归一成单空格。 */
+  function nodeText(el) {
+    if (!el) return "";
+    let raw = el.innerText != null ? el.innerText : el.textContent != null ? el.textContent : "";
+    if (!raw && typeof el.getAttribute === "function") raw = el.getAttribute("title") || "";
+    return String(raw).replace(/\s+/g, " ").trim();
+  }
+
+  /** 投递记录卡 → 职位字段；缺纯数字 jobId 或非空标题即判失败（不产出半条）。 */
+  function parseApplyCard(card) {
+    const anchor = applyJobAnchor(card);
+    if (!anchor) return null;
+    const jobId = detailJobIdFromHref(anchor.getAttribute && anchor.getAttribute("href"));
+    const title = nodeText(anchor);
+    if (!jobId || !title) return null;
+    return {
+      jobId,
+      title,
+      company: nodeText(card.querySelector(".gs")).slice(0, 40),
+      salary: nodeText(card.querySelector(".xz")),
+      city: nodeText(card.querySelector(".dq")),
+    };
+  }
+
+  /** 投递记录卡操作行样式：.e 原为定高 60px 的双浮动列，行挂末尾需放开高度并清浮动。 */
+  function ensureApplyRowStyle() {
+    if (typeof document === "undefined") return;
+    if (document.getElementById(APPLY_ROW_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = APPLY_ROW_STYLE_ID;
+    style.textContent = APPLY_ROW_CSS;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
   function cardIsList(card) {
     if (isDetailPath(location.pathname)) return false;
     // 右侧推荐位（[class*="rightbox"] .job-item）与页脚 SEO 区（.seo-tab-panel
     // a.list-item）都挂着 51job 链接，实测会混进 listing；它们当前 class 不含
     // joblist-item，这里再按所属区域排除一次，防站点给推荐卡复用同一 class。
     if (card.closest && card.closest('[class*="rightbox"], .seo-tab-panel')) return false;
+    if (isApplyCard(card)) return !!parseApplyCard(card);
     return !!parseSensors51(sensorsRaw(card));
   }
 
   function cardUrl(card) {
+    if (isApplyCard(card)) {
+      const a = parseApplyCard(card);
+      return a ? detailUrlOf(a.jobId) : null;
+    }
     const s = parseSensors51(sensorsRaw(card));
     return s ? detailUrlOf(s.jobId) : null;
   }
 
   /** 列表卡片元字段：结构化字段优先取埋点，公司名只能从卡片 DOM 取（埋点里没有）。 */
   function cardMeta(card) {
+    if (isApplyCard(card)) {
+      const a = parseApplyCard(card);
+      if (a) {
+        return {
+          url: detailUrlOf(a.jobId),
+          title: a.title,
+          company: a.company,
+          salary: a.salary,
+          city: a.city,
+        };
+      }
+    }
     const s = parseSensors51(sensorsRaw(card));
     const text = (sel) => {
       const el = card.querySelector(sel);
@@ -125,10 +222,11 @@
     return name.replace(/\s+/g, " ").slice(0, 40);
   }
 
-  /** 卡片上的公司名（列表卡 .cname；取不到返回空串，快评就退回不前缀）。 */
+  /** 卡片上的公司名（搜索页 .cname / 投递记录页 .gs；取不到返回空串，快评就退回不前缀）。 */
   function cardCompany(card) {
-    const el = card && card.querySelector(".cname");
-    return el ? (el.innerText || el.textContent || "").trim().slice(0, 40) : "";
+    const sel = isApplyCard(card) ? ".gs" : ".cname";
+    const el = card && card.querySelector(sel);
+    return el ? nodeText(el).slice(0, 40) : "";
   }
 
   // ---- 分页（51job 搜索页是分页型，不是懒加载滚动）------------------------
@@ -153,8 +251,17 @@
 
   // ---- 每卡操作区（快评 / 评估 + 状态胶囊）--------------------------------
 
-  /** 操作行挂进卡片左侧内容区（标题/薪资/标签都在这里），接在末尾。 */
+  /**
+   * 操作行挂载点：
+   *   • 投递记录卡：挂在 .e 末尾（.li.l1/.li.l2 两个浮动列之后），靠 APPLY_ROW_CSS
+   *     清浮动并放开 .e 定高，行落在卡片底部而不是压住下一张卡；
+   *   • 搜索卡：挂进左侧内容区 .joblist-item-left 末尾。
+   */
   function cardActionMounts(card) {
+    if (isApplyCard(card)) {
+      ensureApplyRowStyle();
+      return { row: { parent: card, before: null } };
+    }
     const host = card.querySelector(".joblist-item-left") || card;
     return host ? { row: { parent: host, before: null } } : null;
   }

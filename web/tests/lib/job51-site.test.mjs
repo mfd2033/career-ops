@@ -21,6 +21,41 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-51job.js")).href);
 // CJS 互操作: module.exports 对象即 default。
 const { JOB51_SITE, isDetailPath, parseSensors51, detailUrlOf, cardMeta } = mod.default ?? mod;
+// cardIsList 读 location.pathname 判详情页；node 无浏览器全局，这里给个投递记录页桩。
+globalThis.location = { pathname: "/userset/my_apply.php" };
+
+// 投递记录页（i.51job.com/userset/my_apply.php）卡片桩：真实 DOM 是
+// .exrt .e > (.li.l1 > a.zhn.gt + .xz + a.gs + .dq) + .li.l2，无 [sensorsdata]。
+function applyCardStub({
+  href = "https://jobs.51job.com/all/173810234.html?s=mysq_sq_sqlb&t=0",
+  title = "运维工程师-郑州",
+  salary = "1-2万",
+  company = "示例科技有限公司",
+  city = "郑州-金水区",
+} = {}) {
+  const anchor = {
+    getAttribute: (name) => (name === "href" ? href : name === "title" ? title : null),
+    innerText: title,
+    textContent: title,
+  };
+  const textNode = (text) => ({
+    getAttribute: (name) => (name === "title" ? text : null),
+    innerText: text,
+    textContent: text,
+  });
+  const nodes = {
+    "a.zhn.gt": anchor,
+    ".xz": textNode(salary),
+    ".gs": textNode(company),
+    ".dq": textNode(city),
+  };
+  return {
+    matches: (sel) => sel === ".exrt .e",
+    closest: () => null,
+    querySelector: (sel) => nodes[sel] || null,
+    querySelectorAll: (sel) => (sel === "a[href]" ? [anchor] : []),
+  };
+}
 
 // 真实埋点形态（2026-12-15 登录态搜索页 .joblist-item 取证，字段裁剪到本适配关心的那几个）。
 const SENSORS = JSON.stringify({
@@ -104,15 +139,44 @@ test("JOB51_SITE: 契约形状（选择器、宿主、分页、详情内联评�
   assert.equal(JOB51_SITE.hostMatch.test("www.51job.com"), true);
   assert.equal(JOB51_SITE.hostMatch.test("not51job.com"), false);
   assert.equal(JOB51_SITE.source, "51job");
-  assert.equal(JOB51_SITE.cardSelector, ".joblist-item");
-  // 卡片没有职位锚点，linkSelector 指向埋点容器本身（职位字段的唯一来源）。
-  assert.equal(JOB51_SITE.linkSelector, "[sensorsdata]");
+  // 两套骨架：搜索页 .joblist-item（埋点 JSON）、投递记录页 .exrt .e（真实职位锚点）。
+  assert.match(JOB51_SITE.cardSelector, /\.joblist-item/);
+  assert.match(JOB51_SITE.cardSelector, /\.exrt\s+\.e/);
+  assert.match(JOB51_SITE.linkSelector, /\[sensorsdata\]/);
+  assert.match(JOB51_SITE.linkSelector, /a\.zhn\.gt/);
   assert.equal(JOB51_SITE.isPageMode, true, "51job 搜索页是分页型，不是懒加载滚动");
   assert.equal(typeof JOB51_SITE.findNextPageBtn, "function");
   assert.equal(JOB51_SITE.evaluateInlineJd, true);
   for (const key of ["isDetailPath", "cardIsList", "cardUrl", "extractDetailJd", "extractPosterName", "cardActionMounts", "cardCompany", "fetchCardJd"]) {
     assert.equal(typeof JOB51_SITE[key], "function", `${key} must be a function`);
   }
+});
+
+test("投递记录卡片：无埋点也能识别，URL/字段从真实职位锚点与 DOM 取", () => {
+  const card = applyCardStub();
+  assert.equal(JOB51_SITE.cardIsList(card), true);
+  assert.equal(JOB51_SITE.cardUrl(card), "https://jobs.51job.com/all/173810234.html");
+  assert.deepEqual(cardMeta(card), {
+    url: "https://jobs.51job.com/all/173810234.html",
+    title: "运维工程师-郑州",
+    company: "示例科技有限公司",
+    salary: "1-2万",
+    city: "郑州-金水区",
+  });
+  assert.equal(JOB51_SITE.cardCompany(card), "示例科技有限公司");
+});
+
+test("投递记录卡片：只有公司页链接的卡不认（不把公司页当职位）", () => {
+  const card = applyCardStub({ href: "https://jobs.51job.com/all/co244442.html" });
+  assert.equal(JOB51_SITE.cardIsList(card), false);
+  assert.equal(JOB51_SITE.cardUrl(card), null);
+});
+
+test("投递记录卡片：操作行挂在卡片自身末尾（.e 内 .li.l2 之后）", () => {
+  const card = applyCardStub();
+  const mounts = JOB51_SITE.cardActionMounts(card);
+  assert.ok(mounts && mounts.row);
+  assert.equal(mounts.row.parent, card);
 });
 
 test("JOB51_SITE: 跟踪参数表只剥详情链接的 s/t/req（不动全局去重口径）", () => {

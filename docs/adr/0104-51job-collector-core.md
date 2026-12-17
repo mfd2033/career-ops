@@ -170,6 +170,13 @@ D2 与 D6 里「靠猜」的部分已被实测替换，结论如下（证据见�
 2. ~~登录后打开详情页是否仍要滑块~~ → 不要，字段选择器已实测。
 3. ~~`jobs.51job.com/all/<id>.html` 与 `jobs.51job.com/<拼音>/<id>.html` 是否指向同一职位~~ → 同一职位。
 
+## 扩展适配：投递记录页（2026-12-17）
+
+- **页面**：`https://i.51job.com/userset/my_apply.php`（页头「投递记录」入口），旧版列表骨架，不是 `we.51job.com` 的 SPA 搜索页。
+- **DOM 事实**：列表容器 `.exrt > .apox > .e`；每张卡 `.e` 内含 `.li.l1`（左列，定高 60px、float:left）与 `.li.l2`（右列，申请日期/简历，float:left）。无 `[sensorsdata]` 埋点。职位锚点是 `a.zhn.gt` → `jobs.51job.com/all/<id>.html?s=…&t=0`；薪资 `.xz`、公司 `.gs`、城市 `.dq`。页内 15 张卡全部符合。
+- **决策**：`cardSelector` 扩成 `.joblist-item, .exrt .e`，由 `cardIsList` 分流；投递记录卡从 `a.zhn.gt` 抽纯数字 jobId 后仍走 `detailUrlOf` 拼规范地址（与 tracker/报告键一致）；`cardMeta`/`cardCompany` 读 `.xz`/`.gs`/`.dq`；操作行挂在 `.e` 末尾（两个浮动列之后），注入样式把 `.e` 高度放开并清浮动，避免行压住下一张卡。
+- **回归**：`web/tests/lib/job51-site.test.mjs` 增投递记录卡片桩用例（识别、URL/字段、仅公司页链接不认、挂载点）。
+
 ## 范围外与后续增量
 
 原先划在范围外的 B/C/D 三组，已在实现阶段一并完成：
