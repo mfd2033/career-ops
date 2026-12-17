@@ -303,6 +303,23 @@ test("POST /api/clis/open-tui opens a whitelisted interactive terminal", () => {
   assert.ok(route.includes("status: 202"), "fire-and-forget 契约应返回 202");
 });
 
+// 回归（2026-12-17）：binPath 可以是无扩展名的 node 脚本（CodeBuddy 走 npm 全局 bin），
+// 直接落进 .cmd 启动器就是「不是内部或外部命令」。三条拉起终端的路由都必须先过
+// launcherCommand 换成「解释器 + 脚本路径」，否则同一个坑会换个入口再踩一次。
+test("every launcher-spawning route expands the entry before cmd sees it", () => {
+  for (const route of [
+    "src/app/api/clis/open-tui/route.ts",
+    "src/app/api/clis/switch-account/route.ts",
+    "src/app/api/open-cli-session/route.ts",
+  ]) {
+    const source = read(route);
+    assert.ok(source.includes("launcherCommand("), `${route} 没有过 launcherCommand，node 脚本入口会在 cmd 里失败`);
+    assert.ok(source.includes("...command.args"), `${route} 没有把展开后的参数交给启动器`);
+    assert.ok(source.includes("...command.env"), `${route} 丢了 ELECTRON_RUN_AS_NODE，托盘里跑不起来`);
+    assert.equal(source.includes("launcher, ...argv}"), false, `${route} 仍在把原始 argv 交给 cmd`);
+  }
+});
+
 test("the config page shows CodeBuddy's terminal entry, not an account row", () => {
   const form = read("src/components/config-form.tsx");
   assert.ok(form.includes("hasCliTui(cliId)"), "页面没有按终端入口清单收口");

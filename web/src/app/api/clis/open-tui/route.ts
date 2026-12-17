@@ -3,7 +3,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCli } from "@/lib/clis";
-import { ensureLauncherFile } from "@/lib/cli-session.mjs";
+import { ensureLauncherFile, launcherCommand } from "@/lib/cli-session.mjs";
 import { hasCliTui, openTuiArgv } from "@/lib/cli-account-shared.mjs";
 
 export const runtime = "nodejs";
@@ -40,8 +40,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Could not build terminal command" }, { status: 500 });
   }
   const launcher = ensureLauncherFile(path.join(careerOpsRoot(), ".career-ops-web"), "open-tui.cmd");
-  const child = spawn("cmd.exe", ["/c", "start", "career-ops terminal", launcher, ...argv], {
+  // binPath 可能是一段无扩展名的 node 脚本（CodeBuddy 即如此），直接交给 cmd 会
+  // 报「不是内部或外部命令」；launcherCommand 统一换成「解释器 + 脚本路径」。
+  const command = launcherCommand(argv);
+  const child = spawn("cmd.exe", ["/c", "start", "career-ops terminal", launcher, command.command, ...command.args], {
     cwd: careerOpsRoot(),
+    env: { ...process.env, ...command.env },
     detached: true,
     stdio: "ignore",
   });

@@ -7,6 +7,7 @@ import {
   canResumeSession,
   ensureLauncherFile,
   isValidSessionId,
+  launcherCommand,
   sessionResumeArgv,
   findOpencodeSessionByTitle,
   opencodeRunTitle,
@@ -94,9 +95,13 @@ export async function POST(req: Request) {
   // `%COMSPEC% /K` 跑 .cmd，配合启动器里的 `exit`（成功）/`pause`（失败），
   // 才能做到「成功即关窗、失败把报错留在屏幕上」。直接把程序交给 start 时，
   // 失败同样是一闪而过，用户看不到任何原因。
+  // 命令段过 launcherCommand：binPath 可能是无扩展名的 node 脚本（npm 全局 bin），
+  // 直接落进 .cmd 就是「不是内部或外部命令」。
   const cwd = careerOpsRoot();
-  const child = spawn("cmd.exe", ["/c", "start", "career-ops session", launcherPath(), ...argv], {
+  const command = launcherCommand(argv);
+  const child = spawn("cmd.exe", ["/c", "start", "career-ops session", launcherPath(), command.command, ...command.args], {
     cwd,
+    env: { ...process.env, ...command.env },
     detached: true,
     stdio: "ignore",
   });

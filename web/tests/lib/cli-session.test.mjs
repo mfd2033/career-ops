@@ -2,6 +2,9 @@
 // 锁定：恢复 argv 形状、session id 白名单、init 帧提取、opencode 反查。
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   SESSION_RESUME_ARGS,
   canViewSession,
@@ -13,6 +16,7 @@ import {
   OPENCODE_TITLE_PREFIX,
   findOpencodeSessionByTitle,
   SESSION_LAUNCHER_CMD,
+  launcherCommand,
 } from "../../src/lib/cli-session.mjs";
 
 describe("canResumeSession", () => {
@@ -90,6 +94,40 @@ describe("SESSION_LAUNCHER_CMD（失败留窗的启动器）", () => {
   });
   it("纯 ASCII：控制台代码页不保证是 UTF-8", () => {
     assert.equal(/[^\x00-\x7F]/.test(SESSION_LAUNCHER_CMD), false);
+  });
+});
+
+describe("launcherCommand（.cmd 启动器里的命令段）", () => {
+  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "career-ops-launcher-cmd-"));
+
+  // 回归（2026-12-17 实测）：resolveCli() 给的入口可以是无扩展名的 node 脚本
+  // （CodeBuddy 的 npm 全局 bin 就这形态），直接落到启动器里就是
+  // 「不是内部或外部命令」——cmd 的 call/start 只认 .exe/.com/.bat/.cmd。
+  it("node 脚本入口换成解释器 + 脚本路径，并带上 ELECTRON_RUN_AS_NODE", () => {
+    const tmp = dir();
+    try {
+      const script = path.join(tmp, "codebuddy");
+      fs.writeFileSync(script, "#!/usr/bin/env node\n");
+      const command = launcherCommand([script, "--version"]);
+      if (process.platform === "win32") {
+        assert.equal(command.command, process.execPath, "node 脚本必须交给解释器执行");
+        assert.deepEqual(command.args, [script, "--version"], "CLI 参数要原样跟在脚本之后");
+        assert.equal(command.env.ELECTRON_RUN_AS_NODE, "1", "托盘里 execPath 是 Electron 本体");
+      } else {
+        assert.equal(command.command, script, "POSIX 直接跑 shebang 脚本");
+        assert.deepEqual(command.args, ["--version"]);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("原生可执行文件原样透传，参数顺序不变", () => {
+    const exe = path.join("C:\\cc", "claude.exe");
+    const command = launcherCommand([exe, "auth", "login"]);
+    assert.equal(command.command, exe);
+    assert.deepEqual(command.args, ["auth", "login"]);
+    assert.deepEqual(command.env, {});
   });
 });
 

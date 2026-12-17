@@ -3,7 +3,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCli } from "@/lib/clis";
-import { ensureLauncherFile } from "@/lib/cli-session.mjs";
+import { ensureLauncherFile, launcherCommand } from "@/lib/cli-session.mjs";
 import { hasCliAccount, switchAccountArgv } from "@/lib/cli-account-shared.mjs";
 
 export const runtime = "nodejs";
@@ -45,8 +45,11 @@ export async function POST(req: Request) {
   const launcher = ensureLauncherFile(path.join(careerOpsRoot(), ".career-ops-web"), "switch-account.cmd");
   // 与 open-cli-session 相同的拉起方式：cmd start 新窗口 + 启动器转一手
   // （成功关窗、失败留在屏幕上），不和 wt 的二次解析打交道。
-  const child = spawn("cmd.exe", ["/c", "start", "career-ops login", launcher, ...argv], {
+  // 命令段同样过 launcherCommand：binPath 可能是无扩展名的 node 脚本。
+  const command = launcherCommand(argv);
+  const child = spawn("cmd.exe", ["/c", "start", "career-ops login", launcher, command.command, ...command.args], {
     cwd: careerOpsRoot(),
+    env: { ...process.env, ...command.env },
     detached: true,
     stdio: "ignore",
   });

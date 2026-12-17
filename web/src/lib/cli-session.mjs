@@ -9,6 +9,7 @@ import { execFile as execFileCb } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { spawnTargetFor } from "./spawn-cli.mjs";
 import { isValidSessionId, OPENCODE_TITLE_PREFIX } from "./cli-session-shared.mjs";
 
 export {
@@ -65,6 +66,27 @@ export function ensureLauncherFile(dir, fileName) {
   }
   fs.writeFileSync(file, SESSION_LAUNCHER_CMD, "utf8");
   return file;
+}
+
+/**
+ * 启动器 .cmd 里的「命令段」：把 argv[0] 换成 cmd 能执行的形式。
+ *
+ * 为什么需要它：argv[0] 是 resolveCli() 给的入口，它可以是无扩展名的 node 脚本
+ * （CodeBuddy 走 npm 全局 bin 就这形态：…\@tencent-ai\codebuddy-code\bin\codebuddy），
+ * 而 cmd 的 call/start 只认 .exe/.com/.bat/.cmd。原样落进启动器，窗口里就是
+ * 「不是内部或外部命令」——2026-12-17 实测，「打开 CodeBuddy 终端」就是这么挂的。
+ *
+ * 复用 spawnTargetFor 而不是自己判扩展名：headless 派发与终端入口对「怎么启动」
+ * 必须只有一份答案。env 一并带出（托盘里 process.execPath 是 Electron 本体，
+ * 只有 ELECTRON_RUN_AS_NODE=1 时它才当 node 用）。
+ *
+ * @param {string[]} argv - [binPath, ...CLI 参数]
+ * @returns {{command: string, args: string[], env: Record<string, string>}}
+ */
+export function launcherCommand(argv) {
+  const [binPath, ...tail] = argv;
+  const target = spawnTargetFor(binPath);
+  return { command: target.command, args: [...target.args, ...tail], env: target.env };
 }
 
 /**
