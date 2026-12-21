@@ -171,6 +171,24 @@ const ORIGIN_KEY = "career-ops:map-origin";
 const ROUTE_CACHE_KEY = "career-ops:map-route-cache";
 const ROUTE_TTL_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_CENTER: [number, number] = [113.6254, 34.7466];
+// 高德个人开发者 Web 服务 QPS 较低：POI / 驾车请求按最小间隔串行发送，
+// 命中并发/QPS 限制（10019/10021/CUQPS）时退避重试，不直接打断批次。
+const AMAP_MIN_GAP_MS = 400;
+const AMAP_QPS_RETRIES = 4;
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function paceWait(lastAt: number, minGap = AMAP_MIN_GAP_MS): number {
+  return Math.max(0, minGap - (Date.now() - lastAt));
+}
+
+function isAmapTransientLimit(data: { infocode?: string; info?: string } | null): boolean {
+  const infocode = String(data?.infocode || "");
+  const info = String(data?.info || "");
+  return infocode === "10019" || infocode === "10021" || /CUQPS|TOO_FREQUENT/i.test(info);
+}
 
 let amapPromise: Promise<any> | null = null;
 let amapLoadedFor: string | null = null;
@@ -384,6 +402,8 @@ export function MapView() {
   const routePumpingRef = useRef(false);
   const routeDisabledRef = useRef(false);
   const prefilterSigRef = useRef("");
+  const poiLastRequestAtRef = useRef(0);
+  const routeLastRequestAtRef = useRef(0);
 
   const capturePrevRef = useRef<string>("idle");
   const editSeqRef = useRef(0);
@@ -528,14 +548,23 @@ export function MapView() {
         if (!next) return;
         poiInFlightRef.current.add(next.key);
         try {
-          const r = await fetch("/api/map/poi/resolve", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ company: next.company, location: next.location }),
-          });
-          const data = (await r.json().catch(() => null)) as any;
-          if (!r.ok) {
-            if (r.status === 409 || data?.code === "map_keys_missing" || String(data?.code || "").startsWith("amap")) {
+          let r: Response | null = null;
+          let data: any = null;
+          for (let attempt = 0; attempt <= AMAP_QPS_RETRIES; attempt += 1) {
+            const wait = paceWait(poiLastRequestAtRef.current);
+            if (wait > 0) await sleepMs(wait);
+            poiLastRequestAtRef.current = Date.now();
+            r = await fetch("/api/map/poi/resolve", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ company: next.company, location: next.location }),
+            });
+            data = (await r.json().catch(() => null)) as any;
+            if (r.ok || !isAmapTransientLimit(data)) break;
+            await sleepMs(900 * (attempt + 1));
+          }
+          if (!r || !r.ok) {
+            if (r && (r.status === 409 || data?.code === "map_keys_missing" || String(data?.code || "").startsWith("amap"))) {
               poiDisabledRef.current = true;
               setPoiDisabled(true);
               const retry = () => {
@@ -546,7 +575,7 @@ export function MapView() {
               };
               setFailModal({
                 scope: "poi",
-                message: data?.error || `高德服务请求失败（HTTP ${r.status}）`,
+                message: data?.error || "高德服务请求失败",
                 info: data?.info,
                 infocode: data?.infocode,
                 quota: Boolean(data?.quota),
@@ -706,16 +735,25 @@ export function MapView() {
         if (routeInFlightRef.current.has(key)) continue;
         routeInFlightRef.current.add(key);
         try {
-          const r = await fetch("/api/map/driving", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              origin: { lng: currentOrigin.lng, lat: currentOrigin.lat },
-              destination: { lng: variant.destination.lng, lat: variant.destination.lat },
-            }),
-          });
-          const data = (await r.json().catch(() => null)) as any;
-          if (!r.ok) {
+          let r: Response | null = null;
+          let data: any = null;
+          for (let attempt = 0; attempt <= AMAP_QPS_RETRIES; attempt += 1) {
+            const wait = paceWait(routeLastRequestAtRef.current);
+            if (wait > 0) await sleepMs(wait);
+            routeLastRequestAtRef.current = Date.now();
+            r = await fetch("/api/map/driving", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                origin: { lng: currentOrigin.lng, lat: currentOrigin.lat },
+                destination: { lng: variant.destination.lng, lat: variant.destination.lat },
+              }),
+            });
+            data = (await r.json().catch(() => null)) as any;
+            if (r.ok || !isAmapTransientLimit(data)) break;
+            await sleepMs(900 * (attempt + 1));
+          }
+          if (!r || !r.ok) {
             routeDisabledRef.current = true;
             setRouteDisabled(true);
             // 失败项与队列里尚未请求的项都保留给「重试」。
@@ -730,7 +768,7 @@ export function MapView() {
             };
             setFailModal({
               scope: "route",
-              message: data?.error || `高德驾车请求失败（HTTP ${r.status}）`,
+              message: data?.error || "高德驾车请求失败",
               info: data?.info,
               infocode: data?.infocode,
               quota: Boolean(data?.quota),
