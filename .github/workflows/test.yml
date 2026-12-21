@@ -89,7 +89,9 @@ jobs:
         if: runner.os == 'Windows'
         run: go test ./...
         working-directory: dashboard-ui
+      # 托盘壳与它的单测按 Windows 路径编写（Electron 托盘包也只面向 Windows）。
       - name: Tray shell tests
+        if: runner.os == 'Windows'
         run: npm run tray:test
       - name: Extension syntax check
         shell: bash
