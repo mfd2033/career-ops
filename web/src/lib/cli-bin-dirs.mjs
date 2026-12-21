@@ -191,7 +191,7 @@ function installDirFrom(values, env) {
     const quoted = /^"([^"]+)"/.exec(expanded);
     const candidate = (quoted ? quoted[1] : expanded.replace(/,\d+\s*$/, "").split(/\s+\//)[0]).trim();
     if (!candidate || !/\.exe$/i.test(candidate)) continue;
-    const dir = path.dirname(candidate);
+    const dir = path.win32.dirname(candidate);
     if (dir && dir !== ".") return dir;
   }
   return null;
@@ -228,7 +228,7 @@ export function parseWorkbuddyCliDirs(regOutput, env = {}) {
       .join(" ");
     if (!/workbuddy/i.test(haystack)) continue;
     const dir = installDirFrom(block.values, env);
-    if (dir) out.push(path.join(dir, ...WORKBUDDY_CLI_SUBPATH));
+    if (dir) out.push(path.win32.join(dir, ...WORKBUDDY_CLI_SUBPATH));
   }
   return [...new Set(out)];
 }

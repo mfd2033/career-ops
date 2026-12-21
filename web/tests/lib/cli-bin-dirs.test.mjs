@@ -248,7 +248,7 @@ test("the fallback dirs are consulted only after the primary lookup failed", () 
 // machine this was built on (whose `InstallLocation` is empty — only
 // DisplayIcon/UninstallString carry the path).
 
-const BUNDLED = path.join("D:\\", "workbuddy", "resources", "app.asar.unpacked", "cli", "bin");
+const BUNDLED = path.win32.join("D:\\", "workbuddy", "resources", "app.asar.unpacked", "cli", "bin");
 
 test("parseWorkbuddyCliDirs reads the install dir out of DisplayIcon", () => {
   const dump = [
@@ -270,7 +270,7 @@ test("parseWorkbuddyCliDirs survives a quoted path with switches and spaces", ()
     "    UninstallString    REG_SZ    \"C:\\Program Files\\WorkBuddy\\Uninstall WorkBuddy.exe\" /currentuser /S",
   ].join("\n");
   assert.deepEqual(parseWorkbuddyCliDirs(dump), [
-    path.join("C:\\Program Files\\WorkBuddy", "resources", "app.asar.unpacked", "cli", "bin"),
+    path.win32.join("C:\\Program Files\\WorkBuddy", "resources", "app.asar.unpacked", "cli", "bin"),
   ]);
 });
 
@@ -281,7 +281,7 @@ test("parseWorkbuddyCliDirs expands variables, and drops what it cannot resolve"
     "    DisplayIcon    REG_SZ    %USERPROFILE%\\workbuddy\\WorkBuddy.exe,0",
   ].join("\n");
   assert.deepEqual(parseWorkbuddyCliDirs(withEnv, { USERPROFILE: "C:\\Users\\tester" }), [
-    path.join("C:\\Users\\tester\\workbuddy", "resources", "app.asar.unpacked", "cli", "bin"),
+    path.win32.join("C:\\Users\\tester\\workbuddy", "resources", "app.asar.unpacked", "cli", "bin"),
   ]);
   assert.deepEqual(parseWorkbuddyCliDirs(withEnv, {}), [], "an unresolved variable must not become a path");
 });

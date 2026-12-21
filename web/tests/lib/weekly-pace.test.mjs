@@ -1,6 +1,8 @@
 // 周投递节奏 (CO-52) 的纯逻辑测试 —— 直接引 weekly-pace.mjs（生产代码同一份），
-// 并加一条与核心 stats.mjs isoWeek 的对齐守卫：两处 weekCounts 必须把同一个日期
-// 归到同一个 ISO 周，否则 CLI 报表和 Analytics 卡片会对同一条投递给出两个读数。
+// 并加一条与核心 status-log 解析器的对齐守卫：两处 submittedDatesFromStatusLog
+// 必须给出相同结果，否则 CLI 报表和 Analytics 卡片会对同一条投递给出两个读数。
+// 与 root stats.mjs 的 isoWeek 对齐守卫放在根测试套件（tests/weekly-pace-parity.test.mjs），
+// 因为 web-ci 只安装 web/ 依赖，根 stats.mjs 需要的 js-yaml 不在其中。
 //
 // Run:  node --test tests/lib/weekly-pace.test.mjs
 
@@ -9,8 +11,6 @@ import assert from "node:assert/strict";
 import { computeWeeklyPace, isoWeek } from "../../src/lib/weekly-pace.mjs";
 import { submittedDatesFromStatusLog } from "../../src/lib/status-log.mjs";
 import { submittedDatesFromStatusLog as coreSubmittedDates } from "../../../status-log.mjs";
-// 核心口径（唯一事实源）——跨边界引 root stats.mjs，防两份周数学漂移。
-import { isoWeek as coreIsoWeek } from "../../../stats.mjs";
 
 const NOW = new Date("2026-06-10T12:00:00Z"); // 当前周落在 06-08 那一周
 
@@ -58,12 +58,6 @@ test("缺省入参不炸（无 profile 目标回退 8）", () => {
   const p = computeWeeklyPace(undefined);
   assert.equal(p.target, 8);
   assert.equal(p.thisWeekCount, 0);
-});
-
-// 漂移守卫：web 侧周数学必须与核心 stats.mjs 逐日期一致，尤其跨年边界。
-test("isoWeek 与核心 stats.mjs 完全对齐（含跨年边界）", () => {
-  const dates = ["2025-12-29", "2026-01-01", "2024-12-31", "2027-01-01", "2026-06-10", "2026-06-01"];
-  for (const d of dates) assert.equal(isoWeek(d), coreIsoWeek(d), `isoWeek drift on ${d}`);
 });
 
 // 漂移守卫：status-log 解析器是根版 + web 副本两份实现（turbopack.root 禁跨根

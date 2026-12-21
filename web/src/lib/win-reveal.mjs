@@ -99,6 +99,6 @@ export function revealCvPdfInExplorer(pdfPath, { spawn = nodeSpawn, timeoutMs, p
     "-WindowStyle",
     "Hidden",
     "-Command",
-    buildForegroundScript(path.dirname(pdfPath), { timeoutMs, pollMs }),
+    buildForegroundScript(path.win32.dirname(pdfPath), { timeoutMs, pollMs }),
   ]);
 }
