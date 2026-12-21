@@ -24,7 +24,8 @@ jobs:
       # a platform-specific failure is exactly what this matrix exists to isolate.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # 本 fork 面向 Windows + Linux；macOS 仅保留在上游仓库矩阵，避免 fork 排队等待 macOS runner。
+        os: ${{ fromJSON(github.repository == 'mfd2033/career-ops' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       # The repo is committed with LF; Windows runners default to autocrlf,
