@@ -14,6 +14,9 @@ permissions:
 
 jobs:
   release-please:
+    # 上游的 Release Please + npm 可信发布流水线；fork 上跳过，
+    # 避免每次 push main 都创建 release PR，或因缺少 npm 发布权限报错。
+    if: github.repository == 'career-ops-hq/career-ops'
     runs-on: ubuntu-latest
     steps:
       - uses: googleapis/release-please-action@v5

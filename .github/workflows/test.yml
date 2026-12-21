@@ -3,6 +3,12 @@ name: Tests
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 # A force-push supersedes the running matrix; cancel it instead of letting
 # stale legs occupy runners (3 jobs per push at this repo's PR volume).
@@ -12,6 +18,7 @@ concurrency:
 
 jobs:
   test:
+    timeout-minutes: 30
     strategy:
       # One OS failing must not cancel the evidence from the others —
       # a platform-specific failure is exactly what this matrix exists to isolate.
@@ -27,18 +34,17 @@ jobs:
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
-      - name: Set up Node 18 for syntax compatibility
+      - name: Set up Node 24
         uses: actions/setup-node@v7
         with:
           node-version: '24'
       - run: npm run lint
-      - name: Set up Node 24 for the test suite
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26'
+          cache-dependency-path: |
+            dashboard/go.sum
+            dashboard-ui/go.sum
       # Skip the postinstall (npx playwright install chromium); the tests
       # never launch a browser, so the ~170 MB download is pure CI overhead.
       - run: npm install --ignore-scripts
@@ -46,8 +52,19 @@ jobs:
       - name: Go dashboard tests
         run: go test ./...
         working-directory: dashboard
+      # 托盘壳 Go 源码只有 Windows 构建会编译，其他平台跑不到这部分测试。
+      - name: Go dashboard-ui tests
+        if: runner.os == 'Windows'
+        run: go test ./...
+        working-directory: dashboard-ui
+      - name: Tray shell tests
+        run: npm run tray:test
+      - name: Extension syntax check
+        shell: bash
+        run: for f in extension/*.js; do node --check "$f"; done
 
   cv-visual:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,6 +90,7 @@ jobs:
   upgrade-gate:
     name: Upgrade regression gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
