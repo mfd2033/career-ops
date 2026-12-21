@@ -1,0 +1,214 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  normalizeLocationText,
+  splitLocations,
+  cityFromLocation,
+  extractLocationFromText,
+  extractCompanyFromJd,
+  haversineKm,
+  originGridKey,
+  routeCacheKey,
+  prefilterNearby,
+  formatDrivingMinutes,
+  formatKm,
+  expandVariants,
+  buildListRows,
+  filterVariants,
+  countByLayer,
+  isJobUnlocated,
+  poiKey,
+  postedDaysAgo,
+  clusterPoints,
+} from "../../src/lib/map/map-core.mjs";
+
+test("normalizeLocationText 规整城市与区县分隔符", () => {
+  assert.equal(normalizeLocationText("郑州-郑东新区"), "郑州 · 郑东新区");
+  assert.equal(normalizeLocationText("郑州 二七区"), "郑州 · 二七区");
+  assert.equal(normalizeLocationText('"郑州-高新区"'), "郑州 · 高新区");
+  assert.equal(normalizeLocationText("郑州-郑东新区（可能出差）"), "郑州 · 郑东新区");
+  assert.equal(normalizeLocationText(""), "");
+  assert.equal(normalizeLocationText("  "), "");
+});
+
+test("splitLocations 拆分多城市并去重、过滤远程/不限", () => {
+  assert.deepEqual(splitLocations("郑州市/成都市/重庆市/佛山市"), ["郑州市", "成都市", "重庆市", "佛山市"]);
+  assert.deepEqual(splitLocations("郑州、郑州 / 北京"), ["郑州", "北京"]);
+  assert.deepEqual(splitLocations("Remote"), []);
+  assert.deepEqual(splitLocations("远程"), []);
+  assert.deepEqual(splitLocations("不限"), []);
+  assert.deepEqual(splitLocations(""), []);
+});
+
+test("cityFromLocation 推断城市名", () => {
+  assert.equal(cityFromLocation("郑东新区 · 龙子湖"), "郑州");
+  assert.equal(cityFromLocation("北京 · 海淀区"), "北京");
+  assert.equal(cityFromLocation("西安 · 高新区"), "西安");
+  assert.equal(cityFromLocation("上海 · 浦东新区"), "上海");
+  assert.equal(cityFromLocation(""), "");
+});
+
+test("extractLocationFromText 识别显式标签", () => {
+  assert.equal(extractLocationFromText("location: 郑州-郑东新区\nscore: 4.0"), "郑州 · 郑东新区");
+  assert.equal(extractLocationFromText("**地点：** 郑州 金水区"), "郑州 · 金水区");
+  assert.equal(extractLocationFromText("工作地点：北京市海淀区中关村（总部）"), "北京市海淀区中关村");
+  assert.equal(extractLocationFromText("这里没有地点信息"), "");
+  assert.equal(extractLocationFromText("工作地点：面议"), "");
+});
+
+test("extractLocationFromText 过滤报告正文里的薪资句与备注句", () => {
+  // base： 是薪资标签，不是地点
+  assert.equal(extractLocationFromText("base：** 保守估计固定月 base 可能落在区间中低段 1.5–2.0万"), "");
+  assert.equal(extractLocationFromText("- **可能的合同固定 base：** 保守估计 12–16K/月"), "");
+  // 带不确定备注的地点行整段丢弃
+  assert.equal(
+    extractLocationFromText("地点：公司主页办公地址为上海浦东/北京，JD 未写工作城市，需确认实际工作地与是否远程。"),
+    "",
+  );
+  assert.equal(extractLocationFromText("工作地点：北京坐班 vs 郑州本地优先 / 可接受远程 / 需本人先确认赴京意愿"), "");
+  // 行尾杂符号清理与多段备注回收
+  assert.equal(extractLocationFromText("- location: 郑州）\nother"), "郑州");
+  assert.equal(extractLocationFromText('地点：郑州中原区匠多多大厦2号楼14楼」'), "郑州中原区匠多多大厦2号楼14楼");
+  assert.equal(extractLocationFromText("地点：郑州 · 航空港区 / 通勤半径远于市区 / JD 未说明坐班 / 出差要求"), "郑州 · 航空港区");
+  assert.equal(extractLocationFromText("地点：郑州 / 中国`） / JD 未提任何户籍 / 落户 / 许可或迁居要求"), "郑州");
+  // 行内链接里的 location 字段
+  assert.equal(
+    extractLocationFromText("  - \"现居郑州，岗位工作地点在郑州中原区，无异地摩擦（config/profile.yml location: 郑州）\""),
+    "郑州",
+  );
+  assert.equal(extractLocationFromText("地点：郑州 / 二者一致 / 无矛盾标记"), "郑州");
+  assert.equal(extractLocationFromText("location: 中国/郑州），JD 无户籍、居住证或工作许可类表述 → **➖ 不需要**。"), "");
+  assert.equal(extractLocationFromText('工作地点：郑州"，二者一致，无矛盾标记。'), "郑州");
+  assert.equal(
+    extractLocationFromText("地点：** 招聘主体显示曙光信息产业股份有限公司，同系列岗位发布方显示曙光信息产业(北京)；郑州办公地（检索显示郑东新区）与签约主体、社保主体需向 HR 确认"),
+    "",
+  );
+  assert.equal(extractLocationFromText("工作地点：河南郑州市」；未提远程 / 坐班 / 加班。检索快照显示同岗平台标签为郑州-建中街"), "河南郑州市");
+  // 同城逗号分隔只保留一段
+  assert.equal(extractLocationFromText("工作地点：郑州市，二七区，华润大厦"), "郑州市");
+});
+
+test("extractCompanyFromJd 从标签、行或标题提取公司名", () => {
+  assert.equal(extractCompanyFromJd("公司名称：超聚变数字技术有限公司\n职位描述", "产品经理"), "超聚变数字技术有限公司");
+  assert.equal(extractCompanyFromJd("职位描述\n郑州市禹竞网络服务有限公司\n1. 负责产品", "技术负责人"), "郑州市禹竞网络服务有限公司");
+  assert.equal(extractCompanyFromJd("公司规模：500人\n岗位职责：负责产品", "产品经理", "UU跑腿"), "UU跑腿");
+  assert.equal(extractCompanyFromJd("公司规模：500人\n岗位职责：负责产品", "产品经理"), "");
+  assert.equal(extractCompanyFromJd("", "某公司招聘-BOSS直聘"), "某公司");
+});
+
+test("haversineKm 与 origin/route 缓存键", () => {
+  const zz = { lng: 113.6254, lat: 34.7466 };
+  const near = { lng: 113.75, lat: 34.76 };
+  const d = haversineKm(zz, near);
+  assert.ok(d > 10 && d < 15, `distance ${d}`);
+  assert.equal(haversineKm(zz, null), null);
+  assert.equal(haversineKm({ lng: "x", lat: 1 }, zz), null);
+  assert.equal(originGridKey({ lng: 113.62541, lat: 34.74663 }), "113.625,34.747");
+  assert.equal(routeCacheKey({ lng: 113.62541, lat: 34.74663 }, near), "113.625,34.747>113.75000,34.76000");
+  assert.equal(routeCacheKey(null, near), "");
+});
+
+test("prefilterNearby 按 30km / 50 条预筛并排序", () => {
+  const origin = { lng: 113.6254, lat: 34.7466 };
+  const points = [
+    { id: "far", destination: { lng: 114.5, lat: 34.75 } },
+    { id: "mid", destination: { lng: 113.85, lat: 34.75 } },
+    { id: "near", destination: { lng: 113.65, lat: 34.75 } },
+    { id: "bad", destination: null },
+  ];
+  const got = prefilterNearby(points, origin);
+  assert.deepEqual(got.map((x) => x.id), ["near", "mid"]);
+  assert.equal(got[0].straightKm < got[1].straightKm, true);
+  const limited = prefilterNearby(points, origin, { limit: 1 });
+  assert.deepEqual(limited.map((x) => x.id), ["near"]);
+  assert.deepEqual(prefilterNearby(points, null), []);
+});
+
+test("formatDrivingMinutes / formatKm", () => {
+  assert.equal(formatDrivingMinutes(9), "9 分钟");
+  assert.equal(formatDrivingMinutes(60), "1 小时");
+  assert.equal(formatDrivingMinutes(75), "1 小时 15 分");
+  assert.equal(formatDrivingMinutes(null), "");
+  assert.equal(formatKm(8.64), "8.6 km");
+  assert.equal(formatKm(520), "520 km");
+  assert.equal(formatKm(null), "");
+});
+
+test("expandVariants 多城市拆点，手动纠错覆盖为单点", () => {
+  const jobs = [
+    { id: "new:1", layer: "new", company: "美团", locations: ["郑州", "成都"], location: "郑州 / 成都" },
+    { id: "new:2", layer: "new", company: "超聚变", locations: ["郑东新区 · 龙子湖"], manual: { location: "金水区 · 花园路", lng: 113.7, lat: 34.8 } },
+    { id: "new:4", layer: "new", company: "汉威", locations: ["郑州", "郑州 · 郑东新区"], location: "郑州 / 郑州 · 郑东新区" },
+    { id: "applied:3", layer: "applied", company: "汉威", locations: [], location: "" },
+  ];
+  const variants = expandVariants(jobs);
+  const meituan = variants.filter((v) => v.jobId === "new:1");
+  assert.equal(meituan.length, 2);
+  assert.deepEqual(meituan.map((v) => v.location), ["郑州", "成都"]);
+  const manual = variants.filter((v) => v.jobId === "new:2");
+  assert.equal(manual.length, 1);
+  assert.equal(manual[0].manual, true);
+  assert.deepEqual(manual[0].destination, { lng: 113.7, lat: 34.8 });
+  // 同城多写法只保留一个点
+  const sameCity = variants.filter((v) => v.jobId === "new:4");
+  assert.equal(sameCity.length, 1);
+  assert.equal(sameCity[0].location, "郑州");
+  assert.equal(variants.some((v) => v.jobId === "applied:3"), false);
+});
+
+test("isJobUnlocated 判定缺地点或缺公司名，手动位置视为已定位", () => {
+  assert.equal(isJobUnlocated({ layer: "applied", company: "A", location: "" }), true);
+  assert.equal(isJobUnlocated({ layer: "applied", company: "A", location: "郑州" }), false);
+  assert.equal(isJobUnlocated({ layer: "applied", company: "", location: "郑州" }), true);
+  assert.equal(isJobUnlocated({ layer: "applied", company: "?", location: "郑州" }), true);
+  assert.equal(isJobUnlocated({ layer: "new", company: "", location: "郑州" }), true);
+  assert.equal(isJobUnlocated({ layer: "new", company: "A", location: "" }), true);
+  assert.equal(isJobUnlocated({ layer: "new", company: "A", locations: ["郑州"] }), false);
+  assert.equal(isJobUnlocated({ layer: "new", company: "", location: "郑州", manual: { location: "郑州", lng: 113.6, lat: 34.7 } }), false);
+  assert.equal(isJobUnlocated({ layer: "new", company: "", location: "", manual: { location: "郑州", lng: 113.6, lat: 34.7 } }), false);
+  assert.equal(isJobUnlocated({ layer: "new", company: "", location: "", manual: { location: "郑州", lng: Number.NaN, lat: 34.7 } }), true);
+});
+
+test("filterVariants / buildListRows / countByLayer", () => {
+  const variants = [
+    { id: "n1#郑州", jobId: "n1", layer: "new", company: "超聚变", role: "产品经理", location: "郑州", postedDays: 2, destination: { lng: 113.8, lat: 34.8 }, straightKm: 20, drivingMinutes: 30, drivingKm: 15 },
+    { id: "n1#成都", jobId: "n1", layer: "new", company: "超聚变", role: "产品经理", location: "成都", postedDays: 2, destination: { lng: 104, lat: 30.6 }, straightKm: 900, drivingMinutes: null, drivingKm: null },
+    { id: "n2#郑州", jobId: "n2", layer: "new", company: "汉威", role: "物联网产品经理", location: "郑州", postedDays: 10, destination: { lng: 113.5, lat: 34.8 }, straightKm: 12, drivingMinutes: 18, drivingKm: 9 },
+    { id: "a1#郑州", jobId: "a1", layer: "applied", company: "宇通", role: "产品经理", location: "郑州", postedDays: 0, destination: { lng: 113.7, lat: 34.7 }, straightKm: 8, drivingMinutes: 25, drivingKm: 11 },
+  ];
+  const f = { layers: { new: true, applied: true }, windowDays: 7, duration: 0, query: "" };
+  assert.deepEqual(countByLayer([{ layer: "new", postedDays: 2, company: "超聚变" }, { layer: "new", postedDays: 10, company: "汉威" }, { layer: "applied", postedDays: 0 }], f), { new: 1, applied: 1 });
+  const visible = filterVariants(variants, f);
+  assert.equal(visible.length, 3);
+
+  const rows = buildListRows(visible);
+  assert.deepEqual(rows.map((r) => r.jobId), ["a1", "n1"]);
+  assert.equal(rows.find((r) => r.jobId === "n1").representative.id, "n1#郑州");
+
+  const dur = filterVariants(variants, { ...f, windowDays: 30, duration: 20 });
+  assert.deepEqual(dur.map((v) => v.id), ["n2#郑州"]);
+  assert.deepEqual(countByLayer([{ layer: "new", postedDays: 2, company: "超聚变" }, { layer: "new", postedDays: 10, company: "汉威" }], f), { new: 1, applied: 0 });
+  assert.deepEqual(buildListRows(filterVariants(variants, { ...f, layers: { new: false, applied: true } })).map((r) => r.jobId), ["a1"]);
+});
+
+test("poiKey 与 postedDaysAgo", () => {
+  assert.equal(poiKey("超聚变", "郑东新区 · 龙子湖"), poiKey("超聚变", "郑州"));
+  assert.equal(postedDaysAgo("2026-12-18", Date.parse("2026-12-21T10:00:00Z")), 3);
+  assert.equal(postedDaysAgo("", Date.now()), 0);
+});
+
+test("clusterPoints 低缩放聚合、放大后散开", () => {
+  const pts = [
+    { id: "a", layer: "new", destination: { lng: 113.75, lat: 34.76 } },
+    { id: "b", layer: "new", destination: { lng: 113.76, lat: 34.77 } },
+    { id: "c", layer: "applied", destination: { lng: 113.75, lat: 34.75 } },
+    { id: "d", layer: "applied", destination: { lng: 114.7, lat: 34.8 } },
+  ];
+  const low = clusterPoints(pts, 11);
+  assert.equal(low.filter((x) => x.type === "cluster").length, 1);
+  const cluster = low.find((x) => x.type === "cluster");
+  assert.equal(cluster.count, 3);
+  assert.equal(cluster.layer, "mixed");
+  assert.equal(clusterPoints(pts, 15).every((x) => x.type === "single"), true);
+  assert.equal(clusterPoints(pts, 11).reduce((s, x) => s + (x.type === "cluster" ? x.count : 1), 0), 4);
+});

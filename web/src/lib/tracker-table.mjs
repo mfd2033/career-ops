@@ -141,6 +141,7 @@ export function parseApplications(md, rootDir) {
       rows.push({
         n: at("n"), date: at("date"), revalDate: lastRevalDate(notes),
         company: at("company"), via: at("via"), role: at("role"),
+        location: at("location") || "",
         score: at("score"), status: at("status"), pdf: at("pdf"), report: at("report"),
         notes,
         url: at("url"),
@@ -151,7 +152,7 @@ export function parseApplications(md, rootDir) {
       if (!/^\d+$/.test(cells[0])) continue; // header / separator / malformed
       const [n, date, company, role, score, status, pdf, report, ...rest] = cells;
       const notes = rest.join(" | ");
-      rows.push({ n, date, revalDate: lastRevalDate(notes), company, via: "", role, score, status, pdf, report, notes, url: "" });
+      rows.push({ n, date, revalDate: lastRevalDate(notes), company, via: "", role, location: "", score, status, pdf, report, notes, url: "" });
     }
   }
   return rows;

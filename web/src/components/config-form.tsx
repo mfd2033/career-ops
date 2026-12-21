@@ -20,6 +20,7 @@ import { CadenceSettings } from "@/components/followups/cadence-settings";
 import { JdRulesSettings } from "@/components/jd-rules-settings";
 import { MarketModeSettings } from "@/components/market-mode-settings";
 import { KeyVaultCard } from "@/components/key-vault-card";
+import { MapServiceCard } from "@/components/map/map-service-card";
 import { SkillsPanel } from "@/components/skills-panel";
 import { AboutPanel } from "@/components/about-panel";
 import { JobTargetSettings } from "@/components/job-target-settings";
@@ -1400,6 +1401,9 @@ export function ConfigForm() {
             </SelectField>
             <p className="mt-2 text-xs text-faint">{t("config.concurrencyNote")}</p>
           </div>
+
+          {/* 地图服务（ADR-0105）：三把高德 Key 独立保存，不参与底部统一保存条。 */}
+          <MapServiceCard />
         </Section>
 
         {/* ② 扫描采集（● 统一保存） */}

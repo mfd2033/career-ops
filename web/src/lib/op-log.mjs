@@ -43,6 +43,8 @@ export const MANUAL_TYPES = [
   "skill-dirs",
   "memory-write",
   "quick-key",
+  // 地图页高德三把 Key 的保存（ADR-0105）：只记改了哪几个字段，不记明文。
+  "map-keys",
 ];
 
 /** 自动操作类型：由任务台账/扫描台账产生，人只在派发时出现。 */

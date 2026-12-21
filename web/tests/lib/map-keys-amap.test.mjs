@@ -1,0 +1,121 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { mapKeysView, clientMapConfig, readMapKeys, saveMapKeys, maskKey } from "../../src/lib/map/map-keys.mjs";
+import {
+  readMapLocations,
+  putManualLocation,
+  putAutoPoi,
+  putFetchedLocation,
+  getFetchedLocation,
+  getManualLocation,
+  updateMapLocations,
+} from "../../src/lib/map/map-locations.mjs";
+import { AmapError, searchPoi, drivingRoute, testAmapKey, amapErrorBody } from "../../src/lib/map/amap.mjs";
+
+function tempRoot() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "co-map-test-"));
+}
+
+test("map keys：文件保存、掩码视图、环境变量兜底", () => {
+  const root = tempRoot();
+  try {
+    assert.equal(mapKeysView(root, {}).configured, false);
+    assert.deepEqual(mapKeysView(root, {}).missing, ["jsKey", "securityCode", "webKey"]);
+    const view = saveMapKeys(root, { jsKey: "abc123456789", securityCode: "sec12345678", webKey: "web123456789" }, {});
+    assert.equal(view.configured, true);
+    assert.equal(view.masked.webKey, "web1••••6789");
+    assert.equal(maskKey("short"), "••••••••");
+    const cfg = clientMapConfig(root, {});
+    assert.equal(cfg.jsKey, "abc123456789");
+    assert.equal(cfg.securityCode, "sec12345678");
+    assert.equal("webKey" in cfg, false);
+    // 空值不清空旧值
+    saveMapKeys(root, { jsKey: "", webKey: "newweb123456" }, {});
+    assert.equal(readMapKeys(root, {}).keys.jsKey, "abc123456789");
+    assert.equal(readMapKeys(root, {}).keys.webKey, "newweb123456");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  // 环境变量兜底（不读文件）
+  const empty = tempRoot();
+  try {
+    const view = mapKeysView(empty, { AMAP_JS_KEY: "envjs12345", AMAP_SECURITY_CODE: "envsec1234", AMAP_WEB_KEY: "envweb1234" });
+    assert.equal(view.configured, true);
+    assert.equal(view.sources.jsKey, "env");
+    assert.equal(view.masked.jsKey, "envj••••2345");
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test("map locations：手动纠错、自动 POI、抓取缓存互不覆盖", () => {
+  const root = tempRoot();
+  try {
+    const url = "https://example.com/job/1?utm_source=x";
+    assert.equal(putManualLocation(root, url, { location: "金水区 · 花园路", lng: 113.7, lat: 34.8, district: "金水区" }).location, "金水区 · 花园路");
+    assert.equal(putManualLocation(root, url, { location: "", lng: 1, lat: 2 }), null);
+    putAutoPoi(root, "超聚变|郑州", { poiName: "超聚变", address: "龙子湖", lng: 113.8, lat: 34.82 });
+    putFetchedLocation(root, url, { company: "超聚变", location: "郑州", source: "bsk" });
+    const store = readMapLocations(root);
+    assert.ok(getManualLocation(store, url));
+    assert.equal(getFetchedLocation(store, url).location, "郑州");
+    assert.equal(store.poi["超聚变|郑州"].poiName, "超聚变");
+    updateMapLocations(root, (s) => {
+      s.fetched["x"] = { company: "a", location: "郑州", at: "t" };
+    });
+    assert.equal(readMapLocations(root).fetched.x.company, "a");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("amap：POI 搜索与驾车解析", async () => {
+  const responses = {
+    poi: {
+      status: "1",
+      pois: [
+        { id: "B1", name: "超聚变数字技术有限公司", address: [], adname: "郑东新区", cityname: "郑州市", pname: "河南省", location: "113.78,34.81" },
+        { id: "B2", name: "无效", location: "" },
+      ],
+    },
+    drive: { status: "1", route: { paths: [{ distance: "8600", duration: "1080" }] } },
+    geo: { status: "1", geocodes: [{ formatted_address: "北京市" }] },
+  };
+  const fakeFetch = async (url) => {
+    const body = url.includes("/place/text") ? responses.poi : url.includes("/direction/driving") ? responses.drive : responses.geo;
+    return { ok: true, status: 200, json: async () => body };
+  };
+  const pois = await searchPoi({ webKey: "k", keyword: "超聚变", city: "郑州", fetchImpl: fakeFetch });
+  assert.deepEqual(pois.map((p) => p.poiId), ["B1"]);
+  assert.equal(pois[0].address, "");
+  assert.deepEqual(pois[0].lng, 113.78);
+  const route = await drivingRoute({ webKey: "k", origin: { lng: 113.7, lat: 34.75 }, destination: { lng: 113.78, lat: 34.81 }, fetchImpl: fakeFetch });
+  assert.deepEqual(route, { distanceMeters: 8600, durationSec: 1080, durationMinutes: 18 });
+  const testRes = await testAmapKey({ webKey: "k", fetchImpl: fakeFetch });
+  assert.equal(testRes.ok, true);
+});
+
+test("amap：配额错误、网络异常与错误映射", async () => {
+  const quotaFetch = async () => ({ ok: true, status: 200, json: async () => ({ status: "0", info: "CUQPS_HAS_EXCEEDED_THE_LIMIT", infocode: "10021" }) });
+  await assert.rejects(
+    () => searchPoi({ webKey: "k", keyword: "x", fetchImpl: quotaFetch }),
+    (err) => err instanceof AmapError && err.code === "amap_quota" && err.quota === true && err.infocode === "10021",
+  );
+  const netFetch = async () => { throw new Error("offline"); };
+  await assert.rejects(
+    () => drivingRoute({ webKey: "k", origin: { lng: 1, lat: 2 }, destination: { lng: 3, lat: 4 }, fetchImpl: netFetch }),
+    (err) => err instanceof AmapError && err.code === "amap_network",
+  );
+  await assert.rejects(() => drivingRoute({ webKey: "k", origin: null, destination: { lng: 1, lat: 2 } }), (err) => err.code === "bad_request");
+  const noPath = async () => ({ ok: true, status: 200, json: async () => ({ status: "1", route: { paths: [] } }) });
+  await assert.rejects(
+    () => drivingRoute({ webKey: "k", origin: { lng: 1, lat: 2 }, destination: { lng: 3, lat: 4 }, fetchImpl: noPath }),
+    (err) => err.code === "amap_no_route",
+  );
+  const mapped = amapErrorBody(new AmapError("quota", { code: "amap_quota", quota: true, infocode: "10021" }));
+  assert.equal(mapped.status, 502);
+  assert.equal(mapped.body.quota, true);
+});

@@ -1,0 +1,489 @@
+// 地图页纯逻辑：地点解析、多城市拆点、筛选排序、直线预筛、缓存键与格式化。
+// 客户端与 node:test 共用；不依赖 Node 内置模块。
+
+import { CITY_NAMES } from "../browser-search.mjs";
+
+/** 投递后仍在进行中的状态（与规格一致，顺序即中文展示顺序）。 */
+export const IN_PROGRESS_STATUSES = ["Applied", "Responded", "Interview", "Offer", "Hired"];
+
+export const STATUS_LABELS = {
+  Applied: "已申请",
+  Responded: "已回复",
+  Interview: "面试中",
+  Offer: "录用通知",
+  Hired: "已入职",
+  Rejected: "已拒绝",
+  Discarded: "已放弃",
+  SKIP: "跳过",
+  Expired: "职位已失效",
+};
+
+export const ALL_STATUSES = [
+  "Applied",
+  "Responded",
+  "Interview",
+  "Offer",
+  "Hired",
+  "Rejected",
+  "Discarded",
+  "SKIP",
+  "Expired",
+];
+
+export const DURATION_FILTERS = [0, 15, 30, 45, 60];
+export const WINDOW_DAYS = [7, 14, 30];
+export const PREFILTER_MAX_KM = 30;
+export const PREFILTER_LIMIT = 50;
+
+// 常见「区县名 → 所属城市」别名，补充 CITY_NAMES 只有城市名的情况。
+const DISTRICT_CITY_ALIASES = {
+  郑东新区: "郑州", 高新区: "郑州", 金水区: "郑州", 二七区: "郑州", 管城区: "郑州",
+  中原区: "郑州", 惠济区: "郑州", 航空港区: "郑州", 中牟县: "郑州", 中牟: "郑州",
+  新郑市: "郑州", 荥阳市: "郑州", 新密市: "郑州", 登封市: "郑州",
+  浦东新区: "上海", 徐汇区: "上海", 静安区: "上海", 海淀区: "北京", 朝阳区: "北京",
+  南山区: "深圳", 福田区: "深圳", 宝安区: "深圳", 余杭区: "杭州", 滨江区: "杭州",
+};
+
+const GENERIC_LOCATION_WORDS = /^(remote|远程|全国|不限|home|office|n\/a|—|-)$/i;
+
+/**
+ * 规整一段地点文本：去 markdown 包裹、去引号、把城市与区县之间的 `-` / 空白统一成 ` · `。
+ * 不改变多城市分隔符（交给 splitLocations 拆）。
+ */
+export function normalizeLocationText(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return "";
+  s = s.replace(/^[`"'“”‘’\s]+|[`"'“”‘’\s]+$/g, "");
+  s = s.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  // 括号里的补充信息只保留主地点（如「郑州-郑东新区（可能出差）」→「郑州 · 郑东新区」）。
+  s = s.replace(/[（(][^）)]*[）)]/g, "").trim();
+  // 「郑州-郑东新区」「郑州 二七区」→「郑州 · 郑东新区」；不触碰英文连字符词。
+  s = s.replace(/([\u4e00-\u9fa5])\s*[-—–]\s*([\u4e00-\u9fa5])/g, "$1 · $2");
+  s = s.replace(/([\u4e00-\u9fa5])\s+([\u4e00-\u9fa5]{2,6}(?:区|县|市|新区|开发区|高新区))$/, "$1 · $2");
+  s = s.replace(/\s*·\s*/g, " · ").replace(/\s{2,}/g, " ").trim();
+  return s;
+}
+
+/**
+ * 拆分多城市地点。按 `/`、`／`、`|`、`、`、`,`、`，`、`;`、`；` 切分并逐个规整、去重。
+ * 返回 [] 表示未定位；返回 [原串] 表示单地点。
+ */
+export function splitLocations(raw) {
+  const text = normalizeLocationText(raw);
+  if (!text) return [];
+  const parts = text
+    .split(/\s*[/／|｜、,，;；]\s*/)
+    .map((p) => normalizeLocationText(p))
+    .filter((p) => p && !GENERIC_LOCATION_WORDS.test(p));
+  return Array.from(new Set(parts));
+}
+
+/** 从地点文本推断城市名（优先匹配 CITY_NAMES，再查区县别名）。 */
+export function cityFromLocation(location) {
+  const text = String(location ?? "").trim();
+  if (!text) return "";
+  for (const name of CITY_NAMES) {
+    if (text.includes(name)) return name;
+  }
+  for (const [district, city] of Object.entries(DISTRICT_CITY_ALIASES)) {
+    if (text.includes(district)) return city;
+  }
+  const first = text.split(/\s*·\s*|\s+/)[0] ?? "";
+  const m = first.match(/^([\u4e00-\u9fa5]{2,8}?)(?:市|区|县|新区)?$/);
+  if (m && /(市|区|县|新区)$/.test(first)) {
+    // 区县名但没有别名：不硬猜城市，留空让 POI 搜索把地点文本并入关键词。
+    return "";
+  }
+  return m ? m[1] : "";
+}
+
+const LOCATION_LABEL_RE =
+  /(?:\b(?:work\s+location|location)\b|工作地点|办公地点|上班地点|工作城市|职位地点|办公地址|工作地址|上班地址|地点|城市)\s*[:：]\s*([^\n\r]{1,120})/i;
+// 报告正文里的地点行常夹带备注、薪资或候选人口径，命中这些词就整段/整片丢弃。
+const LOCATION_NOISE_RE =
+  /(需确认|待确认|不确定|未确认|未写|未提|未说明|未注明|未提供|详见|见下|标注|估计|保守|区间|月薪|薪资|候选人|现居|工作地|出差|坐班|远程|可接受|优先|是否|意愿|安排|要求|通勤|许可|岗位|职责|面议|一致|矛盾|标记|主体|社保|签约|招聘|显示|落户|户籍|居住证|加班|检索|快照|来源|聚合|办公地(?!址))/;
+const LOCATION_SPLIT_RE = /\s*[/／|｜、,，;；]\s*/;
+
+/**
+ * 从报告正文 / 原帖文本中提取地点文本。只认显式标签与紧邻的中文城市名，不做无根据猜测。
+ * @param {string} text
+ * @returns {string} 规整后的地点文本，找不到返回 ""
+ */
+export function extractLocationFromText(text) {
+  const raw = String(text ?? "");
+  if (!raw) return "";
+  const lines = raw.split(/\r?\n/);
+  for (const line of lines) {
+    const m = line.match(LOCATION_LABEL_RE);
+    if (!m) continue;
+    const value = cleanLocationValue(m[1]);
+    if (value) return value;
+  }
+  // 行内标签（如「... 工作地点：郑州-郑东新区 ...」）
+  const inline = raw.match(LOCATION_LABEL_RE);
+  if (inline) {
+    const value = cleanLocationValue(inline[1]);
+    if (value) return value;
+  }
+  return "";
+}
+
+function stripLocationNoise(value) {
+  let s = String(value ?? "").trim();
+  if (!s) return "";
+  // 先截掉句号 / 分号 / 竖线之后的内容，再拆成对括号与包裹的强调符号。
+  s = s.split(/[。；;|｜]/)[0].trim();
+  s = s.replace(/^\*+|\*+$/g, "").trim();
+  s = s.replace(/[（(][^）)]*[）)]/g, "").trim();
+  // 剩下的孤立右括号意味着后面跟着备注（如「郑州），JD 无户籍…」），到此为止。
+  s = s.split(/[)）]/)[0].trim();
+  s = s.replace(/^[（()）\[\]【】《》「」『』`"'“”‘’\s]+|[（()）\[\]【】《》「」『』`"'“”‘’\s]+$/g, "").trim();
+  s = s.replace(/^(?:位于|在|：|:|\s)+/, "").trim();
+  if (!s || s.length > 40) return "";
+  if (/^(电话|邮箱|薪资|面议|不限|详见|见下|jd|职位描述)/i.test(s)) return "";
+  return normalizeLocationText(s);
+}
+
+function isPlaceLike(normalized) {
+  if (!normalized) return false;
+  if (CITY_NAMES.some((c) => normalized.startsWith(c))) return true;
+  if (Object.keys(DISTRICT_CITY_ALIASES).some((d) => normalized.startsWith(d))) return true;
+  return /^[\u4e00-\u9fa5]{2,4}(?:省|市|区|县)/.test(normalized);
+}
+
+function validLocation(value) {
+  const s = stripLocationNoise(value);
+  if (!s) return "";
+  if (LOCATION_NOISE_RE.test(s)) return "";
+  if (!isPlaceLike(s)) return "";
+  // 至少要含中文城市名、区县别名或中文区县后缀，否则视为噪声。
+  const hasCity = CITY_NAMES.some((c) => s.includes(c));
+  const hasDistrict =
+    Object.keys(DISTRICT_CITY_ALIASES).some((d) => s.includes(d)) ||
+    /[\u4e00-\u9fa5]{2,6}(?:区|县|市|新区|开发区)/.test(s);
+  return hasCity || hasDistrict ? s : "";
+}
+
+function cleanLocationValue(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  // 按分隔符逐段校验，只保留像地点的片段（整段夹带备注时也能回收干净的城市）；
+  // 同一城市只保留第一段，避免「郑州市，二七区…」被拆成两个同城点位。
+  // 以一句描述开头（如「公司主页办公地址为…」）说明整行是备注，不从中猜地点。
+  const pieces = raw.split(LOCATION_SPLIT_RE);
+  if (!validLocation(pieces[0])) return "";
+  const parts = [];
+  const seenCity = new Set();
+  for (const piece of pieces) {
+    const v = validLocation(piece);
+    if (!v) continue;
+    const city = cityFromLocation(v) || v;
+    if (seenCity.has(city)) continue;
+    seenCity.add(city);
+    parts.push(v);
+  }
+  return parts.slice(0, 3).join(" / ");
+}
+
+const COMPANY_LABEL_RE = /(?:公司名称|公司全称|公司)\s*[:：]\s*([^\n\r]{2,50})/;
+const COMPANY_SUFFIX_RE =
+  /(?:股份有限公司|有限责任公司|有限公司|集团有限公司|集团|科技|银行|证券|医院|大学|研究院|设计院|事务所|工作室|公司)$/;
+const COMPANY_NOISE_RE = /(?:招聘|岗位|职位|薪资|工资|经验|学历|描述|职责|要求|福利|待遇|介绍|规模|性质|行业)/;
+
+/**
+ * 从原帖文本 / 标题推测公司名；只做保守匹配，找不到返回 fallback 或 ""。
+ */
+export function extractCompanyFromJd(text, title, fallback = "") {
+  const fallbackName = normalizeCompanyName(fallback);
+  if (fallbackName) return fallbackName;
+  const raw = String(text ?? "");
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines.slice(0, 40)) {
+    const m = line.match(COMPANY_LABEL_RE);
+    if (m) {
+      const name = normalizeCompanyName(m[1]);
+      if (name) return name;
+    }
+  }
+  for (const line of lines.slice(0, 30)) {
+    const candidate = line.replace(/^[【\[（(]+|[】\]）)]+$/g, "").trim();
+    if (candidate.length < 3 || candidate.length > 30) continue;
+    if (COMPANY_NOISE_RE.test(candidate)) continue;
+    if (!/^[\u4e00-\u9fa5A-Za-z0-9（）()·&.\-]+$/.test(candidate)) continue;
+    if (COMPANY_SUFFIX_RE.test(candidate)) return candidate;
+  }
+  const titleText = String(title ?? "").trim();
+  const tm = titleText.match(/^(.{2,30}?)(?:招聘|诚聘|校园招聘)(?:[-_｜|\s]|$)/);
+  if (tm) {
+    const name = normalizeCompanyName(tm[1]);
+    if (name) return name;
+  }
+  return "";
+}
+
+function normalizeCompanyName(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return "";
+  s = s.replace(/[【】\[\]（）()]/g, " ").replace(/\s+/g, " ").trim();
+  s = s.replace(/^(公司名称|公司全称|公司)[:：]\s*/, "");
+  if (s.length < 2 || s.length > 40) return "";
+  if (COMPANY_NOISE_RE.test(s) && !COMPANY_SUFFIX_RE.test(s)) return "";
+  return s;
+}
+
+/** 公司 + 城市 → 自动 POI 缓存键。 */
+export function poiKey(company, location) {
+  const city = cityFromLocation(location) || String(location ?? "").trim();
+  return `${String(company ?? "").trim().toLowerCase()}|${city.toLowerCase()}`;
+}
+
+/** 两点直线距离（km）。入参 {lng, lat}；非法返回 null。 */
+export function haversineKm(a, b) {
+  if (!a || !b) return null;
+  const lng1 = Number(a.lng), lat1 = Number(a.lat), lng2 = Number(b.lng), lat2 = Number(b.lat);
+  if (![lng1, lat1, lng2, lat2].every(Number.isFinite)) return null;
+  const R = 6371;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(s)) * 10) / 10;
+}
+
+/** 起点按约 100 米网格取键（写在浏览器端缓存，不落服务端）。 */
+export function originGridKey(origin) {
+  if (!origin || !Number.isFinite(Number(origin.lng)) || !Number.isFinite(Number(origin.lat))) return "";
+  return `${Number(origin.lng).toFixed(3)},${Number(origin.lat).toFixed(3)}`;
+}
+
+/** 驾车缓存键：100 米网格起点 + POI 终点（保留 5 位小数）。 */
+export function routeCacheKey(origin, destination) {
+  const grid = originGridKey(origin);
+  if (!grid || !destination) return "";
+  const lng = Number(destination.lng), lat = Number(destination.lat);
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return "";
+  return `${grid}>${lng.toFixed(5)},${lat.toFixed(5)}`;
+}
+
+/** 直线预筛：30 km 内、最多 50 条，按直线距离升序返回。 */
+export function prefilterNearby(points, origin, opts = {}) {
+  const maxKm = opts.maxKm ?? PREFILTER_MAX_KM;
+  const limit = opts.limit ?? PREFILTER_LIMIT;
+  if (!origin) return [];
+  const candidates = [];
+  for (const p of Array.isArray(points) ? points : []) {
+    if (!p || !p.destination) continue;
+    const km = haversineKm(origin, p.destination);
+    if (km == null || km > maxKm) continue;
+    candidates.push({ ...p, straightKm: km });
+  }
+  candidates.sort((a, b) => a.straightKm - b.straightKm);
+  return candidates.slice(0, limit);
+}
+
+export function formatDrivingMinutes(minutes) {
+  if (minutes == null || !Number.isFinite(Number(minutes))) return "";
+  const m = Math.max(1, Math.round(Number(minutes)));
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest ? `${h} 小时 ${rest} 分` : `${h} 小时`;
+}
+
+export function formatKm(km) {
+  if (km == null || !Number.isFinite(Number(km))) return "";
+  const n = Number(km);
+  if (n >= 100) return `${Math.round(n)} km`;
+  return `${n.toFixed(1)} km`;
+}
+
+/** 把接口返回的 jobs 展开成地点变体（每个地点一条）。手动纠错存在时优先手动结果。 */
+export function expandVariants(jobs) {
+  const out = [];
+  for (const job of Array.isArray(jobs) ? jobs : []) {
+    const base = { ...job };
+    const manual = base.manual && Number.isFinite(Number(base.manual.lng)) && Number.isFinite(Number(base.manual.lat))
+      ? base.manual
+      : null;
+    if (manual) {
+      out.push({
+        ...base,
+        id: `${base.id}#manual`,
+        jobId: base.id,
+        location: normalizeLocationText(manual.location || base.location || ""),
+        destination: { lng: Number(manual.lng), lat: Number(manual.lat) },
+        poiName: manual.poiName || "",
+        poiAddress: manual.address || "",
+        poiDistrict: manual.district || "",
+        manual: true,
+        needsLocationText: false,
+      });
+      continue;
+    }
+    const locs = Array.isArray(base.locations) && base.locations.length
+      ? base.locations
+      : splitLocations(base.location || "");
+    // 按「岗位 + 城市」去重：同城的多个写法（如「郑州」「郑州-郑东新区」）只留一个点。
+    const seenCity = new Set();
+    for (const loc of locs) {
+      const city = cityFromLocation(loc) || loc;
+      if (seenCity.has(city)) continue;
+      seenCity.add(city);
+      out.push({
+        ...base,
+        id: `${base.id}#${loc}`,
+        jobId: base.id,
+        location: loc,
+        destination: null,
+        manual: false,
+        needsLocationText: false,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * 判断岗位是否缺少可上图所需的信息：
+ * 缺地点，或缺公司名（高德 POI 匹配必须按公司名搜索，不能拿岗位名去猜）。
+ * 已手动确认位置（含补地点）的岗位直接可上图。
+ */
+export function isJobUnlocated(job) {
+  if (!job) return true;
+  // 手动确认过位置（含补地点）的岗位直接可上图，不再算未定位。
+  if (job.manual && Number.isFinite(Number(job.manual.lng)) && Number.isFinite(Number(job.manual.lat))) return false;
+  const hasLoc = splitLocations(job.location || "").length > 0 || Boolean(job.locations && job.locations.length);
+  if (!hasLoc) return true;
+  if (!String(job.company ?? "").trim() || String(job.company).trim() === "?") return true;
+  return false;
+}
+
+/** 对变体按当前筛选条件过滤：图层 + 新岗位时间窗 + 关键字 + 驾车时长。 */
+export function filterVariants(variants, filters) {
+  const layers = filters.layers ?? { new: true, applied: true };
+  const days = Number(filters.windowDays) || 7;
+  const durationMax = Number(filters.duration) || 0;
+  const q = String(filters.query ?? "").trim().toLowerCase();
+  return (Array.isArray(variants) ? variants : []).filter((v) => {
+    if (v.layer === "new") {
+      if (!layers.new) return false;
+      if (v.postedDays != null && Number(v.postedDays) > days) return false;
+    } else if (!layers.applied) return false;
+    if (q) {
+      const hay = [v.company, v.role, v.location, v.source, v.status].filter(Boolean).join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (durationMax > 0) {
+      if (v.drivingMinutes == null || v.drivingMinutes > durationMax) return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * 列表行：同一岗位只出现一次，取当前可用的最佳变体（已算驾车取时长最短，否则直线最近）。
+ * 未定位岗位不在这里（走折叠区）。
+ */
+export function buildListRows(variants) {
+  const byJob = new Map();
+  for (const v of variants) {
+    if (!v || !v.destination) continue;
+    if (!byJob.has(v.jobId)) byJob.set(v.jobId, []);
+    byJob.get(v.jobId).push(v);
+  }
+  const rows = [];
+  for (const [jobId, list] of byJob) {
+    const sorted = [...list].sort(compareVariant);
+    rows.push({ jobId, representative: sorted[0], variants: list });
+  }
+  rows.sort((a, b) => compareVariant(a.representative, b.representative));
+  return rows;
+}
+
+function compareVariant(a, b) {
+  const ad = a.drivingMinutes, bd = b.drivingMinutes;
+  if (ad != null && bd != null) return ad - bd || (a.drivingKm ?? 0) - (b.drivingKm ?? 0);
+  if (ad != null) return -1;
+  if (bd != null) return 1;
+  const as = a.straightKm, bs = b.straightKm;
+  if (as != null && bs != null) return as - bs;
+  if (as != null) return -1;
+  if (bs != null) return 1;
+  return 0;
+}
+
+/** 图层计数：只按图层 + 时间窗 + 关键字计，不受驾车时长筛选影响。 */
+export function countByLayer(jobs, filters) {
+  const layers = filters.layers ?? { new: true, applied: true };
+  const days = Number(filters.windowDays) || 7;
+  const q = String(filters.query ?? "").trim().toLowerCase();
+  const counts = { new: 0, applied: 0 };
+  for (const job of Array.isArray(jobs) ? jobs : []) {
+    if (job.layer === "new") {
+      if (!layers.new) continue;
+      if (job.postedDays != null && Number(job.postedDays) > days) continue;
+    } else if (!layers.applied) continue;
+    if (q) {
+      const hay = [job.company, job.role, job.location, (job.locations || []).join(" "), job.source].filter(Boolean).join(" ").toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    counts[job.layer] += 1;
+  }
+  return counts;
+}
+
+/**
+ * 低缩放级别的简单网格聚合：同一网格内的点位合并成一个聚合点，放大后自动散开。
+ * 入参点位形如 { id, layer, destination:{lng,lat}, ... }；返回 single / cluster 混合数组。
+ */
+export function clusterPoints(items, zoom) {
+  const z = Number(zoom) || 0;
+  const grid = z >= 15 ? 0 : z >= 13 ? 0.02 : z >= 12 ? 0.06 : z >= 11 ? 0.15 : z >= 10 ? 0.4 : 1.2;
+  const list = (Array.isArray(items) ? items : []).filter((p) => p && p.destination);
+  if (!grid) {
+    return list.map((p) => ({
+      type: "single",
+      item: p,
+      lng: Number(p.destination.lng),
+      lat: Number(p.destination.lat),
+    }));
+  }
+  const groups = new Map();
+  for (const p of list) {
+    const lng = Number(p.destination.lng);
+    const lat = Number(p.destination.lat);
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+    const key = `${Math.round(lng / grid)}:${Math.round(lat / grid)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  const out = [];
+  for (const group of groups.values()) {
+    if (group.length === 1) {
+      const p = group[0];
+      out.push({ type: "single", item: p, lng: Number(p.destination.lng), lat: Number(p.destination.lat) });
+      continue;
+    }
+    const lng = group.reduce((s, p) => s + Number(p.destination.lng), 0) / group.length;
+    const lat = group.reduce((s, p) => s + Number(p.destination.lat), 0) / group.length;
+    const layers = new Set(group.map((p) => p.layer));
+    out.push({
+      type: "cluster",
+      count: group.length,
+      items: group,
+      lng,
+      lat,
+      layer: layers.size === 1 ? [...layers][0] : "mixed",
+    });
+  }
+  return out;
+}
+
+/** 日期差（天）：YYYY-MM-DD 相对 now 的天数，向下取整，负数归零。 */
+export function postedDaysAgo(postedAt, now = Date.now()) {
+  if (!postedAt) return 0;
+  const t = Date.parse(postedAt);
+  if (!Number.isFinite(t)) return 0;
+  return Math.max(0, Math.floor((now - t) / 86_400_000));
+}

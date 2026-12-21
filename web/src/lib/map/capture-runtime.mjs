@@ -1,0 +1,180 @@
+// 补抓运行时（服务端单例）：构建待补抓任务、通过 bsk / 通用 fetch 读取原帖、
+// 抽取公司与地点并写入 data/map-locations.json 的 fetched 段。
+
+import fs from "node:fs";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { buildMapOverview } from "./map-overview.mjs";
+import { putFetchedLocation } from "./map-locations.mjs";
+import { isJobUnlocated } from "./map-core.mjs";
+import { createCaptureManager, extractPostingMeta, extractFromJobPosting, extractJsonLdBlocks } from "./map-capture.mjs";
+import { isBskBoardUrl } from "../bsk-daemon.mjs";
+
+const CAPTURE_TIMEOUT_MS = 90_000;
+const FETCH_TIMEOUT_MS = 12_000;
+const globalScope = globalThis;
+
+/** 待补抓任务：当前总览里缺少地点（或新岗位缺公司名）且有 URL 的岗位。 */
+export function buildCaptureTasks(root) {
+  let jobs = [];
+  try {
+    jobs = buildMapOverview(root, { days: 30 }).jobs;
+  } catch {
+    jobs = [];
+  }
+  return jobs
+    .filter((j) => isJobUnlocated(j) && /^https?:\/\//i.test(j.url || ""))
+    .map((j) => ({
+      url: j.url,
+      layer: j.layer,
+      company: j.company || "",
+      role: j.role || "",
+      location: j.location || "",
+    }));
+}
+
+function runNodeJson(root, script, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(root, script);
+    if (!fs.existsSync(scriptPath)) {
+      reject(new Error(`缺少抓取脚本：${script}`));
+      return;
+    }
+    execFile(
+      process.execPath,
+      [scriptPath, ...args],
+      { cwd: root, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          const raw = String(stderr || stdout || err.message || "").trim();
+          let msg = raw.split(/\r?\n/).filter(Boolean).pop() || err.message;
+          try {
+            const parsed = JSON.parse(msg);
+            if (parsed?.error) msg = parsed.error;
+          } catch {
+            /* 非 JSON 错误行 */
+          }
+          reject(new Error(msg.slice(0, 200)));
+          return;
+        }
+        try {
+          resolve(JSON.parse(String(stdout || "").trim()));
+        } catch {
+          reject(new Error("抓取脚本返回了无法解析的输出"));
+        }
+      },
+    );
+  });
+}
+
+function htmlToText(html) {
+  return String(html ?? "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\s*\n\s*/g, "\n")
+    .trim();
+}
+
+async function fetchPosting(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      redirect: "follow",
+      headers: { "user-agent": "Mozilla/5.0 (compatible; career-ops-map/1.0)", accept: "text/html,application/xhtml+xml" },
+    });
+    if (!res.ok) throw new Error(`原帖返回 HTTP ${res.status}`);
+    const html = await res.text();
+    const blocks = extractJsonLdBlocks(html);
+    let company = "";
+    let location = "";
+    for (const b of blocks) {
+      const meta = extractFromJobPosting(b);
+      if (!company && meta.company) company = meta.company;
+      if (!location && meta.location) location = meta.location;
+    }
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? htmlToText(titleMatch[1]) : "";
+    return { title, text: htmlToText(html), company, location };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 抓取单条原帖并写入缓存。zh 招聘站走浏览器通道（bsk-extract.mjs），
+ * 其他站点走通用 HTTP + JSON-LD。抓不到必要信息时抛错并写一条 error 记录。
+ */
+export async function runCaptureTask(root, task) {
+  const url = String(task?.url ?? "").trim();
+  if (!/^https?:\/\//i.test(url)) throw new Error("无效的岗位链接");
+  let raw;
+  let source;
+  if (isBskBoardUrl(url)) {
+    const parsed = await runNodeJson(root, "bsk-extract.mjs", [url, "--mode", "jd", "--max-chars", "20000"], CAPTURE_TIMEOUT_MS);
+    raw = { title: parsed.title || "", text: parsed.text || "", company: "", location: "" };
+    source = "bsk";
+  } else {
+    raw = await fetchPosting(url);
+    source = "fetch";
+  }
+  const meta = extractPostingMeta({
+    text: raw.text,
+    title: raw.title,
+    layer: task.layer,
+    company: task.company,
+    role: task.role,
+  });
+  const company = meta.company || raw.company || String(task.company || "");
+  const location = raw.location || meta.location;
+  const layer = task.layer === "new" ? "new" : "applied";
+  const missing = [];
+  if (!location) missing.push("地点");
+  if (layer === "new" && !company) missing.push("公司名");
+  if (missing.length) {
+    putFetchedLocation(root, url, { company, location, source, error: `原帖未提取到${missing.join("、")}` });
+    throw new Error(`原帖未提取到${missing.join("、")}`);
+  }
+  const record = putFetchedLocation(root, url, { company, location, source });
+  return { company, location, source, record };
+}
+
+function getManager(root) {
+  const key = "__careerOpsMapCaptureManager";
+  if (!globalScope[key] || globalScope[key].root !== root) {
+    globalScope[key] = {
+      root,
+      manager: createCaptureManager({ captureTask: (task) => runCaptureTask(root, task) }),
+    };
+  }
+  return globalScope[key].manager;
+}
+
+export function captureStatus(root) {
+  return getManager(root).status();
+}
+
+export function startCapture(root) {
+  const manager = getManager(root);
+  const tasks = buildCaptureTasks(root);
+  return manager.start(tasks);
+}
+
+export function pauseCapture(root) {
+  return getManager(root).pause();
+}
+
+export function resumeCapture(root) {
+  return getManager(root).resume();
+}
+
+export async function captureOne(root, task) {
+  return getManager(root).one(task);
+}

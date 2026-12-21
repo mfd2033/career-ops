@@ -5,6 +5,7 @@
 export const en: Dict = {
   "nav.today": "Today",
   "nav.explore": "Explore",
+  "nav.map": "Map",
   "nav.pipeline": "Pipeline",
   "nav.followups": "Follow-ups",
   "nav.portals": "Portals",
@@ -26,6 +27,7 @@ export const en: Dict = {
 export const zh: Dict = {
   "nav.today": "今日",
   "nav.explore": "探索",
+  "nav.map": "地图",
   "nav.pipeline": "求职管道",
   "nav.followups": "跟进",
   "nav.portals": "招聘平台",

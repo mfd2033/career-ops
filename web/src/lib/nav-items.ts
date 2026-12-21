@@ -1,4 +1,4 @@
-import { LayoutDashboard, Compass, ListChecks, Send, Radar, Ban, BarChart3, FileText, Settings, History } from "lucide-react";
+import { LayoutDashboard, Compass, Map, ListChecks, Send, Radar, Ban, BarChart3, FileText, Settings, History } from "lucide-react";
 import type { ComponentType, SVGProps } from "react";
 
 // Single source of truth for the app's primary destinations — shared by the
@@ -13,6 +13,7 @@ export type NavItem = {
 export const NAV_ITEMS: NavItem[] = [
   { href: "/", labelKey: "nav.today", icon: LayoutDashboard },
   { href: "/explore", labelKey: "nav.explore", icon: Compass },
+  { href: "/map", labelKey: "nav.map", icon: Map },
   { href: "/pipeline", labelKey: "nav.pipeline", icon: ListChecks },
   { href: "/followups", labelKey: "nav.followups", icon: Send },
   { href: "/portals", labelKey: "nav.portals", icon: Radar },

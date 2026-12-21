@@ -246,6 +246,8 @@ export type Application = {
   /** Intermediary channel (#1596): agency/recruiter firm, "—" for direct, "" when the tracker has no Via column. */
   via: string;
   role: string;
+  /** 追踪表可选 Location 列（表头有该列时才有值，否则为空串）。 */
+  location?: string;
   score: string;
   status: string;
   pdf: string;

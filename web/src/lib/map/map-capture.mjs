@@ -1,0 +1,162 @@
+// 批量补抓的纯逻辑：原帖元信息提取 + 可暂停/续跑的任务管理器。
+// 不直接碰 bsk / 网络，抓取函数由调用方注入，node:test 可直接测。
+
+import { extractCompanyFromJd, extractLocationFromText } from "./map-core.mjs";
+
+/**
+ * 从原帖抓取结果里提取公司名与地点。
+ * @param {{ text?: string, title?: string, layer?: string, company?: string, role?: string }} input
+ */
+export function extractPostingMeta({ text, title, layer, company, role } = {}) {
+  const rawText = String(text ?? "");
+  const existingCompany = String(company ?? "").trim();
+  const extractedCompany = extractCompanyFromJd(rawText, title, existingCompany);
+  const fromTitle = extractCompanyFromJd("", title, "");
+  const resolvedCompany = layer === "new" ? extractedCompany || existingCompany || fromTitle : existingCompany || extractedCompany;
+  const location = extractLocationFromText(rawText);
+  return { company: resolvedCompany, location };
+}
+
+/** 从 JSON-LD 的 JobPosting 结构提取公司与地点（通用站点抓取用）。 */
+export function extractFromJobPosting(jsonLd) {
+  const items = Array.isArray(jsonLd) ? jsonLd : [jsonLd];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const graph = Array.isArray(item["@graph"]) ? item["@graph"] : [item];
+    for (const node of graph) {
+      if (!node || typeof node !== "object") continue;
+      const type = Array.isArray(node["@type"]) ? node["@type"].join(" ") : String(node["@type"] ?? "");
+      if (!/JobPosting/i.test(type)) continue;
+      const org = node.hiringOrganization;
+      const company = typeof org === "string" ? org : typeof org?.name === "string" ? org.name : "";
+      const locs = Array.isArray(node.jobLocation) ? node.jobLocation : node.jobLocation ? [node.jobLocation] : [];
+      const places = [];
+      for (const loc of locs) {
+        const addr = loc?.address;
+        const one = typeof addr === "string" ? addr : [addr?.addressLocality, addr?.addressRegion, addr?.addressCountry].filter(Boolean).join(" · ");
+        if (one) places.push(one);
+      }
+      if (node.jobLocationType === "TELECOMMUTE" && places.length === 0) places.push("远程");
+      if (company || places.length) return { company: String(company || "").trim(), location: places.join(" / ").trim() };
+    }
+  }
+  return { company: "", location: "" };
+}
+
+/** 从通用 HTML 中提取 JSON-LD 文本块（纯字符串解析，便于测试）。 */
+export function extractJsonLdBlocks(html) {
+  const out = [];
+  const re = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(String(html ?? "")))) {
+    const raw = m[1].trim();
+    if (!raw) continue;
+    try {
+      out.push(JSON.parse(raw));
+    } catch {
+      /* 非 JSON 的脚本块忽略 */
+    }
+  }
+  return out;
+}
+
+/**
+ * 任务管理器：同一时间只跑一个抓取任务；暂停在当前任务结束后生效；续跑从断点继续。
+ * @param {{ captureTask: (task: any) => Promise<any> }} deps
+ */
+export function createCaptureManager({ captureTask } = {}) {
+  if (typeof captureTask !== "function") throw new Error("captureTask required");
+  let tasks = [];
+  let index = 0;
+  let state = "idle";
+  let pauseRequested = false;
+  let current = null;
+  let succeeded = 0;
+  let failed = 0;
+  let startedAt = null;
+  let finishedAt = null;
+  const errors = [];
+
+  const snapshot = () => ({
+    state,
+    total: tasks.length,
+    completed: index,
+    succeeded,
+    failed,
+    current,
+    startedAt,
+    finishedAt,
+    errors: errors.slice(-10),
+  });
+
+  async function loop() {
+    while (index < tasks.length) {
+      if (pauseRequested) {
+        state = "paused";
+        return;
+      }
+      const task = tasks[index];
+      current = { url: task.url, company: task.company || "", role: task.role || "", layer: task.layer || "" };
+      try {
+        await captureTask(task);
+        succeeded += 1;
+      } catch (err) {
+        failed += 1;
+        errors.push({ url: task.url, role: task.role || "", error: err instanceof Error ? err.message : String(err) });
+      }
+      index += 1;
+      current = null;
+    }
+    state = "done";
+    finishedAt = new Date().toISOString();
+  }
+
+  return {
+    /** 开始一批任务；运行中重复调用返回当前状态，不重开。 */
+    start(nextTasks) {
+      if (state === "running") return snapshot();
+      const seen = new Set();
+      tasks = [];
+      for (const t of Array.isArray(nextTasks) ? nextTasks : []) {
+        if (!t || typeof t.url !== "string" || !/^https?:\/\//i.test(t.url) || seen.has(t.url)) continue;
+        seen.add(t.url);
+        tasks.push(t);
+      }
+      index = 0;
+      succeeded = 0;
+      failed = 0;
+      errors.length = 0;
+      finishedAt = null;
+      pauseRequested = false;
+      startedAt = tasks.length ? new Date().toISOString() : null;
+      state = tasks.length ? "running" : "done";
+      if (tasks.length) void loop();
+      return snapshot();
+    },
+    pause() {
+      if (state === "running") pauseRequested = true;
+      return snapshot();
+    },
+    /** 暂停请求发出后、当前任务还没结束时调用 resume，会撤销暂停并继续。 */
+    resume() {
+      if (state === "paused") {
+        pauseRequested = false;
+        state = "running";
+        void loop();
+      } else if (state === "running" && pauseRequested) {
+        pauseRequested = false;
+      }
+      return snapshot();
+    },
+    status: snapshot,
+    /** 直接抓一条（单条补抓）；不进入批量队列。 */
+    async one(task) {
+      try {
+        const result = await captureTask(task);
+        return { ok: true, result };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  };
+}
