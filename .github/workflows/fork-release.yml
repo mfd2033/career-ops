@@ -2,7 +2,7 @@ name: Fork Release
 
 # fork 的发版流水线：推送 v* / fork-v* 标签，或手动指定标签触发。
 # 构建浏览器扩展 zip 与 Windows 托盘包，并创建 GitHub Release。
-# 上游的 release-please/npm 发布仍由 release.yml 负责（仅在 upstream 运行）。
+# 所有任务都限定在当前仓库运行，不会向上游仓库推送、发布或上传任何内容。
 on:
   push:
     tags:
@@ -25,6 +25,7 @@ concurrency:
 jobs:
   extension:
     name: Build extension zip
+    if: github.repository == 'mfd2033/career-ops'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -58,6 +59,7 @@ jobs:
 
   tray:
     name: Build Windows tray package
+    if: github.repository == 'mfd2033/career-ops'
     needs: extension
     runs-on: windows-latest
     timeout-minutes: 40
@@ -93,6 +95,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    if: github.repository == 'mfd2033/career-ops'
     needs: tray
     runs-on: ubuntu-latest
     timeout-minutes: 10
