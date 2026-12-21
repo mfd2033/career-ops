@@ -47,6 +47,9 @@ const TRACKING_PARAMS = [
   // A listing's detail URL carries ?securityId=...&ka=... while the list card
   // link doesn't, so stripping keeps both views on the same dedup key.
   /^securityId$/i, /^ka$/i,
+  // BOSS直聘 列表卡片/推荐位点击来源：pk/lid/sessionId 与 _security_check 每次请求
+  // 都可能重新生成，不标识职位；与 web 镜像清单保持一致（干净检出也要通过 parity 测试）。
+  /^_security_check$/i, /^pk$/i, /^lid$/i, /^sessionId$/i,
   // 猎聘 board-specific: 反爬/跟踪参数每次请求变化,strip 后仅留 job/{id}.shtml
   // 作去重键。skId/fkId/ckId 等价 BOSS 的 securityId。与扩展 site-liepin.js 的
   // extraTrackingParams 保持同一清单。

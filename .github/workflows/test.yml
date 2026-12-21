@@ -50,6 +50,36 @@ jobs:
       # Skip the postinstall (npx playwright install chromium); the tests
       # never launch a browser, so the ~170 MB download is pure CI overhead.
       - run: npm install --ignore-scripts
+      # 干净检出没有 gitignored 的 config/local-paths.txt；补上 fork 自有路径声明，
+      # 让 validate-system-paths-coverage 能识别仅存在于本 fork 的跟踪文件。
+      - name: Declare fork-local paths for coverage guard
+        shell: bash
+        run: |
+          cat > config/local-paths.txt <<'EOF'
+          local/
+          .markdownlint-cli2.jsonc
+          CONTEXT.md
+          FORK_SYNC.md
+          GLOSSARY.md
+          batch-rebuild-cvs.mjs
+          bsk-extract.mjs
+          builtin/
+          config/keywords.example.yml
+          dashboard-ui/
+          extension/
+          lib/log-checkup.mjs
+          lib/login-check.mjs
+          lib/search-discovery.mjs
+          lib/zh-jobs.mjs
+          log-eval-timing.mjs
+          parse-inbound.mjs
+          remove-from-pipeline.mjs
+          scripts/
+          start-web.cmd
+          tray-shell/
+          zh-collect.mjs
+          zh-login-check.mjs
+          EOF
       - run: node test-all.mjs --quick
       - name: Go dashboard tests
         run: go test ./...
@@ -91,6 +121,9 @@ jobs:
           if-no-files-found: ignore
   upgrade-gate:
     name: Upgrade regression gate
+    # 该门禁依赖上游发布标签（career-ops-v*）来演练旧版升级；fork 不发布这些标签，
+    # 更新方式也是 git merge 而非 apply，因此只在 upstream 仓库运行。
+    if: github.repository == 'career-ops-hq/career-ops'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
