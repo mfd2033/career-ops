@@ -14,6 +14,9 @@
 (function () {
   "use strict";
 
+  // 惰性引用 core：node 测试（无 window）加载即崩的前导声明；浏览器分支 init 前赋值。
+  let C = null;
+
   // 猎聘搜索页卡片容器：外层带每次加载随机变化的哈希 class，不能依赖前缀以外
   // 的部分；职位链接稳定锚点是 a[data-nick="job-detail-job-info"]。
   //
@@ -278,6 +281,101 @@
     return jd;
   }
 
+  // ---- 聊天窗口操作行挂钩（CO-69）----------------------------------------
+  //
+  // 任意页面右下角「我的沟通」弹窗 .im-ui-basic-chat-modal：内容在 React 渲染的
+  // .im-ui-chat-container 里，第 1 个子 div 是头部（内含联系人行 + 职位信息块），
+  // 其后是消息区、输入区；操作行插在头部职位信息块之后。职位 ID 在 React props
+  // 的职位卡片消息 bizData 里（由 background 主世界读取），URL 规则：jobKind=1 →
+  // /a/{id}.shtml；jobKind=2 → /job/19{id}.shtml；同职位有多种 URL 形态，候选键
+  // 一并交 core 查评估地图。
+  function liepinChatContainer() {
+    if (typeof document === "undefined") return null;
+    const modal = document.querySelector(".im-ui-basic-chat-modal");
+    if (!modal) return null;
+    return modal.querySelector(".im-ui-chat-container") || null;
+  }
+
+  function liepinChatHeader() {
+    const container = liepinChatContainer();
+    if (!container) return null;
+    const kids = Array.prototype.filter.call(container.children, (el) => el.nodeType === 1);
+    return kids.length ? kids[0] : null;
+  }
+
+  function liepinChatHeaderSig() {
+    const header = liepinChatHeader();
+    if (!header) return "";
+    return String(header.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function chatMount() {
+    const header = liepinChatHeader();
+    if (!header) return null;
+    const sections = Array.prototype.filter.call(header.children, (el) => el.nodeType === 1);
+    // 头部至少要有联系人行 + 职位信息块两段，否则 React 还没渲染完。
+    if (sections.length < 2) return null;
+    const jobBlock = sections[sections.length - 1];
+    return {
+      parent: header,
+      before: jobBlock.nextSibling,
+      style: "margin-top:0;padding:0 16px 11px;box-sizing:border-box;",
+    };
+  }
+
+  function chatKey() {
+    return liepinChatHeaderSig();
+  }
+
+  /** 职位 ID + jobKind → 规范详情 URL（纯函数，node 单测直测）。 */
+  function liepinChatUrl(jobId, jobKind) {
+    const id = String(jobId == null ? "" : jobId).trim();
+    if (!/^\d+$/.test(id)) return "";
+    if (Number(jobKind) === 1) return `https://www.liepin.com/a/${id}.shtml`;
+    return `https://www.liepin.com/job/19${id}.shtml`;
+  }
+
+  /** 同一职位的候选 URL 形态（查评估地图 / 任务快照时逐个试，派发仍用规范 URL）。 */
+  function liepinChatCandidates(jobId, jobKind) {
+    const id = String(jobId == null ? "" : jobId).trim();
+    if (!/^\d+$/.test(id)) return [];
+    const out = [];
+    const push = (u) => {
+      if (u && !out.includes(u)) out.push(u);
+    };
+    push(liepinChatUrl(id, jobKind));
+    push(`https://www.liepin.com/a/${id}.shtml`);
+    push(`https://www.liepin.com/job/19${id}.shtml`);
+    push(`https://www.liepin.com/job/${id}.shtml`);
+    return out;
+  }
+
+  function resolveChatJob(key) {
+    return new Promise((resolve) => {
+      if (!C || typeof C.sendMsg !== "function") {
+        resolve(null);
+        return;
+      }
+      C.sendMsg({ type: "liepin-chat-state", expect: key }, (res) => {
+        if (!res || !res.ok || res.jobId == null) {
+          resolve(null);
+          return;
+        }
+        const url = liepinChatUrl(res.jobId, res.jobKind);
+        if (!url) {
+          resolve(null);
+          return;
+        }
+        resolve({
+          url,
+          keys: liepinChatCandidates(res.jobId, res.jobKind),
+          company: res.jobCompany || res.contactCompany || "",
+          title: res.jobTitle || "",
+        });
+      });
+    });
+  }
+
   const LIEPIN_SITE = {
     hostMatch: /(^|\.)liepin\.com$/i,
     source: "liepin",
@@ -310,15 +408,23 @@
     cardActionMounts,
     cardCompany,
     fetchCardJd,
+    // 聊天窗口操作行（CO-69）：弹窗挂载点 / 会话签名 / 职位 URL（主世界读 React props）。
+    chatMount,
+    chatKey,
+    resolveChatJob,
   };
 
   // 浏览器环境: 交给 core 启动站点注入; 非浏览器(node 单元测试)只导出纯函数,
   // 不引用 window/document/location。
   if (typeof window === "undefined" || !window.__careerExtCore) {
     if (typeof module !== "undefined" && module.exports) {
-      module.exports = { LIEPIN_SITE, isDetailPath, cardIsList, cardUrl, cardMeta, extractDetailJd, extractPosterName, findNextPageBtn, extractSalaryFromCardText, pickPosterName };
+      module.exports = {
+        LIEPIN_SITE, isDetailPath, cardIsList, cardUrl, cardMeta, extractDetailJd, extractPosterName,
+        findNextPageBtn, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates,
+      };
     }
     return;
   }
-  window.__careerExtCore.init(LIEPIN_SITE);
+  C = window.__careerExtCore;
+  C.init(LIEPIN_SITE);
 })();

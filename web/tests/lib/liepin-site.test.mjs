@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-liepin.js")).href);
 // CJS 互操作: module.exports 对象即 default; 具名导出走 cjs-module-lexer 也能拿到。
-const { LIEPIN_SITE, isDetailPath, extractSalaryFromCardText, pickPosterName } = mod.default ?? mod;
+const { LIEPIN_SITE, isDetailPath, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates } = mod.default ?? mod;
 
 test("pickPosterName: 报告 1106 事故回归——「继续聊」聊天按钮不得被当成公司名", () => {
   // fixture 来自 2026-10-07 对 liepin.com/a/79396987.shtml 登录态 DOM 的真实探针：
@@ -139,4 +139,30 @@ test("LIEPIN_SITE: BOSS-only optional capabilities are NOT declared (typeof-guar
   assert.equal("ensureRightPaneButton" in LIEPIN_SITE, false);
   assert.equal("extractListPaneJd" in LIEPIN_SITE, false);
   assert.equal("currentActiveUrl" in LIEPIN_SITE, false);
+});
+
+test("LIEPIN_SITE: 聊天操作行钩子已声明（CO-69）", () => {
+  assert.equal(typeof LIEPIN_SITE.chatMount, "function");
+  assert.equal(typeof LIEPIN_SITE.chatKey, "function");
+  assert.equal(typeof LIEPIN_SITE.resolveChatJob, "function");
+});
+
+test("liepinChatUrl: jobKind=1 → /a/{id}.shtml；jobKind=2 → /job/19{id}.shtml", () => {
+  assert.equal(liepinChatUrl(79396987, 1), "https://www.liepin.com/a/79396987.shtml");
+  assert.equal(liepinChatUrl(86277061, 2), "https://www.liepin.com/job/1986277061.shtml");
+  assert.equal(liepinChatUrl("", 2), "");
+  assert.equal(liepinChatUrl("abc", 1), "");
+});
+
+test("liepinChatCandidates: 规范 URL 居首，并覆盖 /a /job/19 /job 候选键", () => {
+  assert.deepEqual(liepinChatCandidates(86277061, 2), [
+    "https://www.liepin.com/job/1986277061.shtml",
+    "https://www.liepin.com/a/86277061.shtml",
+    "https://www.liepin.com/job/86277061.shtml",
+  ]);
+  assert.deepEqual(liepinChatCandidates(79396987, 1), [
+    "https://www.liepin.com/a/79396987.shtml",
+    "https://www.liepin.com/job/1979396987.shtml",
+    "https://www.liepin.com/job/79396987.shtml",
+  ]);
 });

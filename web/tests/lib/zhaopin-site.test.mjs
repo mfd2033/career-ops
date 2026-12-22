@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-zhaopin.js")).href);
 // CJS 互操作: module.exports 对象即 default; 具名导出走 cjs-module-lexer 也能拿到。
-const { ZHAOPIN_SITE, isDetailPath } = mod.default ?? mod;
+const { ZHAOPIN_SITE, isDetailPath, chatPositionFromKey } = mod.default ?? mod;
 
 test("isDetailPath: /jobdetail/{id}.htm is a detail page", () => {
   assert.equal(isDetailPath("/jobdetail/CC445905420J40842265001.htm"), true);
@@ -102,4 +102,29 @@ test("ZHAOPIN_SITE: fetchRestPages relay declared and degrades to empty in node 
   assert.equal(typeof ZHAOPIN_SITE.fetchRestPages, "function");
   const metas = await new Promise((resolve) => ZHAOPIN_SITE.fetchRestPages(resolve));
   assert.deepEqual(metas, []);
+});
+
+test("ZHAOPIN_SITE: 聊天操作行钩子已声明（CO-69）", () => {
+  assert.equal(typeof ZHAOPIN_SITE.chatMount, "function");
+  assert.equal(typeof ZHAOPIN_SITE.chatKey, "function");
+  assert.equal(typeof ZHAOPIN_SITE.resolveChatJob, "function");
+});
+
+test("chatPositionFromKey: 头部「查看详情」链接归一为规范职位 URL", () => {
+  const key = JSON.stringify({
+    href: "https://jobs.zhaopin.com/CC445905420J40842265001.htm?refcode=abc",
+    company: "集好家伙(郑州)科技",
+    title: "中后台产品经理",
+  });
+  const pos = chatPositionFromKey(key);
+  assert.ok(pos);
+  assert.equal(pos.url, "https://www.zhaopin.com/jobdetail/CC445905420J40842265001.htm");
+  assert.equal(pos.company, "集好家伙(郑州)科技");
+  assert.equal(pos.title, "中后台产品经理");
+});
+
+test("chatPositionFromKey: 认不出职位链接 → null", () => {
+  assert.equal(chatPositionFromKey(""), null);
+  assert.equal(chatPositionFromKey("not json"), null);
+  assert.equal(chatPositionFromKey(JSON.stringify({ href: "https://www.zhaopin.com/companydetail/x.htm" })), null);
 });

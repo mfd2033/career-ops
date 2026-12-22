@@ -715,6 +715,67 @@
     return jd;
   }
 
+  // ---- 聊天窗口操作行挂钩（CO-69）----------------------------------------
+  //
+  // i.zhaopin.com/im：右侧会话头部 .im-chat-header 内，职位块 .im-chat-header__job
+  // 之后注入操作行；「查看详情」链接 a.im-chat-header__detail 的 href 就是职位
+  // URL，直接按 canonicalDetailUrl 归一，与列表卡/详情页共用同一把 key。
+  function zhaopinChatHeader() {
+    if (typeof document === "undefined") return null;
+    return document.querySelector(".im-chat-header");
+  }
+
+  function zhaopinChatCompany(header) {
+    if (!header) return "";
+    // 头部标题行里第一个 .im-chat-header__meta-text 是公司名（第二个是 HR 职位）。
+    const el =
+      header.querySelector(".im-chat-header__title-row .im-chat-header__meta-text") ||
+      header.querySelector(".im-chat-header__company, [class*=\"company\"]");
+    const t = el ? (el.innerText || el.textContent || "").trim().split("\n")[0] : "";
+    return t.trim().slice(0, 40);
+  }
+
+  function chatMount() {
+    const header = zhaopinChatHeader();
+    if (!header) return null;
+    const job = header.querySelector(".im-chat-header__job");
+    if (!job) return null;
+    return { parent: header, before: null, style: "" };
+  }
+
+  function chatKey() {
+    const header = zhaopinChatHeader();
+    if (!header) return "";
+    const a = header.querySelector("a.im-chat-header__detail");
+    const raw = a ? a.href || a.getAttribute("href") || "" : "";
+    if (!raw) return "";
+    const titleEl = header.querySelector(".im-chat-header__job-title");
+    const title = titleEl ? (titleEl.innerText || titleEl.textContent || "").trim() : "";
+    return JSON.stringify({ href: raw, company: zhaopinChatCompany(header), title });
+  }
+
+  /** 会话 key → 解析结果（纯函数，node 单测直测）。 */
+  function chatPositionFromKey(key) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(key);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed.href !== "string") return null;
+    const url = canonicalDetailUrl(parsed.href);
+    if (!url) return null;
+    return {
+      url,
+      company: typeof parsed.company === "string" ? parsed.company.trim() : "",
+      title: typeof parsed.title === "string" ? parsed.title.trim() : "",
+    };
+  }
+
+  function resolveChatJob(key) {
+    return chatPositionFromKey(key);
+  }
+
   const ZHAOPIN_SITE = {
     hostMatch: /(^|\.)zhaopin\.com$/i,
     source: "zhaopin",
@@ -748,6 +809,10 @@
     cardActionMounts,
     cardCompany,
     fetchCardJd,
+    // 聊天窗口操作行（CO-69）：挂载点 / 会话身份 / 职位 URL（头部链接直接归一）。
+    chatMount,
+    chatKey,
+    resolveChatJob,
     // 详情页完整评估带 DOM 提取的 JD 全文+雇主名，绕开服务端 WebFetch
     // (智联拦截 WebFetch/Playwright，与 BOSS/猎聘同口径)。
     evaluateInlineJd: true,
@@ -762,6 +827,7 @@
         extractDetailJd, extractPosterName, extractListPaneJd,
         // url 缓存链路（缺缓存→补→重算），node 单测可直接驱动。
         getPositionList, refreshPositionList, ensureCardUrl, ensureUrlCache, setZpTransport,
+        chatPositionFromKey,
       };
     }
     return;

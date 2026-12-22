@@ -28,6 +28,7 @@ const {
   cardEvalGate,
   evalPollVerdict,
   evalButtonState,
+  chatBarView,
 } = mod.default ?? mod;
 
 const RUN_ID = "3f2b8c1e-9d4a-4c77-8f10-2a5b6c7d8e9f";
@@ -370,4 +371,74 @@ test("evalButtonState：run 状态认不出（done 之类）→ 退回在飞/空
     disabled: false,
     text: "评估",
   });
+});
+
+// ---- 聊天操作行三态（CO-69） ----------------------------------------------
+//
+// 原型确认口径：已有评估只显示状态/分数胶囊（不显示快评/评估按钮）；未评估显示
+// 快评/评估按钮；评估进行中状态位显示「评估中/排队中 ↗」且按钮禁用。
+
+test("chatBarView：已有完整评估 → 两颗胶囊、不显示快评/评估按钮", () => {
+  const view = chatBarView({
+    full: true,
+    status: status("Interview", "面试中", "#f5a623"),
+    score: score("4.3/5", "#00c68d", "42"),
+  });
+  assert.equal(view.showOps, false);
+  assert.equal(view.chips.status.kind, "status");
+  assert.equal(view.chips.status.text, "面试中");
+  assert.equal(view.chips.status.editable, true);
+  assert.equal(view.chips.score.text, "4.3/5");
+  assert.equal(view.chips.score.clickable, true);
+  assert.equal(view.evalBtn.visible, false);
+  assert.equal(view.quickBtn.visible, false);
+});
+
+test("chatBarView：未评估 → 无胶囊、两个按钮可点", () => {
+  const view = chatBarView({});
+  assert.equal(view.showOps, true);
+  assert.equal(view.chips.status, null);
+  assert.equal(view.chips.score, null);
+  assert.deepEqual(view.evalBtn, { visible: true, disabled: false, text: "评估" });
+  assert.deepEqual(view.quickBtn, { visible: true, disabled: false, text: "快评" });
+});
+
+test("chatBarView：仅有快评分 → 显示快评分胶囊，评估按钮仍可点", () => {
+  const view = chatBarView({ quick: quick(4) });
+  assert.equal(view.showOps, true);
+  assert.equal(view.chips.status, null);
+  assert.equal(view.chips.score.text, "4/5");
+  assert.equal(view.chips.score.clickable, false);
+  assert.equal(view.evalBtn.disabled, false);
+});
+
+test("chatBarView：评估进行中 → 状态位显示「评估中 ↗」，两按钮禁用", () => {
+  const view = chatBarView({ run: { status: "running", runId: RUN_ID }, inFlight: true });
+  assert.equal(view.showOps, true);
+  assert.equal(view.chips.status.kind, "run");
+  assert.equal(view.chips.status.text, "评估中" + RUN_LINK_SUFFIX);
+  assert.equal(view.chips.status.clickable, true);
+  assert.deepEqual(view.evalBtn, { visible: true, disabled: true, text: "评估中…" });
+  assert.deepEqual(view.quickBtn, { visible: true, disabled: true, text: "快评" });
+});
+
+test("chatBarView：排队中 → 胶囊与按钮文案跟快照走", () => {
+  const view = chatBarView({ run: { status: "queued", runId: RUN_ID } });
+  assert.equal(view.chips.status.text, "排队中" + RUN_LINK_SUFFIX);
+  assert.equal(view.evalBtn.disabled, true);
+  assert.equal(view.evalBtn.text, "排队中…");
+  assert.equal(view.quickBtn.disabled, true);
+});
+
+test("chatBarView：乐观在飞（尚无 runId）也显示评估中胶囊并禁用按钮", () => {
+  const view = chatBarView({ run: { status: "running", runId: null }, inFlight: true });
+  assert.equal(view.chips.status.kind, "run");
+  assert.equal(view.chips.status.text, "评估中" + RUN_LINK_SUFFIX);
+  assert.equal(view.evalBtn.disabled, true);
+});
+
+test("chatBarView：快评进行中 → 快评按钮禁用并显示「快评中…」，评估按钮不受影响", () => {
+  const view = chatBarView({ quickInFlight: true });
+  assert.deepEqual(view.quickBtn, { visible: true, disabled: true, text: "快评中…" });
+  assert.deepEqual(view.evalBtn, { visible: true, disabled: false, text: "评估" });
 });

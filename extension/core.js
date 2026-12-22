@@ -356,8 +356,11 @@
     return s.includes("/") ? s : `${s}/5`;
   }
 
-  /** 建一颗胶囊（可点的补手型 + 悬停下划线 + 点击拦截，避免触发整卡跳转）。 */
-  function buildChip(chip, card) {
+  /**
+   * 建一颗胶囊（可点的补手型 + 悬停下划线 + 点击拦截，避免触发整卡跳转）。
+   * ctx 由调用方给上下文（列表卡 / 聊天操作行共用）：click 时才取归一键与公司名。
+   */
+  function buildChip(chip, ctx) {
     // 状态胶囊可改状态：用 button 承载（键盘可达），点击开九态菜单。
     const editable = chip.kind === "status" && chip.editable;
     const el = document.createElement(editable ? "button" : "span");
@@ -387,11 +390,11 @@
       el.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        const key = ctx && typeof ctx.getKey === "function" ? ctx.getKey() : "";
+        if (!key) return;
+        const company = ctx && typeof ctx.getCompany === "function" ? ctx.getCompany() : "";
         toggleStatusMenu(el, chip.raw, (raw) => {
-          const url = site.cardUrl(card);
-          const key = url ? normalizeUrl(url) : "";
-          if (!key) return;
-          writeCardStatus(key, raw, { undoable: true, company: cardCompanyOf(card) });
+          writeCardStatus(key, raw, { undoable: true, company });
         });
       });
       return el;
@@ -416,9 +419,8 @@
   }
 
   /** 胶囊重绘：按指纹短路（懒加载页的 MutationObserver 打得非常密）。 */
-  function renderCardChips(info, state, card) {
+  function renderChipsInto(info, chips, ctx) {
     if (!CHIPS) return;
-    const chips = CHIPS.cardChips(state);
     const fingerprint = CHIPS.chipFingerprint(chips);
     if (info.dataset.careerFp === fingerprint) return;
     // 本卡重绘会把菜单锚定的胶囊换掉（详情页浮窗的状态行也可能被整块重建）：
@@ -427,8 +429,23 @@
     info.dataset.careerFp = fingerprint;
     info.textContent = "";
     for (const chip of [chips.status, chips.score]) {
-      if (chip) info.appendChild(buildChip(chip, card));
+      if (chip) info.appendChild(buildChip(chip, ctx));
     }
+  }
+
+  function cardChipContext(card) {
+    return {
+      getKey: () => {
+        const url = site.cardUrl(card);
+        return url ? normalizeUrl(url) : "";
+      },
+      getCompany: () => cardCompanyOf(card),
+    };
+  }
+
+  function renderCardChips(info, state, card) {
+    if (!CHIPS) return;
+    renderChipsInto(info, CHIPS.cardChips(state), cardChipContext(card));
   }
 
   // ---- 状态菜单：点状态胶囊 / 浮窗状态行的 ▾ → 九个规范状态 → 乐观更新 + 撤销 ----
@@ -799,6 +816,8 @@
     }
     document.querySelectorAll('button[data-career-action]').forEach((btn) => {
       if (inFlightBtns.has(btn)) return;
+      // 聊天操作行的按钮态由 renderChatBar 按当前会话状态推导，不在这里重置。
+      if (btn.closest(`[${CHAT_ROW_ATTR}]`)) return;
       // 快照里该卡还有在跑/在排队的任务：按钮态归快照管（评估中…/排队中…），
       // 不能重置回可点的「评估」——否则收尾别的任务时会把在跑按钮一起解锁。
       const card = btn.closest(site.cardSelector);
@@ -808,6 +827,7 @@
       btn.disabled = false;
       btn.textContent = btn.dataset.careerAction === "quick" ? "快评" : "评估";
     });
+    renderChatBar();
   }
 
   /**
@@ -918,6 +938,358 @@
     card.appendChild(badge);
   }
 
+  // ---- 聊天窗口操作行（BOSS / 智联 / 猎聘，CO-69）---------------------------
+  //
+  // 在聊天窗口头部职位信息下方注入与列表卡同款的操作行：
+  //   • 已有完整评估 → 状态胶囊（点开九态菜单写回 + 5s 撤销）+ 分数胶囊（点开报告）；
+  //   • 未评估 → 快评 / 评估按钮；
+  //   • 评估进行中 → 状态位「评估中/排队中 ↗」，按钮禁用。
+  // 会话与职位的对应关系各不相同（BOSS 读页面 chatStore、猎聘读 React props、
+  // 智联从头部链接直接读），全部收进站点钩子，core 只做 DOM 与状态机：
+  //   • chatMount() → { parent, before, style } | null（操作行挂载点）；
+  //   • chatKey() → string（当前会话身份，变化即切换会话）；
+  //   • resolveChatJob(key) → { url, keys?, company?, title? } | Promise。
+  const CHAT_ROW_ATTR = "data-career-chat";
+  const CHAT_RESOLVE_RETRY_MS = 2000;
+  const CHAT_RESOLVE_RETRY_MAX_MS = 10000;
+  const chatResolved = new Map(); // 会话 key → { url, keys, company, title }
+  const chatResolveFailed = new Map(); // 会话 key → { tries, at }
+  const chatResolvePending = new Set(); // 正在解析的会话 key
+  const chatEvalInFlight = new Set(); // 聊天入口派发的评估（归一 URL）
+  const chatEvalKeys = new Set(); // 由聊天入口发起：cardEvalPolls 收尾时按聊天口径处理
+  let chatQuickInFlightKey = "";
+  let chatRefs = null; // { row, info, ops }
+  let chatStateKey = ""; // 当前命中 evaluated 的键（状态胶囊写回用）
+  let chatResolution = null; // 当前会话解析结果（按钮回调用）
+  let chatResolveRetryTimer = null;
+
+  function removeChatBar() {
+    if (chatRefs && chatRefs.row && chatRefs.row.parentNode) chatRefs.row.remove();
+    chatRefs = null;
+    chatResolution = null;
+    chatStateKey = "";
+  }
+
+  /** 把操作行放到站点指定的位置（节点复用，位置/样式幂等）。 */
+  function ensureChatRow(mount) {
+    if (!mount || !mount.parent) return null;
+    if (!chatRefs || !chatRefs.row) {
+      const row = document.createElement("div");
+      row.setAttribute(CARD_ACTIONS_ATTR, "row");
+      row.setAttribute(CHAT_ROW_ATTR, "row");
+      const info = document.createElement("div");
+      info.style.cssText = CARD_INFO_CSS;
+      const ops = document.createElement("div");
+      ops.style.cssText = CARD_OPS_CSS;
+      row.appendChild(info);
+      row.appendChild(ops);
+      chatRefs = { row, info, ops };
+    }
+    const { row } = chatRefs;
+    const css = CARD_ROW_CSS + (mount.style || "");
+    if (row.dataset.careerChatCss !== css) {
+      row.dataset.careerChatCss = css;
+      row.style.cssText = css;
+    }
+    const before = mount.before && mount.before.parentNode === mount.parent ? mount.before : null;
+    const atRight = row.parentNode === mount.parent && (before ? row.nextSibling === before : !row.nextElementSibling);
+    if (!atRight) {
+      if (before) mount.parent.insertBefore(row, before);
+      else mount.parent.appendChild(row);
+    }
+    return chatRefs;
+  }
+
+  /** 站点解析结果归一：url 是派发/抓取用地址，keys 是查评估地图的候选键。 */
+  function parseChatResolution(pos) {
+    if (!pos) return null;
+    const rawUrl = typeof pos.url === "string" ? pos.url.trim() : "";
+    if (!rawUrl) return null;
+    const primaryKey = normalizeUrl(rawUrl);
+    if (!primaryKey) return null;
+    const keys = [primaryKey];
+    const rawKeys = Array.isArray(pos.keys) && pos.keys.length ? pos.keys : [rawUrl];
+    for (const raw of rawKeys) {
+      const k = normalizeUrl(raw);
+      if (k && !keys.includes(k)) keys.push(k);
+    }
+    return {
+      url: rawUrl,
+      keys,
+      company: typeof pos.company === "string" ? pos.company.trim().slice(0, 40) : "",
+      title: typeof pos.title === "string" ? pos.title.trim() : "",
+    };
+  }
+
+  function scheduleChatResolveRetry(key) {
+    if (chatResolveRetryTimer) return;
+    const tries = ((chatResolveFailed.get(key) || {}).tries) || 1;
+    const delay = Math.min(CHAT_RESOLVE_RETRY_MS * Math.pow(2, Math.max(0, tries - 1)), CHAT_RESOLVE_RETRY_MAX_MS);
+    chatResolveRetryTimer = trackTimer(
+      setTimeout(() => {
+        chatResolveRetryTimer = null;
+        if (!invalidated) renderChatBar();
+      }, delay),
+    );
+  }
+
+  /** 解析当前会话对应的职位 URL：成功缓存，失败指数退避重试（站点数据可能晚到）。 */
+  function scheduleChatResolve(key) {
+    if (!key || chatResolved.has(key) || chatResolvePending.has(key)) return;
+    if (typeof site.resolveChatJob !== "function") return;
+    const failed = chatResolveFailed.get(key);
+    if (failed && Date.now() - failed.at < CHAT_RESOLVE_RETRY_MS) {
+      scheduleChatResolveRetry(key);
+      return;
+    }
+    chatResolvePending.add(key);
+    Promise.resolve()
+      .then(() => site.resolveChatJob(key))
+      .then((pos) => {
+        chatResolvePending.delete(key);
+        const res = parseChatResolution(pos);
+        if (!res) {
+          const prev = chatResolveFailed.get(key) || { tries: 0 };
+          chatResolveFailed.set(key, { tries: prev.tries + 1, at: Date.now() });
+          scheduleChatResolveRetry(key);
+          return;
+        }
+        chatResolved.set(key, res);
+        chatResolveFailed.delete(key);
+        let same = false;
+        try {
+          same = site.chatKey() === key;
+        } catch {
+          same = false;
+        }
+        if (same) renderChatBar();
+      })
+      .catch(() => {
+        chatResolvePending.delete(key);
+        const prev = chatResolveFailed.get(key) || { tries: 0 };
+        chatResolveFailed.set(key, { tries: prev.tries + 1, at: Date.now() });
+        scheduleChatResolveRetry(key);
+      });
+  }
+
+  /** 按候选键汇总当前会话的评估/快评/任务状态（猎聘同一职位可能有多种 URL 形态）。 */
+  function chatStateFor(res) {
+    let full = null;
+    let fullKey = "";
+    for (const k of res.keys) {
+      if (evaluated[k]) {
+        full = evaluated[k];
+        fullKey = k;
+        break;
+      }
+    }
+    let quick = null;
+    if (!full) {
+      for (const k of res.keys) {
+        if (quickMap[k]) {
+          quick = quickMap[k];
+          break;
+        }
+      }
+    }
+    let run = null;
+    for (const k of res.keys) {
+      if (activeRunsByKey[k]) {
+        run = activeRunsByKey[k];
+        break;
+      }
+    }
+    const inFlight = res.keys.some((k) => chatEvalInFlight.has(k));
+    return { full, fullKey, quick, run, inFlight };
+  }
+
+  /**
+   * 聊天操作行唯一渲染入口：会话切换、评估地图刷新、任务快照更新、站点重渲染
+   * 都会走到这里；内部按胶囊指纹 / 按钮状态幂等短路。
+   */
+  function renderChatBar() {
+    if (!site || typeof site.chatMount !== "function" || typeof site.chatKey !== "function") return;
+    let key = "";
+    try {
+      key = site.chatKey() || "";
+    } catch {
+      key = "";
+    }
+    if (!key) {
+      removeChatBar();
+      return;
+    }
+    let mount = null;
+    try {
+      mount = site.chatMount();
+    } catch {
+      mount = null;
+    }
+    if (!mount) {
+      removeChatBar();
+      return;
+    }
+    const res = chatResolved.get(key);
+    if (!res) {
+      removeChatBar();
+      scheduleChatResolve(key);
+      return;
+    }
+    const refs = ensureChatRow(mount);
+    if (!refs) {
+      removeChatBar();
+      return;
+    }
+    chatResolution = res;
+    const st = chatStateFor(res);
+    chatStateKey = st.fullKey;
+    if (!CHIPS || typeof CHIPS.chatBarView !== "function") {
+      refs.ops.textContent = "";
+      return;
+    }
+    // 评估刚派发、任务还没进池的窗口用乐观 running 撑起「评估中 ↗」胶囊。
+    const effectiveRun = st.run || (st.inFlight ? { status: "running", runId: null } : null);
+    const view = CHIPS.chatBarView({
+      full: !!st.full,
+      status: st.full ? statusForChips(st.full) : null,
+      score: st.full
+        ? { text: scoreText(st.full.score), color: scoreColor(st.full.score), reportNum: st.full.reportNum }
+        : null,
+      quick: st.quick
+        ? {
+            score: st.quick.score,
+            grade: st.quick.grade,
+            reason: st.quick.reason,
+            color: (PANEL && PANEL.QUICK_PURPLE) || "#7c5cff",
+          }
+        : null,
+      run: effectiveRun,
+      inFlight: st.inFlight,
+      quickInFlight: chatQuickInFlightKey === key,
+    });
+    const ctx = {
+      getKey: () => chatStateKey,
+      getCompany: () => (chatResolution && chatResolution.company) || "",
+    };
+    renderChipsInto(refs.info, view.chips, ctx);
+    if (!view.showOps) {
+      refs.ops.style.display = "none";
+      refs.ops.textContent = "";
+      return;
+    }
+    refs.ops.style.display = "flex";
+    let quickBtn = refs.ops.querySelector('button[data-career-action="quick"]');
+    if (!quickBtn) {
+      quickBtn = makeButton({ text: "快评", css: CARD_QUICK_BTN_CSS });
+      quickBtn.dataset.careerAction = "quick";
+      quickBtn.title = "快评：抓取本职位 JD 秒出分数，不生成报告";
+      quickBtn.addEventListener("click", onChatQuick);
+      refs.ops.appendChild(quickBtn);
+    }
+    let evalBtn = refs.ops.querySelector('button[data-career-action="eval"]');
+    if (!evalBtn) {
+      evalBtn = makeButton({ text: "评估", css: CARD_EVAL_BTN_CSS });
+      evalBtn.dataset.careerAction = "eval";
+      evalBtn.title = "完整评估：生成报告与状态";
+      evalBtn.addEventListener("click", onChatEval);
+      refs.ops.appendChild(evalBtn);
+    }
+    quickBtn.disabled = view.quickBtn.disabled;
+    quickBtn.textContent = view.quickBtn.text;
+    evalBtn.disabled = view.evalBtn.disabled;
+    evalBtn.textContent = view.evalBtn.text;
+  }
+
+  /** 聊天操作行的「快评」：与列表卡同一套 JD 抓取 + 快评消息。 */
+  async function onChatQuick(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (chatQuickInFlightKey) return;
+    const key = site.chatKey();
+    const res = chatResolution;
+    if (!key || !res || !chatResolved.has(key)) return;
+    const primaryKey = normalizeUrl(res.url);
+    if (chatEvalInFlight.has(primaryKey) || cardEvalsInFlight.has(primaryKey)) return;
+    chatQuickInFlightKey = key;
+    renderChatBar();
+    const fail = (msg) => {
+      chatQuickInFlightKey = "";
+      showQuickError(msg);
+      renderChatBar();
+    };
+    try {
+      const jd = await site.fetchCardJd(res.url);
+      sendQuickEval(
+        { url: primaryKey, title: jd.title || res.title, text: jd.text, poster: res.company },
+        fail,
+      );
+    } catch (err) {
+      fail(err && err.message ? err.message : String(err));
+    }
+  }
+
+  /** 聊天操作行的「评估」：内联 JD 直传 + 复用卡片的多 URL 收尾轮询。 */
+  async function onChatEval(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const res = chatResolution;
+    if (!res) return;
+    const key = normalizeUrl(res.url);
+    if (!key) return;
+    const evalBtn = chatRefs && chatRefs.ops ? chatRefs.ops.querySelector('button[data-career-action="eval"]') : null;
+    const gate =
+      CHIPS && CHIPS.cardEvalGate
+        ? CHIPS.cardEvalGate({
+            btnDisabled: !!(evalBtn && evalBtn.disabled),
+            urlInFlight: chatEvalInFlight.has(key) || cardEvalsInFlight.has(key),
+          })
+        : { allow: true, toast: null };
+    if (!gate.allow) {
+      if (gate.toast) showToast(gate.toast, true);
+      return;
+    }
+    chatEvalInFlight.add(key);
+    chatEvalKeys.add(key);
+    renderChatBar();
+    const fail = (errMsg) => {
+      cardEvalPolls.delete(key);
+      settleChatEval(key, null);
+      showToast(errMsg, true);
+    };
+    try {
+      const jd = await site.fetchCardJd(res.url);
+      startCardEvalPoll(key);
+      sendSingleEvaluate(res.url, fail, {
+        jdText: jd.text,
+        company: res.company,
+        role: jd.title || res.title,
+      });
+      refreshActiveRuns();
+    } catch (err) {
+      fail(err && err.message ? err.message : String(err));
+    }
+  }
+
+  /** 聊天评估收尾：解锁按钮/胶囊；聊天场景不自动切走报告页，只提示结果。 */
+  function settleChatEval(key, toast) {
+    chatEvalInFlight.delete(key);
+    chatEvalKeys.delete(key);
+    if (toast) showToast(toast, true);
+    renderChatBar();
+  }
+
+  function finalizeChatEval(key) {
+    cardEvalPolls.delete(key);
+    settleChatEval(key, null);
+    refreshActiveRuns();
+    const entry = evaluated[key];
+    if (entry) {
+      showToast(`已评估 ${entry.score || ""}，报告 #${entry.reportNum}`.trim());
+      return;
+    }
+    refreshEvaluated();
+  }
+
   // ---- 服务端任务快照（评估中 / 排队中）-----------------------------------
 
   /**
@@ -954,12 +1326,19 @@
     return Date.now() - activeRunsAt < ACTIVE_RUNS_STALE_MS;
   }
 
-  /** 页上有列表卡才轮询：详情页/其它页面不必为一份用不上的快照每 3s 醒一次 SW。 */
+  /** 页上有列表卡或聊天会话才轮询：详情页/其它页面不必为一份用不上的快照每 3s 醒一次 SW。 */
   function startActiveRunsPoll() {
     if (activeRunsPollTimer) return;
     activeRunsPollTimer = trackTimer(
       setInterval(() => {
-        if (!invalidated && document.querySelector(site.cardSelector)) refreshActiveRuns();
+        if (invalidated) return;
+        let hasChat = false;
+        try {
+          hasChat = typeof site.chatKey === "function" && !!site.chatKey();
+        } catch {
+          hasChat = false;
+        }
+        if (document.querySelector(site.cardSelector) || hasChat) refreshActiveRuns();
       }, ACTIVE_RUNS_POLL_MS),
     );
   }
@@ -1832,14 +2211,16 @@
       await refreshEvaluated();
       for (const [url, tries] of [...cardEvalPolls]) {
         if (evaluated[url]) {
-          finalizeCardEval(url);
+          if (chatEvalKeys.has(url)) finalizeChatEval(url);
+          else finalizeCardEval(url);
           continue;
         }
         const n = tries + 1;
         const verdict = CHIPS && CHIPS.evalPollVerdict ? CHIPS.evalPollVerdict(n, undefined, runInPool(url)) : null;
         if (verdict && verdict.stop) {
           cardEvalPolls.delete(url);
-          settleCardEval(url, verdict.toast);
+          if (chatEvalKeys.has(url)) settleChatEval(url, verdict.toast);
+          else settleCardEval(url, verdict.toast);
         } else {
           cardEvalPolls.set(url, verdict && verdict.reset ? 0 : n);
         }
@@ -1988,6 +2369,7 @@
     });
     // 详情页浮窗：四行读数 + 两个动作，取代过去的四个独立固定元素。
     renderDetailPanel();
+    renderChatBar();
     if (typeof site.ensureRightPaneButton === "function") site.ensureRightPaneButton();
     requestUrlBackfill();
   }
@@ -2334,7 +2716,9 @@
       // finalizeDetail。若 SW 已死,消息不会到,按钮收尾交给 3s 轮询兜底。
       refreshEvaluated().then(() => {
         for (const url of [...cardEvalPolls.keys()]) {
-          if (evaluated[url]) finalizeCardEval(url);
+          if (!evaluated[url]) continue;
+          if (chatEvalKeys.has(url)) finalizeChatEval(url);
+          else finalizeCardEval(url);
         }
         if (detailEvaluating) finalizeDetail();
       });
@@ -2346,7 +2730,11 @@
       // 带 URL(本版 background)→ 只收尾那张卡,不打扰仍在飞的其他任务;不带
       // (老 background)→ 维持全量收尾,宁可多恢复不可漏恢复。
       const errKey = msg.url ? normalizeUrl(msg.url) : "";
-      if (errKey && cardEvalsInFlight.has(errKey)) {
+      if (errKey && chatEvalInFlight.has(errKey)) {
+        cardEvalPolls.delete(errKey);
+        settleChatEval(errKey, null);
+        refreshActiveRuns();
+      } else if (errKey && cardEvalsInFlight.has(errKey)) {
         cardEvalPolls.delete(errKey);
         settleCardEval(errKey, null);
         refreshActiveRuns();
@@ -2367,6 +2755,7 @@
       // 快评完成：把分数写进按钮文本 + reason 放 title；同时刷新 quickMap 使详情页
       // 也能立刻显示快评徽章。不覆盖完整评估。
       quickEvaluating = false;
+      chatQuickInFlightKey = "";
       refreshQuick();
       // 浮窗里的快评按钮只负责触发，分数落在「快评」行上（refreshQuick 回来后
       // 由 renderDetailPanel 涂）；这里只把按钮解锁回默认文案。
@@ -2388,6 +2777,7 @@
     }
     if (msg && msg.type === "quick-eval-error") {
       quickEvaluating = false;
+      chatQuickInFlightKey = "";
       const qbtn = document.getElementById(DETAIL_QUICK_BTN_ID);
       if (qbtn) {
         qbtn.disabled = false;
@@ -2571,6 +2961,7 @@
     // 浮窗先常驻建起来（不依赖本地 web 服务地图拉回）：服务未起时用户仍看得到
     // 入口，点了会得到「本地 web 服务未运行」的 toast，而不是整块 UI 消失。
     renderDetailPanel();
+    renderChatBar();
 
     observer = new MutationObserver((records) => {
       let touched = 0;
@@ -2589,6 +2980,8 @@
       // SPA 换职位 / 离开详情页时浮窗跟着当前 URL 走。视图指纹没变时直接返回，
       // 所以这一行在懒加载页的密集变更里也便宜。
       renderDetailPanel();
+      // 聊天窗口：切会话 / 头部重渲染后按当前会话重画操作行（内部按指纹短路）。
+      renderChatBar();
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
@@ -2599,7 +2992,13 @@
     refreshQuick().then(() => snap());
     // 服务端此刻在跑/排队的任务（评估中 / 排队中胶囊的来源）。先拉一次让首屏就有
     // 临时态，再起 3s 轮询（页上没有列表卡时每跳空转，不打扰服务端）。
-    if (document.querySelector(site.cardSelector)) refreshActiveRuns();
+    let initialChatKey = "";
+    try {
+      initialChatKey = typeof site.chatKey === "function" ? site.chatKey() || "" : "";
+    } catch {
+      initialChatKey = "";
+    }
+    if (document.querySelector(site.cardSelector) || initialChatKey) refreshActiveRuns();
     startActiveRunsPoll();
   }
 
@@ -2642,4 +3041,5 @@
       quickEvaluating = v;
     },
   };
+
 })();

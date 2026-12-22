@@ -328,6 +328,79 @@
     return loadJdViaIframe(url);
   }
 
+  // ---- 聊天窗口操作行挂钩（CO-69）----------------------------------------
+  //
+  // /web/geek/chat 的选中会话是左侧 .friend-content.selected，右侧头部职位行是
+  // .chat-position-content .position-main > .position-content。聊天页 URL 不是
+  // 职位页，encryptJobId 藏在页面主世界 window.chatStore.friendInfos 里，由
+  // background 注入 MAIN world 读取（boss-chat-state）；这里只负责会话身份与 URL。
+  const CHAT_PATH_RE = /^\/web\/geek\/chat(?:\/|$)/;
+
+  function isChatPath(pathname) {
+    return CHAT_PATH_RE.test(String(pathname || ""));
+  }
+
+  /** encryptJobId → 规范职位 URL（与列表卡共用同一把归一 key）。 */
+  function bossChatUrl(encryptJobId) {
+    const id = String(encryptJobId == null ? "" : encryptJobId).trim();
+    if (!id || !/^[A-Za-z0-9_=+-]+$/.test(id)) return "";
+    return `https://www.zhipin.com/job_detail/${id}.html`;
+  }
+
+  /** 聊天操作行挂载点：头部职位行下方（.position-main 末尾）。 */
+  function chatMount() {
+    if (typeof location === "undefined" || !isChatPath(location.pathname)) return null;
+    const main = document.querySelector(".chat-position-content .position-main");
+    const jobRow = main && main.querySelector(".position-content");
+    if (!main || !jobRow) return null;
+    return { parent: main, before: null, style: "" };
+  }
+
+  /** 当前会话身份：联系人 + 公司 + 列表索引（重名时后台按索引兜底）。 */
+  function chatKey() {
+    if (typeof location === "undefined" || !isChatPath(location.pathname)) return "";
+    const selected = document.querySelector(".friend-content.selected");
+    if (!selected) return "";
+    const nameEl = selected.querySelector(".name-text");
+    const name = nameEl ? (nameEl.textContent || "").trim() : "";
+    let company = "";
+    selected.querySelectorAll(".name-box > span").forEach((span) => {
+      if (company || (span.classList && span.classList.contains("name-text"))) return;
+      const t = (span.textContent || "").trim();
+      if (t) company = t;
+    });
+    if (!name && !company) return "";
+    const all = Array.prototype.slice.call(document.querySelectorAll(".friend-content"));
+    return JSON.stringify({ name, company, index: all.indexOf(selected) });
+  }
+
+  function resolveChatJob(key) {
+    return new Promise((resolve) => {
+      if (!C || typeof C.sendMsg !== "function") {
+        resolve(null);
+        return;
+      }
+      let expect = null;
+      try {
+        expect = JSON.parse(key);
+      } catch {
+        expect = null;
+      }
+      C.sendMsg({ type: "boss-chat-state", expect }, (res) => {
+        if (!res || !res.ok) {
+          resolve(null);
+          return;
+        }
+        const url = bossChatUrl(res.encryptJobId);
+        if (!url) {
+          resolve(null);
+          return;
+        }
+        resolve({ url, company: res.company || "", title: res.title || "" });
+      });
+    });
+  }
+
   const BOSS_SITE = {
     hostMatch: /(^|\.)zhipin\.com$/i,
     // scan mode 上报的 source 根:web 侧按 browser-{source} 归属平台(BROWSER_SOURCES)。
@@ -351,6 +424,10 @@
     cardActionMounts,
     cardCompany,
     fetchCardJd,
+    // 聊天窗口操作行（CO-69）：挂载点 / 会话身份 / 职位 URL 解析（读主世界 chatStore）。
+    chatMount,
+    chatKey,
+    resolveChatJob,
     // 声明详情页评估内联 DOM 提取的 JD 全文 + 雇主名,绕开服务端 WebFetch
     // (BOSS 被风控拦截返回空,会导致 agent 落 browser-extract 卡死)。
     evaluateInlineJd: true,
@@ -360,7 +437,10 @@
   // 驱动的函数,不引用 window/document/location。
   if (typeof window === "undefined" || !window.__careerExtCore) {
     if (typeof module !== "undefined" && module.exports) {
-      module.exports = { readJdFromDoc, parseDetailHtml, isSecurityChallenge, loadJdViaIframe, fetchCardJd };
+      module.exports = {
+        readJdFromDoc, parseDetailHtml, isSecurityChallenge, loadJdViaIframe, fetchCardJd,
+        BOSS_SITE, isChatPath, bossChatUrl,
+      };
     }
     return;
   }

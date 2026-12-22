@@ -1824,6 +1824,235 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           });
         break;
       }
+      case "boss-chat-state": {
+        // BOSS 聊天页（/web/geek/chat）：职位加密 ID 在页面主世界 window.chatStore
+        // 的 friendInfos 里，isolated world 读不到；注入 MAIN world 按选中会话
+        // （联系人 + 公司 + 列表索引）找到对应条目，回传 encryptJobId / 公司 / 标题。
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        if (!tabId) {
+          sendResponse({ ok: false, error: "no tab" });
+          break;
+        }
+        const expect = msg && msg.expect && typeof msg.expect === "object" ? msg.expect : null;
+        chrome.scripting
+          .executeScript({
+            target: { tabId },
+            world: "MAIN",
+            args: [expect],
+            func: (expect) => {
+              try {
+                const selected = document.querySelector(".friend-content.selected");
+                if (!selected) return { ok: false, error: "no selected conversation" };
+                const nameEl = selected.querySelector(".name-text");
+                const name = nameEl ? (nameEl.textContent || "").trim() : "";
+                let company = "";
+                selected.querySelectorAll(".name-box > span").forEach((span) => {
+                  if (company || (span.classList && span.classList.contains("name-text"))) return;
+                  const t = (span.textContent || "").trim();
+                  if (t) company = t;
+                });
+                const all = Array.from(document.querySelectorAll(".friend-content"));
+                const index = all.indexOf(selected);
+                if (
+                  expect &&
+                  ((expect.name && expect.name !== name) ||
+                    (expect.company && expect.company !== company) ||
+                    (expect.index != null && expect.index !== index))
+                ) {
+                  return { ok: false, stale: true };
+                }
+                const store = window.chatStore || {};
+                const rawInfos = store.friendInfos;
+                const infoList = [];
+                const infoMap = new Map();
+                if (rawInfos) {
+                  if (typeof rawInfos.forEach === "function" && typeof rawInfos.get === "function") {
+                    rawInfos.forEach((v, k) => {
+                      if (v && typeof v === "object") {
+                        infoList.push(v);
+                        infoMap.set(String(k), v);
+                      }
+                    });
+                  } else if (typeof rawInfos === "object") {
+                    Object.keys(rawInfos).forEach((k) => {
+                      const v = rawInfos[k];
+                      if (v && typeof v === "object") {
+                        infoList.push(v);
+                        infoMap.set(String(k), v);
+                      }
+                    });
+                  }
+                }
+                const rawFriends = Array.isArray(store.friends)
+                  ? store.friends
+                  : store.friends && typeof store.friends === "object"
+                    ? Object.values(store.friends)
+                    : [];
+                const infoForFriend = (f) => {
+                  if (!f || typeof f !== "object") return null;
+                  const keys = [f.encryptFriendId, f.encryptUserId, f.friendId, f.userId, f.uid, f.id];
+                  for (const k of keys) {
+                    if (k != null && infoMap.has(String(k))) return infoMap.get(String(k));
+                  }
+                  if (f.encryptJobId) return f;
+                  return null;
+                };
+                let entries = rawFriends.map((f) => {
+                  if (f && typeof f === "object") return Object.assign({}, f, infoForFriend(f) || {});
+                  const info = f != null ? infoMap.get(String(f)) : null;
+                  return info || {};
+                });
+                if (!entries.some((e) => e && e.encryptJobId)) entries = infoList.slice();
+                for (const info of infoList) {
+                  if (
+                    info &&
+                    info.encryptJobId &&
+                    !entries.some((e) => e && e.encryptJobId === info.encryptJobId && e.name === info.name)
+                  ) {
+                    entries.push(info);
+                  }
+                }
+                const hasId = (e) => !!(e && e.encryptJobId);
+                const found =
+                  entries.find(
+                    (e) => hasId(e) && (!name || e.name === name) && (!company || e.brandName === company),
+                  ) ||
+                  entries.find((e) => hasId(e) && name && e.name === name) ||
+                  (index >= 0 && hasId(entries[index]) ? entries[index] : null) ||
+                  entries.find((e) => hasId(e) && company && e.brandName === company) ||
+                  (entries.length === 1 && hasId(entries[0]) ? entries[0] : null);
+                if (!found) return { ok: false, error: "no job id for selected conversation" };
+                const titleEl = document.querySelector(".chat-position-content .position-name");
+                return {
+                  ok: true,
+                  encryptJobId: String(found.encryptJobId),
+                  company: String(found.brandName || company || "").trim().slice(0, 40),
+                  title: titleEl ? (titleEl.textContent || "").trim() : String(found.jobName || ""),
+                };
+              } catch (e) {
+                return { ok: false, error: String((e && e.message) || e) };
+              }
+            },
+          })
+          .then((res) => {
+            const r = (res && res[0] && res[0].result) || { ok: false, error: "no result" };
+            sendResponse(r);
+          })
+          .catch((err) => {
+            sendResponse({ ok: false, error: String((err && err.message) || err) });
+          });
+        break;
+      }
+      case "liepin-chat-state": {
+        // 猎聘聊天弹窗（.im-ui-basic-chat-modal）由 React 渲染：职位卡片消息挂在
+        // 组件 props 的 bizData 里（jobId/jobKind/jobTitle/jobCompany），isolated
+        // world 读不到 fiber，注入 MAIN world 沿 fiber.return 找 memoizedProps。
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        if (!tabId) {
+          sendResponse({ ok: false, error: "no tab" });
+          break;
+        }
+        const expect = typeof msg.expect === "string" ? msg.expect : null;
+        chrome.scripting
+          .executeScript({
+            target: { tabId },
+            world: "MAIN",
+            args: [expect],
+            func: (expect) => {
+              try {
+                const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+                const modal = document.querySelector(".im-ui-basic-chat-modal");
+                const container =
+                  (modal && modal.querySelector(".im-ui-chat-container")) ||
+                  document.querySelector(".im-ui-chat-container");
+                if (!container) return { ok: false, error: "no chat container" };
+                const kids = Array.from(container.children).filter((el) => el.nodeType === 1);
+                const header = kids.length ? kids[0] : null;
+                const sig = header ? norm(header.textContent) : "";
+                if (expect && expect !== sig) return { ok: false, stale: true };
+
+                const jobs = [];
+                const contact = { value: null };
+                const seen = new Set();
+                const walk = (root, depth) => {
+                  if (!root || typeof root !== "object" || seen.has(root) || depth > 6) return;
+                  seen.add(root);
+                  if (root.nodeType || (root.window && root.window === root)) return;
+                  if (Array.isArray(root)) {
+                    for (const x of root) walk(x, depth + 1);
+                    return;
+                  }
+                  let biz = root.bizData;
+                  if (typeof biz === "string") {
+                    try {
+                      biz = JSON.parse(biz);
+                    } catch {
+                      biz = null;
+                    }
+                  }
+                  if (biz && typeof biz === "object" && biz.jobId != null) jobs.push(biz);
+                  if (!contact.value && root.contact && typeof root.contact === "object") {
+                    contact.value = root.contact;
+                  }
+                  for (const k of Object.keys(root)) {
+                    if (
+                      k === "children" ||
+                      k === "return" ||
+                      k === "child" ||
+                      k === "sibling" ||
+                      k === "stateNode" ||
+                      k === "_owner" ||
+                      k === "ref"
+                    ) {
+                      continue;
+                    }
+                    const val = root[k];
+                    if (val && typeof val === "object") walk(val, depth + 1);
+                  }
+                };
+                const roots = [container, modal].filter(Boolean);
+                for (const root of roots) {
+                  const fk = Object.keys(root).find(
+                    (k) =>
+                      k.indexOf("__reactInternalInstance$") === 0 || k.indexOf("__reactFiber$") === 0,
+                  );
+                  let fiber = fk ? root[fk] : null;
+                  for (let i = 0; fiber && i < 20; i++, fiber = fiber.return) {
+                    const p = fiber.memoizedProps;
+                    if (p && typeof p === "object") walk(p, 0);
+                    if (fiber.memoizedState) walk(fiber.memoizedState, 0);
+                    if (contact.value && jobs.length) break;
+                  }
+                  if (contact.value && jobs.length) break;
+                }
+                if (!jobs.length) return { ok: false, error: "no job card in props" };
+                const headerJobText = header ? norm(header.textContent) : "";
+                const job =
+                  jobs.find((j) => j.jobTitle && headerJobText.includes(String(j.jobTitle).trim())) ||
+                  jobs[jobs.length - 1];
+                return {
+                  ok: true,
+                  jobId: String(job.jobId),
+                  jobKind: Number(job.jobKind) || 1,
+                  jobTitle: job.jobTitle || "",
+                  jobCompany: job.jobCompany || "",
+                  contactName: (contact.value && contact.value.name) || "",
+                  contactCompany: (contact.value && contact.value.company) || "",
+                };
+              } catch (e) {
+                return { ok: false, error: String((e && e.message) || e) };
+              }
+            },
+          })
+          .then((res) => {
+            const r = (res && res[0] && res[0].result) || { ok: false, error: "no result" };
+            sendResponse(r);
+          })
+          .catch((err) => {
+            sendResponse({ ok: false, error: String((err && err.message) || err) });
+          });
+        break;
+      }
       case "zp-fetch-pages": {
         // 智联翻页采集(MAIN world):SSR 首屏只 20 条,页面自身 load-more 的 XHR
         // 实测会静默挂起(风控),但同一 /c/i/search/positions 接口从页面上下文

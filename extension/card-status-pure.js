@@ -230,6 +230,38 @@
     return { disabled: false, text: BTN_EVAL_TEXT };
   }
 
+  // ---- 聊天操作行三态（CO-69） ---------------------------------------------
+  //
+  // 聊天窗口头部注入的操作行与列表卡共用胶囊/按钮口径，但组合规则不同：
+  //   • 已有完整评估 → 只显示状态胶囊 + 分数胶囊，不再显示快评/评估按钮；
+  //   • 未评估 → 右侧显示快评 / 评估按钮（有快评分时左侧仍显示快评分胶囊）；
+  //   • 评估进行中 → 状态位显示临时态胶囊（评估中/排队中 ↗），按钮禁用。
+  // 与 cardChips / evalButtonState 同源，这里只回答「显示哪些、能不能点」。
+  function chatBarView(p = {}) {
+    const hasFull = !!p.full;
+    const run = p.run || null;
+    const quickInFlight = !!p.quickInFlight;
+    const chips = cardChips({
+      status: hasFull ? p.status : null,
+      score: hasFull ? p.score : null,
+      quick: hasFull ? null : p.quick,
+      run,
+    });
+    const showOps = !hasFull;
+    const evalState = evalButtonState({ run, inFlight: !!p.inFlight });
+    return {
+      showOps,
+      chips,
+      evalBtn: { visible: showOps, disabled: evalState.disabled, text: evalState.text },
+      quickBtn: {
+        visible: showOps,
+        // 完整评估在跑/排队时快评一并禁用（与原型的「评估中…」态一致）
+        disabled: quickInFlight || evalState.disabled,
+        text: quickInFlight ? "快评中…" : "快评",
+      },
+    };
+  }
+
   const api = {
     RUN_RUNNING_COLOR,
     RUN_QUEUED_COLOR,
@@ -243,6 +275,7 @@
     cardEvalGate,
     evalPollVerdict,
     evalButtonState,
+    chatBarView,
   };
 
   // content script（页面全局）：挂 self。
