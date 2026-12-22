@@ -1968,7 +1968,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 if (!container) return { ok: false, error: "no chat container" };
                 const kids = Array.from(container.children).filter((el) => el.nodeType === 1);
                 const header = kids.length ? kids[0] : null;
-                const sig = header ? norm(header.textContent) : "";
+                const headerText = (() => {
+                  if (!header) return "";
+                  let text = "";
+                  for (const node of header.childNodes) {
+                    if (node.nodeType === 1 && node.hasAttribute && node.hasAttribute("data-career-chat")) continue;
+                    text += node.textContent || "";
+                  }
+                  return norm(text);
+                })();
+                const sig = headerText;
                 if (expect && expect !== sig) return { ok: false, stale: true };
 
                 const jobs = [];
@@ -2026,7 +2035,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                   if (contact.value && jobs.length) break;
                 }
                 if (!jobs.length) return { ok: false, error: "no job card in props" };
-                const headerJobText = header ? norm(header.textContent) : "";
+                const headerJobText = headerText;
                 const job =
                   jobs.find((j) => j.jobTitle && headerJobText.includes(String(j.jobTitle).trim())) ||
                   jobs[jobs.length - 1];

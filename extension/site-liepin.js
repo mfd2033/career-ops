@@ -303,22 +303,39 @@
     return kids.length ? kids[0] : null;
   }
 
+  function isChatRowNode(el) {
+    return !!(el && el.nodeType === 1 && typeof el.hasAttribute === "function" && el.hasAttribute("data-career-chat"));
+  }
+
   function liepinChatHeaderSig() {
     const header = liepinChatHeader();
     if (!header) return "";
-    return String(header.textContent || "").replace(/\s+/g, " ").trim();
+    // 操作行就挂在 header 里：签名必须跳过它，否则插入行会改变会话 key，
+    // 触发「换 key → 拆行 → key 复原 → 再插入」的死循环。
+    let text = "";
+    for (const node of header.childNodes) {
+      if (isChatRowNode(node)) continue;
+      text += node.textContent || "";
+    }
+    return text.replace(/\s+/g, " ").trim();
   }
 
   function chatMount() {
     const header = liepinChatHeader();
     if (!header) return null;
-    const sections = Array.prototype.filter.call(header.children, (el) => el.nodeType === 1);
+    const sections = Array.prototype.filter.call(
+      header.children,
+      (el) => el.nodeType === 1 && !isChatRowNode(el),
+    );
     // 头部至少要有联系人行 + 职位信息块两段，否则 React 还没渲染完。
     if (sections.length < 2) return null;
     const jobBlock = sections[sections.length - 1];
+    // 跳过上一次注入的操作行，避免把 before 指向行自身。
+    let before = jobBlock.nextSibling;
+    while (isChatRowNode(before)) before = before.nextSibling;
     return {
       parent: header,
-      before: jobBlock.nextSibling,
+      before,
       style: "margin-top:0;padding:0 16px 11px;box-sizing:border-box;",
     };
   }
