@@ -98,9 +98,16 @@ export function cityFromLocation(location) {
   return m ? m[1] : "";
 }
 
-const LOCATION_LABEL_RE =
-  /(?:\b(?:work\s+location|location)\b|工作地点|办公地点|上班地点|工作城市|职位地点|办公地址|工作地址|上班地址|地点|城市)\s*[:：]\s*([^\n\r]{1,120})/i;
-// 报告正文里的地点行常夹带备注、薪资或候选人口径，命中这些词就整段/整片丢弃。
+const LOCATION_LABEL_PATTERN =
+  "(?:\\b(?:work\\s+location|location)\\b|工作地点|办公地点|上班地点|工作城市|职位地点|办公地址|工作地址|上班地址|职位地址|岗位地址|地点|城市)";
+const LOCATION_LABEL_RE = new RegExp(
+  `${LOCATION_LABEL_PATTERN}\\s*[:：]\\s*([^\\n\\r]{0,120})`,
+  "i",
+);
+// 原帖详情页常见「标签独占一行 / 标签在行尾」（BOSS 工作地址、猎聘 职位地址：、智联 工作地点），
+// 地点文本在下一行——只认行尾标签，避免把「工作地点 公司信息 …」这类无关文案误当标签。
+const LOCATION_LINE_END_RE = new RegExp(`${LOCATION_LABEL_PATTERN}\\s*[:：]?\\s*$`);
+// 报告正文里的地点行常夹带备注、薪资或候选中口径，命中这些词就整段/整片丢弃。
 const LOCATION_NOISE_RE =
   /(需确认|待确认|不确定|未确认|未写|未提|未说明|未注明|未提供|详见|见下|标注|估计|保守|区间|月薪|薪资|候选人|现居|工作地|出差|坐班|远程|可接受|优先|是否|意愿|安排|要求|通勤|许可|岗位|职责|面议|一致|矛盾|标记|主体|社保|签约|招聘|显示|落户|户籍|居住证|加班|检索|快照|来源|聚合|办公地(?!址))/;
 const LOCATION_SPLIT_RE = /\s*[/／|｜、,，;；]\s*/;
@@ -114,16 +121,17 @@ export function extractLocationFromText(text) {
   const raw = String(text ?? "");
   if (!raw) return "";
   const lines = raw.split(/\r?\n/);
-  for (const line of lines) {
-    const m = line.match(LOCATION_LABEL_RE);
-    if (!m) continue;
-    const value = cleanLocationValue(m[1]);
-    if (value) return value;
-  }
-  // 行内标签（如「... 工作地点：郑州-郑东新区 ...」）
-  const inline = raw.match(LOCATION_LABEL_RE);
-  if (inline) {
-    const value = cleanLocationValue(inline[1]);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const match = line.match(LOCATION_LABEL_RE) || line.match(LOCATION_LINE_END_RE);
+    if (!match) continue;
+    // 冒号后有内容但不像地点（如「工作地点：面议」）直接跳过，不能把下一行当作地点。
+    const rawValue = String(match[1] ?? "").trim();
+    let value = rawValue ? cleanLocationValue(rawValue) : "";
+    if (!value && !rawValue) {
+      const nextLine = lines.slice(i + 1).find((l) => l.trim());
+      if (nextLine) value = cleanLocationValue(nextLine);
+    }
     if (value) return value;
   }
   return "";
@@ -187,6 +195,8 @@ function cleanLocationValue(value) {
 }
 
 const COMPANY_LABEL_RE = /(?:公司名称|公司全称|公司)\s*[:：]\s*([^\n\r]{2,50})/;
+// 原帖里常见没有冒号的「公司名称XXX」（BOSS 工商信息块），只在有明确标签词时匹配。
+const COMPANY_NAME_NOCOLON_RE = /(?:公司名称|公司全称)\s*([^\n\r]{2,50})/;
 const COMPANY_SUFFIX_RE =
   /(?:股份有限公司|有限责任公司|有限公司|集团有限公司|集团|科技|银行|证券|医院|大学|研究院|设计院|事务所|工作室|公司)$/;
 const COMPANY_NOISE_RE = /(?:招聘|岗位|职位|薪资|工资|经验|学历|描述|职责|要求|福利|待遇|介绍|规模|性质|行业)/;
@@ -199,8 +209,14 @@ export function extractCompanyFromJd(text, title, fallback = "") {
   if (fallbackName) return fallbackName;
   const raw = String(text ?? "");
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  for (const line of lines.slice(0, 40)) {
-    const m = line.match(COMPANY_LABEL_RE);
+  // BOSS 详情页的「公司基本信息」下一行就是当前公司简称（如「郑州泉行智数科技」），最可靠。
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i] !== "公司基本信息") continue;
+    const name = normalizeCompanyName(lines[i + 1] || "");
+    if (name) return name;
+  }
+  for (const line of lines) {
+    const m = line.match(COMPANY_LABEL_RE) || line.match(COMPANY_NAME_NOCOLON_RE);
     if (m) {
       const name = normalizeCompanyName(m[1]);
       if (name) return name;
@@ -225,7 +241,7 @@ export function extractCompanyFromJd(text, title, fallback = "") {
 function normalizeCompanyName(raw) {
   let s = String(raw ?? "").trim();
   if (!s) return "";
-  s = s.replace(/[【】\[\]（）()]/g, " ").replace(/\s+/g, " ").trim();
+  s = s.replace(/[【】\[\]（）()]/g, "").replace(/\s+/g, " ").trim();
   s = s.replace(/^(公司名称|公司全称|公司)[:：]\s*/, "");
   if (s.length < 2 || s.length > 40) return "";
   if (COMPANY_NOISE_RE.test(s) && !COMPANY_SUFFIX_RE.test(s)) return "";

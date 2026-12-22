@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 
 import { pass, fail, ROOT } from './helpers.mjs';
 import { pickExtractor } from '../browser-extract.mjs';
-import { extractWithBsk, parseSessionId, zhListingAnchors, listingWithCities, extractCityFromText, extractSalaryFromText, sensors51ToAnchor, shouldReloadListing, isObservationRefusal, isRetryableEvaluateFailure, parseSyncOutput, execWithHardTimeout } from '../bsk-extract.mjs';
+import { extractWithBsk, parseSessionId, zhListingAnchors, listingWithCities, extractCityFromText, extractSalaryFromText, sensors51ToAnchor, shouldReloadListing, isObservationRefusal, isRetryableEvaluateFailure, parseSyncOutput, execWithHardTimeout, buildEvaluateArgs } from '../bsk-extract.mjs';
 import { isZhJobDetailUrl, isZhJobHost } from '../lib/zh-jobs.mjs';
 
 const NODE = process.execPath;
@@ -546,6 +546,30 @@ for (const [desc, stdout, expected] of syncCases) {
     pass('51job listing 保留合成条目与真实详情锚点，公司主页被挡掉');
   } else {
     fail(`51job listing => ${JSON.stringify(listing)}`);
+  }
+}
+
+// ── S13: buildEvaluateArgs（bsk evaluate 24 KiB stdout 截断回归锁）─────────
+// bsk evaluate 默认把 stdout 截断在 24 KiB；BOSS/猎聘详情页的 DOM JSON 远超上限，
+// 截断后 JSON.parse 失败，整页补抓报「非 JSON」。evaluate 必须带 --full 关闭截断。
+{
+  const full = buildEvaluateArgs({ sessionId: 'abcd', contextId: 'ctx-1', observationId: 'obs-1' });
+  if (
+    full[0] === 'evaluate' &&
+    full.includes('--session') &&
+    full.includes('--context') &&
+    full.includes('--observation') &&
+    full.includes('--full')
+  ) {
+    pass('buildEvaluateArgs includes --full alongside session/context/observation');
+  } else {
+    fail(`buildEvaluateArgs(full) => ${JSON.stringify(full.slice(0, 2).concat(full.slice(-6)))}`);
+  }
+  const bare = buildEvaluateArgs({ sessionId: 'abcd' });
+  if (bare.includes('--full') && !bare.includes('--context') && !bare.includes('--observation')) {
+    pass('buildEvaluateArgs omits absent context/observation but keeps --full');
+  } else {
+    fail(`buildEvaluateArgs(bare) => ${JSON.stringify(bare.slice(0, 2).concat(bare.slice(-6)))}`);
   }
 }
 

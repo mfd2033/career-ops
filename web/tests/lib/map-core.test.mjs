@@ -56,6 +56,26 @@ test("extractLocationFromText 识别显式标签", () => {
   assert.equal(extractLocationFromText("工作地点：面议"), "");
 });
 
+test("extractLocationFromText 识别标签下一行 / 行尾标签的原帖地点（BOSS/猎聘/智联）", () => {
+  // BOSS 详情页：标签独占一行，地点在下一行
+  assert.equal(
+    extractLocationFromText("中诚视界数智科技\n工作地址\n郑州中原区升龙金中环B座36层3601房间\n点击查看地图"),
+    "郑州中原区升龙金中环B座36层3601房间",
+  );
+  // 猎聘详情页：职位地址：后换行
+  assert.equal(
+    extractLocationFromText("人数规模：\n50-99人\n职位地址：\n郑州-金水区豫茶大厦-北门\n注册时间："),
+    "郑州 · 金水区豫茶大厦 · 北门",
+  );
+  // 智联详情页：工作地点在行尾，地点在下一行
+  assert.equal(
+    extractLocationFromText("周末双休+年终奖 工作地点\n郑州中原区升龙金中环B座36层3601房间\n工作地点 公司信息"),
+    "郑州中原区升龙金中环B座36层3601房间",
+  );
+  // 标签后还有无关文字（非行尾、无冒号）不能误当标签
+  assert.equal(extractLocationFromText("工作地点 公司信息 某某公司\n未融资 · 20-99人"), "");
+});
+
 test("extractLocationFromText 过滤报告正文里的薪资句与备注句", () => {
   // base： 是薪资标签，不是地点
   assert.equal(extractLocationFromText("base：** 保守估计固定月 base 可能落在区间中低段 1.5–2.0万"), "");
@@ -94,6 +114,9 @@ test("extractCompanyFromJd 从标签、行或标题提取公司名", () => {
   assert.equal(extractCompanyFromJd("公司规模：500人\n岗位职责：负责产品", "产品经理", "UU跑腿"), "UU跑腿");
   assert.equal(extractCompanyFromJd("公司规模：500人\n岗位职责：负责产品", "产品经理"), "");
   assert.equal(extractCompanyFromJd("", "某公司招聘-BOSS直聘"), "某公司");
+  // BOSS 详情页：公司基本信息下一行是简称；工商信息里的公司名称没有冒号
+  assert.equal(extractCompanyFromJd("公司基本信息\n郑州泉行智数科技\n未融资\n100-499人", "项目组长"), "郑州泉行智数科技");
+  assert.equal(extractCompanyFromJd("工商信息\n公司名称泉行智数（郑州）科技有限公司", "项目组长"), "泉行智数郑州科技有限公司");
 });
 
 test("haversineKm 与 origin/route 缓存键", () => {

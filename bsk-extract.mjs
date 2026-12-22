@@ -634,6 +634,20 @@ export function isRetryableEvaluateFailure(err) {
   return err?.spawnCode === 'exit';
 }
 
+/**
+ * 组装 `bsk evaluate` 参数。末尾必须带 `--full`：bsk 默认把 stdout 截断在
+ * 24 KiB，BOSS/猎聘详情页的 DOM JSON 远超上限，截断后 JSON.parse 失败，
+ * 整页补抓会报「bsk evaluate returned non-JSON」。Pure — 导出供测试。
+ * @param {{ sessionId: string, contextId?: string, observationId?: string }} opts
+ */
+export function buildEvaluateArgs({ sessionId, contextId = '', observationId = '' } = {}) {
+  const args = ['evaluate', READ_DOM_JS, '--session', sessionId];
+  if (contextId) args.push('--context', contextId);
+  if (observationId) args.push('--observation', observationId);
+  args.push('--full');
+  return args;
+}
+
 /** readDomViaBsk: run the DOM reader in the page via bsk evaluate. */
 async function readDomViaBsk(sessionId) {
   for (let attempt = 1; ; attempt++) {
@@ -641,11 +655,13 @@ async function readDomViaBsk(sessionId) {
     // No context while the protocol is supported ⇒ a human holds the tab. Same
     // signal as an empty stdout below: let the poller wait and re-sync.
     if (sync.supported && !sync.contextId) return null;
-    const args = ['evaluate', READ_DOM_JS, '--session', sessionId];
-    if (sync.contextId) args.push('--context', sync.contextId);
     // 0.4.1 (protocol 1.8) strict policy: context alone is refused — the read
     // must name the observation it is authorizing, or evaluate never runs.
-    if (sync.observationId) args.push('--observation', sync.observationId);
+    const args = buildEvaluateArgs({
+      sessionId,
+      contextId: sync.contextId,
+      observationId: sync.observationId,
+    });
     let stdout;
     try {
       ({ stdout } = await runBsk(args, 20_000));
