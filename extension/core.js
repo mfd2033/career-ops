@@ -1173,11 +1173,11 @@
     };
     renderChipsInto(refs.info, view.chips, ctx);
     if (!view.showOps) {
-      refs.ops.style.display = "none";
-      refs.ops.textContent = "";
+      if (refs.ops.firstChild) refs.ops.textContent = "";
+      if (refs.ops.style.display !== "none") refs.ops.style.display = "none";
       return;
     }
-    refs.ops.style.display = "flex";
+    if (refs.ops.style.display !== "flex") refs.ops.style.display = "flex";
     let quickBtn = refs.ops.querySelector('button[data-career-action="quick"]');
     if (!quickBtn) {
       quickBtn = makeButton({ text: "快评", css: CARD_QUICK_BTN_CSS });
@@ -1194,10 +1194,12 @@
       evalBtn.addEventListener("click", onChatEval);
       refs.ops.appendChild(evalBtn);
     }
-    quickBtn.disabled = view.quickBtn.disabled;
-    quickBtn.textContent = view.quickBtn.text;
-    evalBtn.disabled = view.evalBtn.disabled;
-    evalBtn.textContent = view.evalBtn.text;
+    // 只在值变化时写 DOM：本函数被 MutationObserver 高频调用，重复写 textContent /
+    // disabled 会制造新的 mutation，形成「观察 → 重绘 → 观察」的死循环把页面卡死。
+    if (quickBtn.disabled !== view.quickBtn.disabled) quickBtn.disabled = view.quickBtn.disabled;
+    if (quickBtn.textContent !== view.quickBtn.text) quickBtn.textContent = view.quickBtn.text;
+    if (evalBtn.disabled !== view.evalBtn.disabled) evalBtn.disabled = view.evalBtn.disabled;
+    if (evalBtn.textContent !== view.evalBtn.text) evalBtn.textContent = view.evalBtn.text;
   }
 
   /** 聊天操作行的「快评」：与列表卡同一套 JD 抓取 + 快评消息。 */
