@@ -123,6 +123,17 @@ test("chatPositionFromKey: 头部「查看详情」链接归一为规范职位 U
   assert.equal(pos.title, "中后台产品经理");
 });
 
+test("chatPositionFromKey: 头部 .html 链接同样归一为 .htm 规范 URL", () => {
+  const key = JSON.stringify({
+    href: "https://www.zhaopin.com/jobdetail/CC545002320J40906904510.html",
+    company: "示例公司",
+    title: "产品经理",
+  });
+  const pos = chatPositionFromKey(key);
+  assert.ok(pos);
+  assert.equal(pos.url, "https://www.zhaopin.com/jobdetail/CC545002320J40906904510.htm");
+});
+
 test("chatPositionFromKey: 认不出职位链接 → null", () => {
   assert.equal(chatPositionFromKey(""), null);
   assert.equal(chatPositionFromKey("not json"), null);

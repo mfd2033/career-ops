@@ -96,7 +96,9 @@
   function canonicalDetailUrl(raw) {
     const s = typeof raw === "string" ? raw.trim() : "";
     if (!s) return null;
-    const m = s.match(/\/jobdetail\/([^/?#]+?)(?:\.htm)?(?:[?#]|$)/i) || s.match(/(CC[0-9A-Za-z]+J[0-9A-Za-z]+)(?:\.htm)?/);
+    // 聊天头部「查看详情」给的是 .html 后缀，旧正则只剥 .htm 会把 .html 拼进
+    // 职位 id，生成 `.html.htm` 这种永远匹配不上评估地图的 key。
+    const m = s.match(/\/jobdetail\/([^/?#.]+)(?:\.html?)?(?:[?#]|$)/i) || s.match(/(CC[0-9A-Za-z]+J[0-9A-Za-z]+)(?:\.html?)?/);
     return m ? "https://www.zhaopin.com/jobdetail/" + m[1] + ".htm" : null;
   }
 
