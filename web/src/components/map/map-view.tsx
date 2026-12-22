@@ -50,6 +50,7 @@ import {
   prefilterNearby,
   routeCacheKey,
 } from "@/lib/map/map-core.mjs";
+import { formatCaptureClock, formatCaptureDuration } from "@/lib/map/map-capture.mjs";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -144,6 +145,10 @@ type CaptureStatus = {
   succeeded: number;
   failed: number;
   current?: { url: string; company: string; role: string; layer: string } | null;
+  elapsedMs?: number | null;
+  avgTaskMs?: number | null;
+  remainingMs?: number | null;
+  etaAt?: string | null;
   errors?: { url: string; role: string; error: string }[];
 };
 
@@ -1433,6 +1438,9 @@ export function MapView() {
   const filtersOn = Boolean(query.trim()) || duration > 0 || !layers.new || !layers.applied || windowDays !== 7;
   const locationBusy = geoStatus === "requesting";
   const poiPending = poiStats.total > poiStats.done;
+  const captureElapsedText = typeof capture.elapsedMs === "number" ? formatCaptureDuration(capture.elapsedMs) : null;
+  const captureRemainingText = typeof capture.remainingMs === "number" ? formatCaptureDuration(capture.remainingMs) : null;
+  const captureEtaText = capture.etaAt ? formatCaptureClock(capture.etaAt) : null;
 
   const captureBanner = (() => {
     if (pickJob) {
@@ -1462,6 +1470,26 @@ export function MapView() {
             </div>
             <div className="banner-desc">通过浏览器通道读取原帖，可暂停，进度自动保存。</div>
             <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={capture.total} aria-valuenow={capture.completed} aria-label="补抓进度"><i style={{ width: `${pct}%` }} /></div>
+            <div className="banner-eta">
+              {captureElapsedText ? <span>已用 <span className="val num">{captureElapsedText}</span></span> : null}
+              {captureRemainingText ? (
+                <>
+                  {captureElapsedText ? <span className="sep">·</span> : null}
+                  <span>预计耗时 <span className="val num">{captureRemainingText}</span></span>
+                  {captureEtaText ? (
+                    <>
+                      <span className="sep">·</span>
+                      <span>预计结束时间 <span className="val is-strong num">{captureEtaText}</span></span>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  {captureElapsedText ? <span className="sep">·</span> : null}
+                  <span>正在按已完成任务估算耗时…</span>
+                </>
+              )}
+            </div>
           </div>
           <div className="banner-actions">
             <button type="button" className="btn btn-outline btn-sm" onClick={() => void captureAction("pause")}><Pause className="ic" />暂停</button>
@@ -1477,6 +1505,17 @@ export function MapView() {
             <div className="banner-title">补抓已暂停 <span className="num">{capture.completed} / {capture.total}</span></div>
             <div className="banner-desc">进度已保存，继续后会从断点接着抓。</div>
             <div className="progress"><i style={{ width: `${capture.total ? Math.round((capture.completed / capture.total) * 100) : 0}%` }} /></div>
+            {captureElapsedText || captureRemainingText ? (
+              <div className="banner-eta">
+                {captureElapsedText ? <span>已用 <span className="val num">{captureElapsedText}</span></span> : null}
+                {captureRemainingText ? (
+                  <>
+                    {captureElapsedText ? <span className="sep">·</span> : null}
+                    <span>预计剩余耗时 <span className="val num">{captureRemainingText}</span></span>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           <div className="banner-actions">
             <button type="button" className="btn btn-primary btn-sm" onClick={() => void captureAction("resume")}>继续补抓</button>

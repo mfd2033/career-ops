@@ -114,6 +114,14 @@
 .map-page .banner-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .map-page .progress { height: 4px; border-radius: 999px; background: var(--surface-hover); overflow: hidden; margin-top: 5px; max-width: 320px; }
 .map-page .progress i { display: block; height: 100%; border-radius: 999px; background: var(--mp-brand); transition: width 0.3s ease; }
+/* 批量补抓的预计耗时 / 预计结束时间：说明行在窄屏会隐藏，这行独立保留 */
+.map-page .banner-eta {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; margin-top: 3px;
+  font-size: 12px; line-height: 1.45; color: var(--muted);
+}
+.map-page .banner-eta .sep { color: var(--faint); }
+.map-page .banner-eta .val { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.map-page .banner-eta .val.is-strong { color: var(--brand-text); }
 
 /* ── 未配置高德：整页阻断 ─────────────────────────────────────────────── */
 .map-page .blocked-view { display: flex; flex: 1; min-height: 0; align-items: center; justify-content: center; padding: 24px; }

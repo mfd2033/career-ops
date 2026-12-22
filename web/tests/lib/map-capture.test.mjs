@@ -5,6 +5,8 @@ import {
   extractFromJobPosting,
   extractJsonLdBlocks,
   createCaptureManager,
+  formatCaptureDuration,
+  formatCaptureClock,
 } from "../../src/lib/map/map-capture.mjs";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -84,6 +86,96 @@ test("CaptureManager：去重、错误记录、暂停与续跑", async () => {
   assert.equal(done.errors[0].url, "https://x.test/bad");
   assert.deepEqual(calls, ["https://x.test/1", "https://x.test/bad", "https://x.test/2"]);
   assert.ok(done.finishedAt);
+});
+
+test("CaptureManager：按已完成任务估算剩余耗时与结束时间", async () => {
+  let nowMs = 1_700_000_000_000;
+  const resolvers = [];
+  const manager = createCaptureManager({
+    now: () => nowMs,
+    captureTask: () => new Promise((resolve) => {
+      resolvers.push(resolve);
+    }),
+  });
+  const tasks = [1, 2, 3, 4].map((i) => ({ url: `https://x.test/${i}` }));
+  const started = manager.start(tasks);
+  // 尚无完成任务可参考时不瞎估
+  assert.equal(started.avgTaskMs, null);
+  assert.equal(started.remainingMs, null);
+  assert.equal(started.etaAt, null);
+
+  nowMs += 4_000;
+  let snap = manager.status();
+  assert.equal(snap.elapsedMs, 4_000);
+  assert.equal(snap.avgTaskMs, null);
+  assert.equal(snap.remainingMs, null);
+
+  // 第一条耗时 10 秒，第二条开始
+  nowMs += 6_000;
+  resolvers[0]();
+  await tick();
+  await tick();
+  snap = manager.status();
+  assert.equal(snap.completed, 1);
+  assert.equal(snap.elapsedMs, 10_000);
+  assert.equal(snap.avgTaskMs, 10_000);
+  assert.equal(snap.remainingMs, 30_000);
+  assert.equal(snap.etaAt, new Date(nowMs + 30_000).toISOString());
+
+  // 第二条已跑 5 秒：剩余估算扣掉当前任务已耗部分
+  nowMs += 5_000;
+  snap = manager.status();
+  assert.equal(snap.elapsedMs, 15_000);
+  assert.equal(snap.remainingMs, 25_000);
+  assert.equal(snap.etaAt, new Date(nowMs + 25_000).toISOString());
+
+  // 暂停后不再给结束时间，剩余耗时按已完成任务平均耗时 × 剩余条数
+  manager.pause();
+  nowMs += 25_000;
+  resolvers[1]();
+  await tick();
+  await tick();
+  snap = manager.status();
+  assert.equal(snap.state, "paused");
+  assert.equal(snap.completed, 2);
+  assert.equal(snap.elapsedMs, 40_000);
+  assert.equal(snap.avgTaskMs, 20_000);
+  assert.equal(snap.remainingMs, 40_000);
+  assert.equal(snap.etaAt, null);
+
+  // 续跑全部完成后不再有剩余耗时或结束时间
+  manager.resume();
+  nowMs += 20_000;
+  resolvers[2]();
+  await tick();
+  await tick();
+  nowMs += 20_000;
+  resolvers[3]();
+  await tick();
+  await tick();
+  await tick();
+  snap = manager.status();
+  assert.equal(snap.state, "done");
+  assert.equal(snap.completed, 4);
+  assert.equal(snap.elapsedMs, 80_000);
+  assert.equal(snap.remainingMs, 0);
+  assert.equal(snap.etaAt, null);
+});
+
+test("formatCaptureDuration 与 formatCaptureClock", () => {
+  assert.equal(formatCaptureDuration(0), "0 秒");
+  assert.equal(formatCaptureDuration(4_000), "4 秒");
+  assert.equal(formatCaptureDuration(80_000), "1 分 20 秒");
+  assert.equal(formatCaptureDuration(120_000), "2 分钟");
+  assert.equal(formatCaptureDuration(232_000), "3 分 52 秒");
+  assert.equal(formatCaptureDuration(3_600_000), "1 小时");
+  assert.equal(formatCaptureDuration(3_900_000), "1 小时 5 分");
+
+  const now = new Date(2026, 11, 22, 14, 0, 0).getTime();
+  assert.equal(formatCaptureClock(new Date(2026, 11, 22, 14, 32, 0).toISOString(), now), "14:32");
+  assert.equal(formatCaptureClock(new Date(2026, 11, 23, 0, 15, 0).toISOString(), now), "次日 00:15");
+  assert.equal(formatCaptureClock(new Date(2026, 11, 24, 9, 5, 0).toISOString(), now), "12月24日 09:05");
+  assert.equal(formatCaptureClock("not-a-date", now), null);
 });
 
 test("CaptureManager.one 直接返回成功或失败", async () => {

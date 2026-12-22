@@ -61,10 +61,45 @@ export function extractJsonLdBlocks(html) {
 }
 
 /**
- * 任务管理器：同一时间只跑一个抓取任务；暂停在当前任务结束后生效；续跑从断点继续。
- * @param {{ captureTask: (task: any) => Promise<any> }} deps
+ * 把毫秒时长格式化成中文可读文本（秒 / 分秒 / 小时分）。
+ * 纯界面展示用，补抓估算与状态栏共用。
  */
-export function createCaptureManager({ captureTask } = {}) {
+export function formatCaptureDuration(ms) {
+  const totalSeconds = Math.max(0, Math.ceil(Number(ms || 0) / 1000));
+  if (totalSeconds < 60) return `${totalSeconds} 秒`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (totalMinutes < 60) return seconds ? `${totalMinutes} 分 ${seconds} 秒` : `${totalMinutes} 分钟`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes ? `${hours} 小时 ${minutes} 分` : `${hours} 小时`;
+}
+
+/**
+ * 把预计结束时间格式成本地时钟：当天 HH:mm，次日「次日 HH:mm」，更远显示日期。
+ * 无效时间返回 null，界面据此不显示。
+ */
+export function formatCaptureClock(etaIso, nowMs = Date.now()) {
+  const eta = new Date(etaIso);
+  if (Number.isNaN(eta.getTime())) return null;
+  const pad = (n) => String(n).padStart(2, "0");
+  const hm = `${pad(eta.getHours())}:${pad(eta.getMinutes())}`;
+  const now = new Date(nowMs);
+  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const etaDayStart = new Date(eta.getFullYear(), eta.getMonth(), eta.getDate()).getTime();
+  // 按本地日历日取整，避免夏令时 23/25 小时的日长影响判断
+  const diffDays = Math.round((etaDayStart - dayStart) / 86_400_000);
+  if (diffDays === 0) return hm;
+  if (diffDays === 1) return `次日 ${hm}`;
+  return `${eta.getMonth() + 1}月${eta.getDate()}日 ${hm}`;
+}
+
+/**
+ * 任务管理器：同一时间只跑一个抓取任务；暂停在当前任务结束后生效；续跑从断点继续。
+ * 记录每条任务实际耗时，用于估算剩余耗时与结束时间（可注入 now 便于测试）。
+ * @param {{ captureTask: (task: any) => Promise<any>, now?: () => number }} deps
+ */
+export function createCaptureManager({ captureTask, now = () => Date.now() } = {}) {
   if (typeof captureTask !== "function") throw new Error("captureTask required");
   let tasks = [];
   let index = 0;
@@ -76,18 +111,35 @@ export function createCaptureManager({ captureTask } = {}) {
   let startedAt = null;
   let finishedAt = null;
   const errors = [];
+  /** 已完成任务的实际耗时（毫秒），不含暂停等待时间 */
+  const taskDurations = [];
+  let currentStartedAt = null;
 
-  const snapshot = () => ({
-    state,
-    total: tasks.length,
-    completed: index,
-    succeeded,
-    failed,
-    current,
-    startedAt,
-    finishedAt,
-    errors: errors.slice(-10),
-  });
+  const snapshot = () => {
+    const nowMs = now();
+    const finishedElapsed = taskDurations.reduce((sum, ms) => sum + ms, 0);
+    const runningElapsed = currentStartedAt == null ? 0 : Math.max(0, nowMs - currentStartedAt);
+    const elapsedMs = finishedElapsed + runningElapsed;
+    const avgTaskMs = taskDurations.length ? Math.round(finishedElapsed / taskDurations.length) : null;
+    const remainingCount = Math.max(0, tasks.length - index);
+    const remainingMs = avgTaskMs == null ? null : Math.max(0, avgTaskMs * remainingCount - runningElapsed);
+    const etaAt = state === "running" && remainingMs != null ? new Date(nowMs + remainingMs).toISOString() : null;
+    return {
+      state,
+      total: tasks.length,
+      completed: index,
+      succeeded,
+      failed,
+      current,
+      startedAt,
+      finishedAt,
+      elapsedMs,
+      avgTaskMs,
+      remainingMs,
+      etaAt,
+      errors: errors.slice(-10),
+    };
+  };
 
   async function loop() {
     while (index < tasks.length) {
@@ -97,6 +149,7 @@ export function createCaptureManager({ captureTask } = {}) {
       }
       const task = tasks[index];
       current = { url: task.url, company: task.company || "", role: task.role || "", layer: task.layer || "" };
+      currentStartedAt = now();
       try {
         await captureTask(task);
         succeeded += 1;
@@ -104,11 +157,13 @@ export function createCaptureManager({ captureTask } = {}) {
         failed += 1;
         errors.push({ url: task.url, role: task.role || "", error: err instanceof Error ? err.message : String(err) });
       }
+      taskDurations.push(Math.max(0, now() - currentStartedAt));
+      currentStartedAt = null;
       index += 1;
       current = null;
     }
     state = "done";
-    finishedAt = new Date().toISOString();
+    finishedAt = new Date(now()).toISOString();
   }
 
   return {
@@ -126,9 +181,11 @@ export function createCaptureManager({ captureTask } = {}) {
       succeeded = 0;
       failed = 0;
       errors.length = 0;
+      taskDurations.length = 0;
+      currentStartedAt = null;
       finishedAt = null;
       pauseRequested = false;
-      startedAt = tasks.length ? new Date().toISOString() : null;
+      startedAt = tasks.length ? new Date(now()).toISOString() : null;
       state = tasks.length ? "running" : "done";
       if (tasks.length) void loop();
       return snapshot();
