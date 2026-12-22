@@ -424,10 +424,22 @@ export function MapView() {
     if (!soft) setLoading(true);
     try {
       const r = await fetch("/api/map/overview", { cache: "no-store" });
-      const data = (await r.json().catch(() => null)) as { jobs?: MapJob[]; config?: MapConfig; error?: string } | null;
+      const data = (await r.json().catch(() => null)) as {
+        jobs?: MapJob[];
+        poi?: Record<string, PoiInfo | null>;
+        config?: MapConfig;
+        error?: string;
+      } | null;
       if (!r.ok || !data) throw new Error(data?.error || `HTTP ${r.status}`);
       setConfig(data.config || null);
       setJobs(Array.isArray(data.jobs) ? data.jobs : []);
+      // 服务端已有 POI 缓存随总览一起下发，直接灌入本地状态；已缓存的键不再逐个请求。
+      // 本次会话刚解析出的结果放在后面，避免被较旧的服务端缓存覆盖。
+      const serverPoi =
+        data.poi && typeof data.poi === "object" && !Array.isArray(data.poi) ? data.poi : {};
+      const mergedPoi = { ...serverPoi, ...poiByKeyRef.current };
+      poiByKeyRef.current = mergedPoi;
+      setPoiByKey(mergedPoi);
       setLoadError(data.error || "");
       setUpdatedAt(clockNow());
     } catch {

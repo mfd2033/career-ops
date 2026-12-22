@@ -8,6 +8,10 @@ import {
   readMapLocations,
   putManualLocation,
   putAutoPoi,
+  putPoiNotFound,
+  isPoiNotFoundFresh,
+  poiCacheForClient,
+  POI_NOT_FOUND_TTL_MS,
   putFetchedLocation,
   getFetchedLocation,
   getManualLocation,
@@ -67,6 +71,47 @@ test("map locations：手动纠错、自动 POI、抓取缓存互不覆盖", () 
       s.fetched["x"] = { company: "a", location: "郑州", at: "t" };
     });
     assert.equal(readMapLocations(root).fetched.x.company, "a");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("poi 负缓存：写入、TTL 过期与下发给客户端的缓存视图", () => {
+  const root = tempRoot();
+  try {
+    putAutoPoi(root, "超聚变|郑州", {
+      poiId: "B1",
+      poiName: "超聚变数字技术有限公司",
+      address: "龙子湖",
+      district: "郑东新区",
+      city: "郑州市",
+      lng: 113.8,
+      lat: 34.82,
+    });
+    putPoiNotFound(root, "猎聘代招|郑州");
+    putPoiNotFound(root, "过期公司|郑州");
+    const now = Date.parse("2026-12-22T10:00:00Z");
+    updateMapLocations(root, (s) => {
+      s.poi["过期公司|郑州"].updatedAt = new Date(now - POI_NOT_FOUND_TTL_MS - 1).toISOString();
+    });
+    const store = readMapLocations(root);
+    assert.equal(isPoiNotFoundFresh(store.poi["猎聘代招|郑州"], now), true);
+    assert.equal(isPoiNotFoundFresh(store.poi["过期公司|郑州"], now), false);
+    assert.equal(isPoiNotFoundFresh(store.poi["超聚变|郑州"], now), false);
+
+    const view = poiCacheForClient(store, now);
+    assert.deepEqual(view["超聚变|郑州"], {
+      poiId: "B1",
+      name: "超聚变数字技术有限公司",
+      address: "龙子湖",
+      district: "郑东新区",
+      city: "郑州市",
+      lng: 113.8,
+      lat: 34.82,
+    });
+    // 有效负缓存下发 null，让前端视为已处理、不再进匹配队列；过期的不下发以便重试
+    assert.equal(view["猎聘代招|郑州"], null);
+    assert.equal("过期公司|郑州" in view, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

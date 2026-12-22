@@ -96,6 +96,59 @@ export function putAutoPoi(root, key, entry) {
   return record;
 }
 
+/** 自动 POI 负缓存有效期：查不到的公司 + 城市在 7 天内不再重复请求高德。 */
+export const POI_NOT_FOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 写入负缓存：同一键后续查询直接返回未找到，不消耗高德配额。 */
+export function putPoiNotFound(root, key, reason = "not_found") {
+  if (!key) return null;
+  const record = {
+    notFound: true,
+    reason: String(reason || "not_found"),
+    updatedAt: new Date().toISOString(),
+  };
+  updateMapLocations(root, (store) => {
+    store.poi[key] = record;
+  });
+  return record;
+}
+
+/** 负缓存是否仍在有效期内；缺 updatedAt 或时间无法解析时视为过期。 */
+export function isPoiNotFoundFresh(entry, now = Date.now()) {
+  if (!entry || entry.notFound !== true) return false;
+  const at = Date.parse(String(entry.updatedAt || ""));
+  return Number.isFinite(at) && now - at < POI_NOT_FOUND_TTL_MS;
+}
+
+/**
+ * 下发给地图页的服务端 POI 缓存：有效坐标映射为客户端形状，
+ * 有效负缓存记 null（前端视为已处理，不再进匹配队列），其余跳过。
+ */
+export function poiCacheForClient(store, now = Date.now()) {
+  const out = {};
+  const poi = store?.poi;
+  if (!poi || typeof poi !== "object") return out;
+  for (const [key, entry] of Object.entries(poi)) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.notFound === true) {
+      if (isPoiNotFoundFresh(entry, now)) out[key] = null;
+      continue;
+    }
+    const coord = validCoord(entry);
+    if (!coord) continue;
+    out[key] = {
+      poiId: String(entry.poiId ?? ""),
+      name: String(entry.poiName ?? entry.name ?? ""),
+      address: String(entry.address ?? ""),
+      district: String(entry.district ?? ""),
+      city: String(entry.city ?? ""),
+      lng: coord.lng,
+      lat: coord.lat,
+    };
+  }
+  return out;
+}
+
 export function putFetchedLocation(root, url, entry) {
   const key = locationKey(url);
   if (!key) return null;

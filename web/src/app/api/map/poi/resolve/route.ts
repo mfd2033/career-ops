@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { readMapKeys } from "@/lib/map/map-keys.mjs";
-import { readMapLocations, putAutoPoi, validCoord } from "@/lib/map/map-locations.mjs";
+import { readMapLocations, putAutoPoi, putPoiNotFound, isPoiNotFoundFresh, validCoord } from "@/lib/map/map-locations.mjs";
 import { cityFromLocation, poiKey } from "@/lib/map/map-core.mjs";
 import { searchPoi, amapErrorBody, AmapError } from "@/lib/map/amap.mjs";
 
@@ -42,6 +42,10 @@ export async function POST(req: NextRequest) {
       },
     });
   }
+  // 负缓存命中：TTL 内不重复请求高德 POI。
+  if (isPoiNotFoundFresh(cached)) {
+    return Response.json({ found: false, cached: true, reason: "not_found" });
+  }
 
   const { keys } = readMapKeys(root);
   try {
@@ -49,7 +53,10 @@ export async function POST(req: NextRequest) {
     const city = cityFromLocation(location);
     const candidates = await searchPoi({ webKey: keys.webKey, keyword, city, limit: 1 });
     const top = candidates[0];
-    if (!top) return Response.json({ found: false, reason: "not_found" });
+    if (!top) {
+      putPoiNotFound(root, key, "not_found");
+      return Response.json({ found: false, reason: "not_found" });
+    }
     putAutoPoi(root, key, {
       poiId: top.poiId,
       poiName: top.name,

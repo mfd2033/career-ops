@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMapOverview } from "../../src/lib/map/map-overview.mjs";
-import { putFetchedLocation, putManualLocation } from "../../src/lib/map/map-locations.mjs";
+import { putFetchedLocation, putManualLocation, putAutoPoi, putPoiNotFound } from "../../src/lib/map/map-locations.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../..");
@@ -104,6 +104,29 @@ test("buildMapOverview：新岗位口径与已申请地点优先级", () => {
     assert.equal(a105.manual.lng, 113.6);
     assert.equal(applied.find((j) => j.n === "101").reportNum, "101");
     assert.equal(applied.find((j) => j.n === "101").status, "Interview");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildMapOverview：返回下发给客户端的高德 POI 缓存", () => {
+  const root = makeRoot();
+  try {
+    putAutoPoi(root, "超聚变|郑州", {
+      poiId: "B1",
+      poiName: "超聚变数字技术有限公司",
+      address: "龙子湖",
+      district: "郑东新区",
+      city: "郑州市",
+      lng: 113.8,
+      lat: 34.82,
+    });
+    putPoiNotFound(root, "猎聘代招|郑州");
+    const { jobs, poi } = buildMapOverview(root, { now: NOW });
+    assert.deepEqual(jobs, []);
+    assert.equal(poi["超聚变|郑州"].name, "超聚变数字技术有限公司");
+    assert.equal(poi["超聚变|郑州"].lng, 113.8);
+    assert.equal(poi["猎聘代招|郑州"], null);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -16,7 +16,7 @@ import {
   postedDaysAgo,
   splitLocations,
 } from "./map-core.mjs";
-import { readMapLocations, getManualLocation } from "./map-locations.mjs";
+import { readMapLocations, getManualLocation, poiCacheForClient } from "./map-locations.mjs";
 
 export const MAP_NEW_WINDOW_DAYS = 30;
 const MAP_NEW_LIMIT = 1000;
@@ -216,7 +216,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
     });
   }
 
-  return { jobs, generatedAt: new Date(now).toISOString() };
+  return { jobs, poi: poiCacheForClient(store, now), generatedAt: new Date(now).toISOString() };
 }
 
 function manualToClient(manual) {

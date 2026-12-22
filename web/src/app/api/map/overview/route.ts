@@ -10,14 +10,18 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const root = careerOpsRoot();
   let jobs: unknown[] = [];
+  let poi: Record<string, unknown> = {};
   let error: string | undefined;
   try {
-    jobs = buildMapOverview(root, { days: 30 }).jobs;
+    const overview = buildMapOverview(root, { days: 30 });
+    jobs = overview.jobs;
+    poi = overview.poi;
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
   return Response.json({
     jobs,
+    poi,
     config: clientMapConfig(root),
     ...(error ? { error } : {}),
   });
