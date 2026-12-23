@@ -9,6 +9,7 @@ import {
   putManualLocation,
   putAutoPoi,
   putPoiNotFound,
+  deletePoiEntry,
   isPoiNotFoundFresh,
   poiCacheForClient,
   POI_NOT_FOUND_TTL_MS,
@@ -72,6 +73,9 @@ test("map locations：手动纠错、自动 POI、抓取缓存互不覆盖", () 
     assert.ok(getManualLocation(store, url));
     assert.equal(getFetchedLocation(store, url).location, "郑州");
     assert.equal(store.poi["超聚变|郑州"].poiName, "超聚变");
+    assert.equal(deletePoiEntry(root, "不存在|郑州"), false);
+    assert.equal(deletePoiEntry(root, "超聚变|郑州"), true);
+    assert.equal(readMapLocations(root).poi["超聚变|郑州"], undefined);
     updateMapLocations(root, (s) => {
       s.fetched["x"] = { company: "a", location: "郑州", at: "t" };
     });

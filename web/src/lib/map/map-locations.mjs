@@ -117,6 +117,19 @@ export function putPoiNotFound(root, key, reason = "not_found") {
   return record;
 }
 
+/** 删除单条 POI 缓存（含负缓存）；地址兜底成功后清掉旧的「按公司搜不到」占位。 */
+export function deletePoiEntry(root, key) {
+  if (!key) return false;
+  let removed = false;
+  updateMapLocations(root, (store) => {
+    if (store.poi && Object.prototype.hasOwnProperty.call(store.poi, key)) {
+      delete store.poi[key];
+      removed = true;
+    }
+  });
+  return removed;
+}
+
 /** 负缓存是否仍在有效期内；缺 updatedAt 或时间无法解析时视为过期。 */
 export function isPoiNotFoundFresh(entry, now = Date.now()) {
   if (!entry || entry.notFound !== true) return false;

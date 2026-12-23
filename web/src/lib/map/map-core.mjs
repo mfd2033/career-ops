@@ -128,6 +128,7 @@ export function extractLocationFromText(text) {
   const raw = String(text ?? "");
   if (!raw) return "";
   const lines = raw.split(/\r?\n/);
+  const candidates = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const match = line.match(LOCATION_LABEL_RE) || line.match(LOCATION_LINE_END_RE) || line.match(LOCATION_INLINE_RE);
@@ -143,9 +144,26 @@ export function extractLocationFromText(text) {
       const fullMatch = line.match(FULL_ADDRESS_INLINE_RE);
       if (fullMatch) value = cleanLocationValue(fullMatch[1]);
     }
-    if (value) return value;
+    if (value) candidates.push(value);
   }
-  return "";
+  if (!candidates.length) return "";
+  // 同一页可能同时有置顶的「工作地点：郑州」和正文的「工作地址：详细地址」；
+  // 取更具体的候选（门牌/楼宇优先，其次更长），避免只留下城市。
+  let best = candidates[0];
+  let bestScore = locationCandidateScore(best);
+  for (let i = 1; i < candidates.length; i += 1) {
+    const score = locationCandidateScore(candidates[i]);
+    if (score > bestScore) {
+      best = candidates[i];
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function locationCandidateScore(value) {
+  const text = String(value ?? "");
+  return (ADDRESS_DETAIL_RE.test(text) ? 10 : 0) + text.length;
 }
 
 // 猎聘等页面会把「城市-区县 + 公司名」的地址拼接多段，同一城市在文本里出现多次；
@@ -279,6 +297,28 @@ function normalizeCompanyName(raw) {
 export function poiKey(company, location) {
   const city = cityFromLocation(location) || String(location ?? "").trim();
   return `${String(company ?? "").trim().toLowerCase()}|${city.toLowerCase()}`;
+}
+
+/**
+ * 地点文本是否细到区县以下（街道、楼宇、园区或具体地标），足以单独拿去做 POI 搜索。
+ * 只有城市或「城市 · 区县」时返回 false —— 拿区县名搜高德只会落到区中心，不能当公司位置。
+ */
+export function hasDetailedAddress(location) {
+  const text = normalizeLocationText(location);
+  if (!text) return false;
+  if (ADDRESS_DETAIL_RE.test(text)) return true;
+  const city = cityFromLocation(text);
+  let rest = city && text.startsWith(city) ? text.slice(city.length) : text;
+  rest = rest.replace(/^[\s·\-—–]+/, "");
+  rest = rest.replace(/^[\u4e00-\u9fa5]{2,8}?(?:新区|开发区|高新区|区|县|市)/, "");
+  rest = rest.replace(/^[\s·\-—–]+/, "");
+  return rest.length >= 2 && /[\u4e00-\u9fa5A-Za-z0-9]/.test(rest);
+}
+
+/** 详细地址的独立 POI 缓存键：同公司不同办公地各存各的，不会互相覆盖。 */
+export function addressPoiKey(location) {
+  const text = normalizeLocationText(location);
+  return text ? `addr|${text.toLowerCase()}` : "";
 }
 
 /** 两点直线距离（km）。入参 {lng, lat}；非法返回 null。 */

@@ -18,6 +18,8 @@ import {
   countByLayer,
   isJobUnlocated,
   poiKey,
+  hasDetailedAddress,
+  addressPoiKey,
   postedDaysAgo,
   clusterPoints,
 } from "../../src/lib/map/map-core.mjs";
@@ -78,6 +80,13 @@ test("extractLocationFromText 识别标签下一行 / 行尾标签的原帖地�
       "职位描述 工作地点 \n 新郑市河南东微电子材料有限公司郑州航空港区新港大道与人民路交叉口智能终端手机产业园B区12号楼3楼\n 工作地点 公司信息 东微电子ORIENTAL MATERIALS M",
     ),
     "新郑市河南东微电子材料有限公司郑州航空港区新港大道与人民路交叉口智能终端手机产业园B区12号楼3楼",
+  );
+  // BOSS 详情页同时有置顶「工作地点: 郑州」和正文「工作地址」时，优先保留详细地址
+  assert.equal(
+    extractLocationFromText(
+      "工作地点: 郑州\n\n工商信息\n\n工作地址\n\n郑州管城回族区牧原集团\n\n点击查看地图",
+    ),
+    "郑州管城回族区牧原集团",
   );
   // 超过 40 字但没有门牌/楼宇信息的候选文本仍当噪声丢弃
   assert.equal(
@@ -253,6 +262,18 @@ test("poiKey 与 postedDaysAgo", () => {
   assert.equal(poiKey("超聚变", "郑东新区 · 龙子湖"), poiKey("超聚变", "郑州"));
   assert.equal(postedDaysAgo("2026-12-18", Date.parse("2026-12-21T10:00:00Z")), 3);
   assert.equal(postedDaysAgo("", Date.now()), 0);
+});
+
+test("hasDetailedAddress 与 addressPoiKey 区分城市/区县与详细地址", () => {
+  assert.equal(hasDetailedAddress("郑州"), false);
+  assert.equal(hasDetailedAddress("郑州 · 郑东新区"), false);
+  assert.equal(hasDetailedAddress("郑州 · 航空港区"), false);
+  assert.equal(hasDetailedAddress("郑州管城回族区牧原集团"), true);
+  assert.equal(hasDetailedAddress("郑州管城回族区牧原大厦1801"), true);
+  assert.equal(hasDetailedAddress("郑州金水区绿地原盛国际1号楼A座15楼6768室"), true);
+  assert.equal(hasDetailedAddress("郑州郑州银行"), true);
+  assert.equal(addressPoiKey("郑州管城回族区牧原集团"), "addr|郑州管城回族区牧原集团");
+  assert.equal(addressPoiKey("  "), "");
 });
 
 test("clusterPoints 低缩放聚合、放大后散开", () => {
