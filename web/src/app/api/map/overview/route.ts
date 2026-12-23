@@ -11,17 +11,20 @@ export async function GET() {
   const root = careerOpsRoot();
   let jobs: unknown[] = [];
   let poi: Record<string, unknown> = {};
+  let excluded: unknown[] = [];
   let error: string | undefined;
   try {
     const overview = buildMapOverview(root, { days: 30 });
     jobs = overview.jobs;
-    poi = overview.poi;
+    poi = overview.poi as Record<string, unknown>;
+    excluded = overview.excluded || [];
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
   return Response.json({
     jobs,
     poi,
+    excluded,
     config: clientMapConfig(root),
     ...(error ? { error } : {}),
   });

@@ -18,6 +18,9 @@ import {
   updateMapLocations,
   putLastCaptureRun,
   readLastCaptureRun,
+  putExcludedJob,
+  removeExcludedJob,
+  excludedJobsForClient,
 } from "../../src/lib/map/map-locations.mjs";
 import { AmapError, searchPoi, drivingRoute, testAmapKey, amapErrorBody } from "../../src/lib/map/amap.mjs";
 
@@ -109,6 +112,44 @@ test("上一轮补抓结果：与位置缓存互不覆盖，可整轮覆盖", ()
     assert.equal(putLastCaptureRun(root, null), null);
     assert.equal(putLastCaptureRun(root, { total: 3 }), null);
     assert.deepEqual(readLastCaptureRun(root), nextRun);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("移出地图：按归一化 URL 记录，与位置缓存互不覆盖，可恢复", () => {
+  const root = tempRoot();
+  try {
+    const url = "https://x.test/job/1?utm_source=feed";
+    const rec = putExcludedJob(root, { url, id: "new:https://x.test/job/1", layer: "new", company: "A", role: "前端" });
+    assert.equal(rec.key, "https://x.test/job/1");
+    assert.equal(rec.company, "A");
+    assert.equal(rec.layer, "new");
+    putFetchedLocation(root, url, { company: "A", location: "郑州", source: "bsk" });
+    putManualLocation(root, url, { location: "郑州 · 金水区", lng: 113.7, lat: 34.8 });
+    const store = readMapLocations(root);
+    assert.ok(store.excluded["https://x.test/job/1"]);
+    assert.ok(store.fetched["https://x.test/job/1"]);
+    assert.ok(store.manual["https://x.test/job/1"]);
+    assert.deepEqual(
+      excludedJobsForClient(store).map((r) => ({ key: r.key, company: r.company, role: r.role })),
+      [{ key: "https://x.test/job/1", company: "A", role: "前端" }],
+    );
+    // 无 URL 的岗位退回 job id
+    const byId = putExcludedJob(root, { url: "", id: "applied:42", company: "B", role: "后端" });
+    assert.equal(byId.key, "applied:42");
+    assert.equal(excludedJobsForClient(readMapLocations(root)).length, 2);
+    // 恢复只删指定项
+    assert.equal(removeExcludedJob(root, { url, id: "new:https://x.test/job/1" }), true);
+    assert.equal(removeExcludedJob(root, { url, id: "new:https://x.test/job/1" }), false);
+    assert.deepEqual(excludedJobsForClient(readMapLocations(root)).map((r) => r.key), ["applied:42"]);
+    // 缺 URL 与 id 时拒绝
+    assert.equal(putExcludedJob(root, { url: "", id: "" }), null);
+    // 读旧版没有 excluded 段的文件不报错
+    updateMapLocations(root, (s) => {
+      delete s.excluded;
+    });
+    assert.deepEqual(readMapLocations(root).excluded, {});
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

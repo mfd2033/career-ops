@@ -246,6 +246,10 @@ body:has(.map-page) .page-enter { isolation: auto; }
 .map-page .act-primary:hover { background: var(--surface-hover); color: var(--fg); }
 .map-page .act-eval { border-color: color-mix(in srgb, var(--mp-brand) 35%, var(--border)); background: var(--surface); color: var(--brand-text); }
 .map-page .act-eval:hover { background: var(--mp-brand-soft); color: var(--brand-text); }
+.map-page .act-remove { color: var(--muted); }
+.map-page .act-remove:hover { background: var(--surface-hover); color: var(--fg); }
+.map-page .act-restore { border-color: var(--border); background: var(--surface); color: var(--fg); }
+.map-page .act-restore:hover { background: var(--surface-hover); color: var(--fg); }
 .map-page .act-icon { width: 28px; padding: 0; }
 .map-page .act-spacer { flex: 1; }
 .map-page .select-wrap { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
@@ -290,6 +294,11 @@ body:has(.map-page) .page-enter { isolation: auto; }
 .map-page .u-role { margin-top: 1px; font-size: 13.5px; font-weight: 600; color: var(--fg); line-height: 1.4; }
 .map-page .u-meta { margin-top: 3px; font-size: 11.5px; color: var(--faint); display: flex; gap: 4px 6px; flex-wrap: wrap; align-items: center; }
 .map-page .u-actions { display: flex; align-items: center; gap: 4px; margin-top: 7px; }
+/* 人工移出地图折叠区：沿用未定位区样式，分隔线弱一档 */
+.map-page .removed { margin-top: 4px; padding-top: 6px; border-top-style: dashed; }
+.map-page .removed .u-card { opacity: 0.86; }
+.map-page .removed .u-co, .map-page .removed .u-role { color: var(--muted); }
+.map-page .removed .u-role { font-weight: 500; }
 
 /* 空态 / 骨架 */
 .map-page .empty-box {
@@ -499,6 +508,7 @@ body:has(.map-page) .page-enter { isolation: auto; }
   border-radius: 9px; transition: background-color 0.15s;
 }
 .map-page .result-row:hover { background: var(--surface-hover); }
+.map-page .result-row.is-removed { opacity: 0.72; }
 .map-page .result-main { min-width: 0; flex: 1; }
 .map-page .result-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .map-page .result-co { font-size: 12px; font-weight: 500; color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -509,6 +519,8 @@ body:has(.map-page) .page-enter { isolation: auto; }
 .map-page .result-detail .layer-tag { color: var(--faint); }
 .map-page .result-detail .sep { color: var(--faint); margin: 0 4px; }
 .map-page .result-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; padding-top: 14px; }
+.map-page .result-removed-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--faint); padding-right: 4px; white-space: nowrap; }
+.map-page .result-removed-tag .ic { width: 13px; height: 13px; }
 .map-page .badge-ok { --badge-fg: #15803d; --badge-bg: color-mix(in srgb, #16a34a 13%, transparent); --badge-dot: #16a34a; }
 .dark .map-page .badge-ok { --badge-fg: #4ade80; --badge-bg: color-mix(in srgb, #22c55e 16%, transparent); }
 .map-page .badge-fail { --badge-fg: #b91c1c; --badge-bg: color-mix(in srgb, #dc2626 11%, transparent); --badge-dot: #dc2626; }

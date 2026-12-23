@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMapOverview } from "../../src/lib/map/map-overview.mjs";
-import { putFetchedLocation, putManualLocation, putAutoPoi, putPoiNotFound } from "../../src/lib/map/map-locations.mjs";
+import { buildCaptureTasks } from "../../src/lib/map/capture-runtime.mjs";
+import { putFetchedLocation, putManualLocation, putAutoPoi, putPoiNotFound, putExcludedJob } from "../../src/lib/map/map-locations.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../..");
@@ -104,6 +105,47 @@ test("buildMapOverview：新岗位口径与已申请地点优先级", () => {
     assert.equal(a105.manual.lng, 113.6);
     assert.equal(applied.find((j) => j.n === "101").reportNum, "101");
     assert.equal(applied.find((j) => j.n === "101").status, "Interview");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildMapOverview 与 buildCaptureTasks：跳过人工移出地图的岗位", () => {
+  const root = makeRoot();
+  try {
+    fs.writeFileSync(
+      path.join(root, "data/scan-history.tsv"),
+      [
+        "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\tsalary",
+        "https://x.test/job/1\t2026-12-19\tbrowser-zhipin\t产品经理\t\tnew\t\t\t\t\t\t\t",
+        "https://x.test/job/2\t2026-12-18\tbrowser-liepin\t项目经理\t\tnew\t\t\t\t\t\t\t",
+      ].join("\n"),
+    );
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [产品, 项目]\n  negative: []\n");
+    fs.writeFileSync(path.join(root, "data/pipeline.md"), "");
+    fs.writeFileSync(
+      path.join(root, "data/applications.md"),
+      HEADER +
+        "| 101 | 2026-12-01 | 某公司 | — | 产品经理 | 3.0/5 | Applied | | ✅ | | | https://x.test/apply/101 | |\n",
+    );
+
+    const urlsOf = (list) => list.map((j) => j.url).sort();
+    const before = buildMapOverview(root, { now: NOW, days: 30 });
+    assert.deepEqual(urlsOf(before.jobs), [
+      "https://x.test/apply/101",
+      "https://x.test/job/1",
+      "https://x.test/job/2",
+    ]);
+    assert.deepEqual(before.excluded, []);
+    assert.deepEqual(urlsOf(buildCaptureTasks(root)), urlsOf(before.jobs));
+
+    putExcludedJob(root, { url: "https://x.test/job/1", id: "new:https://x.test/job/1", layer: "new", company: "", role: "产品经理" });
+    putExcludedJob(root, { url: "https://x.test/apply/101", id: "applied:101", layer: "applied", company: "某公司", role: "产品经理" });
+
+    const after = buildMapOverview(root, { now: NOW, days: 30 });
+    assert.deepEqual(urlsOf(after.jobs), ["https://x.test/job/2"]);
+    assert.deepEqual(after.excluded.map((r) => r.key).sort(), ["https://x.test/apply/101", "https://x.test/job/1"]);
+    assert.deepEqual(urlsOf(buildCaptureTasks(root)), ["https://x.test/job/2"]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

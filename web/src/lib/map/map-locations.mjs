@@ -1,4 +1,5 @@
-// 本地地图位置缓存：手动纠错（manual）、自动 POI 结果（poi）、原帖补抓结果（fetched）。
+// 本地地图位置缓存：手动纠错（manual）、自动 POI 结果（poi）、原帖补抓结果（fetched）、
+// 人工移出地图（excluded）。
 // 存 data/map-locations.json（data/* 已 gitignore）。所有写入都走同步读-改-写，
 // 在单进程事件循环内不会交错；不保存用户位置。
 
@@ -9,15 +10,15 @@ import { normalizeUrl } from "../core/url-key.mjs";
 export const MAP_LOCATIONS_REL = path.join("data", "map-locations.json");
 
 /**
- * @returns {{ version: number, manual: Record<string, any>, poi: Record<string, any>, fetched: Record<string, any>, lastCapture: any }}
+ * @returns {{ version: number, manual: Record<string, any>, poi: Record<string, any>, fetched: Record<string, any>, excluded: Record<string, any>, lastCapture: any }}
  */
 function emptyStore() {
-  return { version: 1, manual: {}, poi: {}, fetched: {}, lastCapture: null };
+  return { version: 1, manual: {}, poi: {}, fetched: {}, excluded: {}, lastCapture: null };
 }
 
 /**
  * @param {string} root
- * @returns {{ version: number, manual: Record<string, any>, poi: Record<string, any>, fetched: Record<string, any>, lastCapture: any }}
+ * @returns {{ version: number, manual: Record<string, any>, poi: Record<string, any>, fetched: Record<string, any>, excluded: Record<string, any>, lastCapture: any }}
  */
 export function readMapLocations(root) {
   try {
@@ -31,7 +32,7 @@ export function readMapLocations(root) {
 function normalizeStore(raw) {
   const base = emptyStore();
   if (!raw || typeof raw !== "object") return base;
-  for (const key of ["manual", "poi", "fetched"]) {
+  for (const key of ["manual", "poi", "fetched", "excluded"]) {
     if (raw[key] && typeof raw[key] === "object" && !Array.isArray(raw[key])) base[key] = { ...raw[key] };
   }
   if (raw.lastCapture && typeof raw.lastCapture === "object" && !Array.isArray(raw.lastCapture)) {
@@ -176,6 +177,64 @@ export function getFetchedLocation(store, url) {
 export function getManualLocation(store, url) {
   const key = locationKey(url);
   return key ? store.manual?.[key] ?? null : null;
+}
+
+/**
+ * 人工移出地图的键：优先用归一化 URL，没有 URL 的岗位退回自身 job id。
+ * 与 buildMapOverview / 客户端删除时使用的键保持一致。
+ */
+export function excludedJobKey(entry) {
+  const urlKey = locationKey(entry?.url);
+  return urlKey || String(entry?.id ?? "").trim();
+}
+
+/** 人工移出地图：写入 excluded 段，后续总览与自动补抓都会跳过。 */
+export function putExcludedJob(root, entry) {
+  const key = excludedJobKey(entry);
+  if (!key) return null;
+  const record = {
+    url: String(entry?.url ?? "").trim(),
+    id: String(entry?.id ?? "").trim(),
+    company: String(entry?.company ?? "").trim(),
+    role: String(entry?.role ?? "").trim(),
+    layer: entry?.layer === "new" ? "new" : "applied",
+    at: new Date().toISOString(),
+  };
+  updateMapLocations(root, (store) => {
+    store.excluded[key] = record;
+  });
+  return { key, ...record };
+}
+
+/** 恢复被移出的岗位；返回是否存在并已删除。 */
+export function removeExcludedJob(root, entry) {
+  const key = excludedJobKey(entry);
+  if (!key) return false;
+  let removed = false;
+  updateMapLocations(root, (store) => {
+    if (store.excluded[key]) {
+      delete store.excluded[key];
+      removed = true;
+    }
+  });
+  return removed;
+}
+
+/** 下发给地图页的已移出列表（包含键，便于前端匹配结果弹窗与恢复）。 */
+export function excludedJobsForClient(store) {
+  const excluded = store?.excluded;
+  if (!excluded || typeof excluded !== "object") return [];
+  return Object.entries(excluded)
+    .filter(([, record]) => record && typeof record === "object")
+    .map(([key, record]) => ({
+      key,
+      url: String(record.url ?? ""),
+      id: String(record.id ?? ""),
+      company: String(record.company ?? ""),
+      role: String(record.role ?? ""),
+      layer: record.layer === "new" ? "new" : "applied",
+      at: String(record.at ?? ""),
+    }));
 }
 
 /** 保存上一轮补抓结果（整轮字段 + 每条任务的成功/失败明细），覆盖旧的一轮。 */

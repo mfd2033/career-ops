@@ -16,7 +16,7 @@ import {
   postedDaysAgo,
   splitLocations,
 } from "./map-core.mjs";
-import { readMapLocations, getManualLocation, poiCacheForClient } from "./map-locations.mjs";
+import { readMapLocations, getManualLocation, poiCacheForClient, excludedJobsForClient } from "./map-locations.mjs";
 
 export const MAP_NEW_WINDOW_DAYS = 30;
 const MAP_NEW_LIMIT = 1000;
@@ -153,6 +153,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
   const portalsText = readSafe(root, "portals.yml");
   const apps = appsMd ? parseApplications(appsMd, root) : [];
   const store = readMapLocations(root);
+  const excluded = store.excluded || {};
   const scanLoc = scanHistoryLocations(scanHistoryText);
 
   const newOffers = collectNewOffers({ scanHistoryText, apps, pipelineText, portalsText, now, days });
@@ -162,13 +163,15 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
 
   for (const offer of newOffers) {
     const urlKey = normalizeUrl(offer.url);
+    const id = `new:${urlKey || offer.url}`;
+    // 人工判断原帖没有地点后移出的岗位：不再进地图、未定位计数与自动补抓。
+    if (excluded[urlKey || id]) continue;
     const fetched = urlKey ? store.fetched?.[urlKey] : null;
     const manual = urlKey ? getManualLocation(store, offer.url) : null;
     const companyRaw = String(fetched?.company || offer.company || "").trim();
     const company = companyRaw === "?" ? "" : companyRaw;
     const rawLocation = manual?.location || fetched?.location || offer.location || "";
     const locations = manual?.location ? [normalizeLocationText(manual.location)] : splitLocations(rawLocation);
-    const id = `new:${urlKey || offer.url}`;
     jobs.push({
       id,
       layer: "new",
@@ -187,6 +190,8 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
 
   for (const app of appliedRows) {
     const urlKey = normalizeUrl(app.url);
+    const id = `applied:${app.n}`;
+    if (excluded[urlKey || id]) continue;
     const fetched = urlKey ? store.fetched?.[urlKey] : null;
     const manual = urlKey ? getManualLocation(store, app.url) : null;
     const trackerLoc = normalizeLocationText(app.location || "");
@@ -198,7 +203,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
     const locations = manual?.location ? [normalizeLocationText(manual.location)] : splitLocations(rawLocation);
     const company = String(app.company && app.company !== "?" ? app.company : fetched?.company || "").trim();
     jobs.push({
-      id: `applied:${app.n}`,
+      id,
       layer: "applied",
       n: app.n,
       url: app.url || "",
@@ -216,7 +221,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
     });
   }
 
-  return { jobs, poi: poiCacheForClient(store, now), generatedAt: new Date(now).toISOString() };
+  return { jobs, poi: poiCacheForClient(store, now), excluded: excludedJobsForClient(store), generatedAt: new Date(now).toISOString() };
 }
 
 function manualToClient(manual) {

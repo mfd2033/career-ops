@@ -14,6 +14,7 @@ import {
   Crosshair,
   DownloadCloud,
   ExternalLink,
+  EyeOff,
   FileText,
   Info,
   ListChecks,
@@ -26,10 +27,12 @@ import {
   Pause,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   X,
 } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
+import { normalizeUrl } from "@/lib/core/url-key.mjs";
 import {
   ALL_STATUSES,
   DURATION_FILTERS,
@@ -162,6 +165,16 @@ type CaptureRun = {
   succeeded: number;
   failed: number;
   results: CaptureResultItem[];
+};
+
+type ExcludedJob = {
+  key: string;
+  url: string;
+  id: string;
+  company: string;
+  role: string;
+  layer: Layer;
+  at: string;
 };
 
 type CaptureResultTab = "fail" | "ok" | "all";
@@ -380,6 +393,8 @@ export function MapView() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [unlocatedOpen, setUnlocatedOpen] = useState(false);
+  const [removedOpen, setRemovedOpen] = useState(false);
+  const [excluded, setExcluded] = useState<ExcludedJob[]>([]);
   const [bannerDismissed, setBannerDismissed] = useState(false);
 
   const [origin, setOrigin] = useState<Origin | null>(null);
@@ -466,12 +481,14 @@ export function MapView() {
       const data = (await r.json().catch(() => null)) as {
         jobs?: MapJob[];
         poi?: Record<string, PoiInfo | null>;
+        excluded?: ExcludedJob[];
         config?: MapConfig;
         error?: string;
       } | null;
       if (!r.ok || !data) throw new Error(data?.error || `HTTP ${r.status}`);
       setConfig(data.config || null);
       setJobs(Array.isArray(data.jobs) ? data.jobs : []);
+      setExcluded(Array.isArray(data.excluded) ? data.excluded : []);
       // 服务端已有 POI 缓存随总览一起下发，直接灌入本地状态；已缓存的键不再逐个请求。
       // 本次会话刚解析出的结果放在后面，避免被较旧的服务端缓存覆盖。
       const serverPoi =
@@ -1081,6 +1098,81 @@ export function MapView() {
     setPickJob((cur) => (cur && cur.id === job.id ? null : cur));
   }, []);
 
+  /* ── 人工移出地图 / 恢复 ─────────────────────────────────────────────── */
+  const restoreExcluded = useCallback(
+    async (record: ExcludedJob) => {
+      try {
+        const r = await fetch("/api/map/excluded", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "restore", url: record.url || "", id: record.id || "" }),
+        });
+        if (!r.ok) {
+          showToast("恢复失败，请重试");
+          return;
+        }
+        await loadOverview(true);
+        showToast(`已恢复「${record.company || record.role || "岗位"}」`);
+      } catch {
+        showToast("恢复失败：网络异常");
+      }
+    },
+    [loadOverview, showToast],
+  );
+
+  const excludeJob = useCallback(
+    async (job: MapJob) => {
+      try {
+        const r = await fetch("/api/map/excluded", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "exclude",
+            url: job.url || "",
+            id: job.id,
+            company: job.company || "",
+            role: job.role || "",
+            layer: job.layer,
+          }),
+        });
+        const d = (await r.json().catch(() => null)) as { error?: string; excluded?: ExcludedJob } | null;
+        if (!r.ok || !d?.excluded) {
+          showToast(`移出失败：${d?.error || `HTTP ${r.status}`}`);
+          return;
+        }
+        const record = d.excluded;
+        removeJobLocally(job);
+        setExcluded((prev) => [...prev.filter((e) => e.key !== record.key), record]);
+        showToast("已移出地图，后续补抓会跳过", {
+          label: "撤销",
+          onClick: () => void restoreExcluded(record),
+        });
+      } catch {
+        showToast("移出失败：网络异常");
+      }
+    },
+    [removeJobLocally, restoreExcluded, showToast],
+  );
+
+  const excludeResultItem = useCallback(
+    (item: CaptureResultItem) => {
+      const urlKey = normalizeUrl(item.url) || "";
+      const existing = jobsRef.current.find((j) => normalizeUrl(j.url) === urlKey);
+      void excludeJob(
+        existing || {
+          id: `${item.layer}:${urlKey || item.url}`,
+          layer: item.layer === "new" ? "new" : "applied",
+          url: item.url,
+          company: item.company || "",
+          role: item.role || "",
+          location: item.location || "",
+          locations: item.location ? [item.location] : [],
+        },
+      );
+    },
+    [excludeJob],
+  );
+
   const addToPipeline = useCallback(async (job: MapJob): Promise<boolean> => {
     if (!/^https?:\/\//i.test(job.url || "")) return false;
     const offer = {
@@ -1504,6 +1596,11 @@ export function MapView() {
   const lastRun =
     capture.lastRun && capture.lastRun.total > 0 && Array.isArray(capture.lastRun.results) ? capture.lastRun : null;
   const lastRunFinishedText = lastRun?.finishedAt ? formatCaptureFinished(lastRun.finishedAt) : null;
+  const excludedKeySet = useMemo(() => new Set(excluded.map((e) => e.key)), [excluded]);
+  const isResultExcluded = (url: string) => {
+    const key = normalizeUrl(url);
+    return Boolean(key && excludedKeySet.has(key));
+  };
 
   const captureBanner = (() => {
     if (pickJob) {
@@ -1770,13 +1867,15 @@ export function MapView() {
             {rows.length === 0 && unlocatedJobs.length === 0 && !loadError ? (
               <div className="empty-box">
                 {!layers.new && !layers.applied ? <MapIcon className="ic" /> : <Search className="ic" />}
-                <div className="empty-title">{!layers.new && !layers.applied ? "两个图层都已关闭" : filtersOn ? "没有符合条件的岗位" : "暂时没有可定位的岗位"}</div>
+                <div className="empty-title">{!layers.new && !layers.applied ? "两个图层都已关闭" : filtersOn ? "没有符合条件的岗位" : excluded.length > 0 ? "当前没有在图的岗位" : "暂时没有可定位的岗位"}</div>
                 <div className="empty-desc">
                   {!layers.new && !layers.applied
                     ? "打开图层后，这里会显示附近的岗位。"
                     : filtersOn
                       ? "试试放宽驾车时长、切换时间窗，或清空搜索关键字。"
-                      : "近 7 天没有新岗位，也没有进行中的申请。可以切换时间窗或去探索页扫描。"}
+                      : excluded.length > 0
+                        ? `已移出 ${excluded.length} 条岗位，可在下方「已移出地图」里展开恢复。`
+                        : "近 7 天没有新岗位，也没有进行中的申请。可以切换时间窗或去探索页扫描。"}
                 </div>
                 <div className="empty-actions">
                   {!layers.new && !layers.applied ? (
@@ -1932,6 +2031,14 @@ export function MapView() {
                             <button type="button" className="act act-primary" disabled={fetching} onClick={() => void handleRefetchOne(job)}>
                               {fetching ? "补抓中…" : "补抓"}
                             </button>
+                            <button
+                              type="button"
+                              className="act act-remove"
+                              title="确认职位页没有任何地点信息后移出地图，后续补抓会跳过"
+                              onClick={() => void excludeJob(job)}
+                            >
+                              <EyeOff className="ic" />移出地图
+                            </button>
                             <span className="act-spacer" />
                             {isNew ? (
                               <>
@@ -1948,6 +2055,39 @@ export function MapView() {
                         </div>
                       );
                     })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {excluded.length > 0 ? (
+              <div className="unlocated removed">
+                <button type="button" className="unloc-toggle" aria-expanded={removedOpen} onClick={() => setRemovedOpen((v) => !v)}>
+                  <ChevronRight className="ic chev" />
+                  已移出地图 <span className="num" style={{ fontWeight: 500, color: "var(--faint)" }}>{excluded.length}</span>
+                  <span className="unloc-hint">{removedOpen ? "收起" : "不再自动补抓"}</span>
+                </button>
+                {removedOpen ? (
+                  <div className="unloc-list">
+                    {excluded.map((rec) => (
+                      <div className="u-card" key={rec.key} role="listitem">
+                        <div className="u-top">
+                          <span className="u-co">{rec.company || rec.role || "未命名岗位"}</span>
+                          <span className="badge badge-offmap">已移出</span>
+                        </div>
+                        <div className="u-role">{rec.role || "—"}</div>
+                        <div className="u-meta">{rec.layer === "new" ? "新岗位" : "已申请"} · 后续补抓不再包含</div>
+                        <div className="u-actions">
+                          <button type="button" className="act act-restore" onClick={() => void restoreExcluded(rec)}>
+                            <RotateCcw className="ic" />恢复
+                          </button>
+                          <span className="act-spacer" />
+                          {rec.url ? (
+                            <a className="act act-icon" href={rec.url} target="_blank" rel="noreferrer" aria-label="打开原帖" title="打开原帖"><ExternalLink className="ic" /></a>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 ) : null}
               </div>
@@ -2193,13 +2333,15 @@ export function MapView() {
                 <div className="result-empty">没有匹配的岗位</div>
               ) : resultRows.map((item, idx) => {
                 const layerLabel = item.layer === "new" ? "新岗位" : "已申请";
+                const removed = isResultExcluded(item.url);
                 if (item.ok) {
                   return (
-                    <div className="result-row" role="listitem" key={`${item.url}-${idx}`}>
+                    <div className={`result-row${removed ? " is-removed" : ""}`} role="listitem" key={`${item.url}-${idx}`}>
                       <div className="result-main">
                         <div className="result-top">
                           <span className="result-co">{item.company || "公司名待补抓"}</span>
                           <span className="badge badge-ok"><span className="dot" />已补抓</span>
+                          {removed ? <span className="badge badge-offmap">已移出</span> : null}
                         </div>
                         <div className="result-role">{item.role || "—"}</div>
                         <div className="result-detail">
@@ -2210,11 +2352,12 @@ export function MapView() {
                   );
                 }
                 return (
-                  <div className="result-row" role="listitem" key={`${item.url}-${idx}`}>
+                  <div className={`result-row${removed ? " is-removed" : ""}`} role="listitem" key={`${item.url}-${idx}`}>
                     <div className="result-main">
                       <div className="result-top">
                         <span className="result-co">{item.company || "公司名待补抓"}</span>
                         <span className="badge badge-fail"><span className="dot" />失败</span>
+                        {removed ? <span className="badge badge-offmap">已移出</span> : null}
                       </div>
                       <div className="result-role">{item.role || "—"}</div>
                       <div className="result-detail is-fail">
@@ -2222,31 +2365,45 @@ export function MapView() {
                       </div>
                     </div>
                     <div className="result-actions">
-                      <button
-                        type="button"
-                        className="act"
-                        onClick={() => {
-                          const job: MapJob = jobs.find((j) => j.url === item.url) || {
-                            id: `${item.layer}:${item.url}`,
-                            layer: item.layer === "new" ? "new" : "applied",
-                            url: item.url,
-                            company: item.company || "",
-                            role: item.role || "",
-                            location: item.location || "",
-                            locations: item.location ? [item.location] : [],
-                          };
-                          setResultModalOpen(false);
-                          openEditModal({
-                            mode: "fill",
-                            job,
-                            title: "补充地点",
-                            subtitle: `${job.company || "待补抓公司"} · ${job.role}`,
-                            initialKeyword: job.company || job.role,
-                          });
-                        }}
-                      >
-                        <MapPin className="ic" /><span className="act-text">补地点</span>
-                      </button>
+                      {removed ? (
+                        <span className="result-removed-tag"><EyeOff className="ic" />已移出地图</span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="act"
+                            title="确认职位页没有任何地点信息后移出地图，后续补抓会跳过"
+                            onClick={() => excludeResultItem(item)}
+                          >
+                            <EyeOff className="ic" /><span className="act-text">移出</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="act"
+                            onClick={() => {
+                              const job: MapJob = jobs.find((j) => j.url === item.url) || {
+                                id: `${item.layer}:${item.url}`,
+                                layer: item.layer === "new" ? "new" : "applied",
+                                url: item.url,
+                                company: item.company || "",
+                                role: item.role || "",
+                                location: item.location || "",
+                                locations: item.location ? [item.location] : [],
+                              };
+                              setResultModalOpen(false);
+                              openEditModal({
+                                mode: "fill",
+                                job,
+                                title: "补充地点",
+                                subtitle: `${job.company || "待补抓公司"} · ${job.role}`,
+                                initialKeyword: job.company || job.role,
+                              });
+                            }}
+                          >
+                            <MapPin className="ic" /><span className="act-text">补地点</span>
+                          </button>
+                        </>
+                      )}
                       <a className="act act-icon" href={item.url} target="_blank" rel="noreferrer" aria-label="打开原帖" title="打开原帖">
                         <ExternalLink className="ic" />
                       </a>
