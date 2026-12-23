@@ -1,0 +1,135 @@
+name: Actions 失败邮件通知
+
+# 任意被监控的 workflow 运行失败/超时后，通过 QQ 邮箱 SMTP 发送提醒邮件。
+# 邮箱地址与授权码只存放在仓库 Secrets，禁止写进仓库文件：
+#   MAIL_USERNAME    发件 QQ 邮箱
+#   MAIL_AUTH_CODE   QQ 邮箱 SMTP 授权码
+#   MAIL_TO          收件邮箱
+# 新增 workflow 时，把它的 name 补进下面的 workflows 列表，否则失败不会触发通知。
+on:
+  workflow_run:
+    workflows:
+      - Auto-triage scan output
+      - CodeQL Analysis
+      - Dependency Review
+      - Fork Release
+      - gfi-claims
+      - gh-events-feed
+      - Label PRs
+      - ledger-bot
+      - manifesto-guestbook
+      - No user data in PRs
+      - Plugin registry validate
+      - Release Please
+      - SBOM Generation
+      - signature-ci
+      - Close stale issues and PRs
+      - Tests
+      - Web CI
+      - Welcome
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  notify-failure:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' ||
+      github.event.workflow_run.conclusion == 'timed_out' ||
+      github.event.workflow_run.conclusion == 'startup_failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 收集失败任务
+        id: failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          # 详情接口失败不影响发信，正文会退回成查看运行链接。
+          FAILED_JOBS="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --json jobs \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.name)（\(.conclusion)）"' \
+            2>/dev/null || true)"
+          if [ -z "$FAILED_JOBS" ]; then
+            FAILED_JOBS="（未取到任务明细，请查看运行链接）"
+          fi
+          {
+            echo "failed_jobs<<EOF"
+            echo "$FAILED_JOBS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 发送失败通知邮件
+        env:
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_AUTH_CODE: ${{ secrets.MAIL_AUTH_CODE }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          EVENT_NAME: ${{ github.event.workflow_run.event }}
+          ACTOR_LOGIN: ${{ github.event.workflow_run.actor.login }}
+          HEAD_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
+          FAILED_JOBS: ${{ steps.failed.outputs.failed_jobs }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import smtplib
+          from email.message import EmailMessage
+
+          required = ["MAIL_USERNAME", "MAIL_AUTH_CODE", "MAIL_TO"]
+          missing = [name for name in required if not os.environ.get(name)]
+          if missing:
+              raise SystemExit(
+                  "缺少仓库 Secret：" + "、".join(missing)
+                  + "。请在 Settings → Secrets and variables → Actions 中配置后重试。"
+              )
+
+          username = os.environ["MAIL_USERNAME"]
+          auth_code = os.environ["MAIL_AUTH_CODE"]
+          recipient = os.environ["MAIL_TO"]
+
+          workflow_name = os.environ.get("WORKFLOW_NAME") or "未知工作流"
+          branch = os.environ.get("HEAD_BRANCH") or "无"
+          commit_sha = (os.environ.get("HEAD_SHA") or "")[:7] or "未知"
+          commit_message = (os.environ.get("HEAD_MESSAGE") or "").strip().splitlines()
+          conclusion = os.environ.get("RUN_CONCLUSION") or ""
+          failed_jobs = (os.environ.get("FAILED_JOBS") or "").strip() or "（未知）"
+
+          subject = f"GitHub Actions 失败：{workflow_name}（{branch}）"
+          lines = [
+              f"仓库：{os.environ.get('REPO', '')}",
+              f"工作流：{workflow_name}",
+              f"结果：{conclusion}",
+              f"分支：{branch}",
+              f"提交：{commit_sha} {commit_message[0] if commit_message else ''}".rstrip(),
+              f"触发方式：{os.environ.get('EVENT_NAME', '')}",
+              f"触发人：{os.environ.get('ACTOR_LOGIN', '')}",
+              f"运行编号：#{os.environ.get('RUN_NUMBER', '')}",
+              "",
+              "失败任务：",
+              failed_jobs,
+              "",
+              f"查看详情：{os.environ.get('RUN_URL', '')}",
+          ]
+
+          message = EmailMessage()
+          message["Subject"] = subject
+          message["From"] = username
+          message["To"] = recipient
+          message.set_content("\n".join(lines))
+
+          # QQ 邮箱 SMTP 使用 465 端口 SSL，登录密码填授权码。
+          with smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=30) as smtp:
+              smtp.login(username, auth_code)
+              smtp.send_message(message)
+          print("失败通知邮件已发送")
+          PY
