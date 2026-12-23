@@ -1,7 +1,19 @@
 // 批量补抓的纯逻辑：原帖元信息提取 + 可暂停/续跑的任务管理器。
 // 不直接碰 bsk / 网络，抓取函数由调用方注入，node:test 可直接测。
 
-import { extractCompanyFromJd, extractLocationFromText } from "./map-core.mjs";
+import { extractCompanyFromJd, extractLocationFromText, hasDetailedAddress } from "./map-core.mjs";
+
+/**
+ * 在「详情页横幅城市」与「正文提取地点」之间取值：详细地址（含街道/楼宇）优先，
+ * 两边都只有城市时保留横幅值，再退回正文值。
+ */
+export function pickCaptureLocation(rawLocation, extractedLocation) {
+  const raw = String(rawLocation ?? "").trim();
+  const extracted = String(extractedLocation ?? "").trim();
+  if (extracted && hasDetailedAddress(extracted)) return extracted;
+  if (raw && hasDetailedAddress(raw)) return raw;
+  return raw || extracted;
+}
 
 /**
  * 从原帖抓取结果里提取公司名与地点。

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMapOverview } from "../../src/lib/map/map-overview.mjs";
-import { buildCaptureTasks } from "../../src/lib/map/capture-runtime.mjs";
+import { buildCaptureTasks, LOCATION_CAPTURE_VERSION } from "../../src/lib/map/capture-runtime.mjs";
 import { putFetchedLocation, putManualLocation, putAutoPoi, putPoiNotFound, putExcludedJob } from "../../src/lib/map/map-locations.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -105,6 +105,41 @@ test("buildMapOverview：新岗位口径与已申请地点优先级", () => {
     assert.equal(a105.manual.lng, 113.6);
     assert.equal(applied.find((j) => j.n === "101").reportNum, "101");
     assert.equal(applied.find((j) => j.n === "101").status, "Interview");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildCaptureTasks：公司 POI 全部未命中的岗位与前端缺少地点口径一致", () => {
+  const root = makeRoot();
+  try {
+    fs.writeFileSync(
+      path.join(root, "data/scan-history.tsv"),
+      [
+        "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\tsalary",
+        "https://x.test/apply/101\t2026-12-01\tbrowser-zhaopin\t技术副总监\t\tadded\t郑州\t\t\t\t\t\t",
+      ].join("\n"),
+    );
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [技术]\n  negative: []\n");
+    fs.writeFileSync(path.join(root, "data/pipeline.md"), "");
+    fs.writeFileSync(
+      path.join(root, "data/applications.md"),
+      HEADER +
+        "| 101 | 2026-12-01 | 河南晨帆智能科技有限公司 | — | 技术副总监 | 2.5/5 | Applied | | ❌ | | | https://x.test/apply/101 | |\n",
+    );
+    putPoiNotFound(root, "河南晨帆智能科技有限公司|郑州");
+
+    // 缺地点口径命中（有城市但 POI 未命中）→ 进入补抓队列
+    assert.deepEqual(buildCaptureTasks(root).map((t) => t.url), ["https://x.test/apply/101"]);
+
+    // 已按当前提取版本补抓过、地点仍未变细 → 不再反复进队列
+    putFetchedLocation(root, "https://x.test/apply/101", {
+      company: "河南晨帆智能科技有限公司",
+      location: "郑州",
+      source: "bsk",
+      captureVersion: LOCATION_CAPTURE_VERSION,
+    });
+    assert.deepEqual(buildCaptureTasks(root), []);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

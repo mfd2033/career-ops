@@ -9,10 +9,20 @@ import {
   formatCaptureClock,
   formatCaptureFinished,
   formatCapturePeriod,
+  pickCaptureLocation,
 } from "../../src/lib/map/map-capture.mjs";
 import { normalizeLastCaptureRun } from "../../src/lib/map/capture-runtime.mjs";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test("pickCaptureLocation：正文详细地址优先于横幅城市", () => {
+  assert.equal(pickCaptureLocation("郑州", "郑州中原区国弘大厦B座17楼"), "郑州中原区国弘大厦B座17楼");
+  assert.equal(pickCaptureLocation("郑州", "郑州"), "郑州");
+  assert.equal(pickCaptureLocation("郑州", ""), "郑州");
+  assert.equal(pickCaptureLocation("", "郑州中原区国弘大厦B座17楼"), "郑州中原区国弘大厦B座17楼");
+  assert.equal(pickCaptureLocation("", ""), "");
+  assert.equal(pickCaptureLocation("郑州", "上海"), "郑州");
+});
 
 test("extractPostingMeta：新岗位提取公司与地点，已申请保留原公司", () => {
   const text = "公司名称：超聚变数字技术有限公司\n工作地点：郑州-郑东新区\n岗位职责：负责产品";

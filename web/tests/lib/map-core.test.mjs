@@ -17,7 +17,9 @@ import {
   filterVariants,
   countByLayer,
   isJobUnlocated,
+  isJobMissingForMap,
   poiKey,
+  poiKeysToReset,
   hasDetailedAddress,
   addressPoiKey,
   normalizeCityName,
@@ -312,6 +314,46 @@ test("poiKey 与 postedDaysAgo", () => {
   assert.equal(poiKey("超聚变", "郑东新区 · 龙子湖"), poiKey("超聚变", "郑州"));
   assert.equal(postedDaysAgo("2026-12-18", Date.parse("2026-12-21T10:00:00Z")), 3);
   assert.equal(postedDaysAgo("", Date.now()), 0);
+});
+
+test("isJobMissingForMap：POI 全部未命中也算缺少地点，找到 POI 后不再算缺", () => {
+  const job = { id: "applied:1", layer: "applied", company: "河南晨帆智能科技有限公司", location: "郑州" };
+  const variants = expandVariants([job]);
+  const key = poiKey(job.company, "郑州");
+  assert.equal(isJobUnlocated(job), false);
+  assert.equal(isJobMissingForMap(job, variants, {}), false);
+  assert.equal(isJobMissingForMap(job, variants, { [key]: null }), true);
+  assert.equal(isJobMissingForMap(job, variants, { [key]: { lng: 1, lat: 2 } }), false);
+  // 手动确认位置的岗位永不算缺少地点
+  const manualJob = { ...job, manual: { lng: 113.6, lat: 34.7, location: "郑州" } };
+  assert.equal(isJobMissingForMap(manualJob, expandVariants([manualJob]), { [key]: null }), false);
+});
+
+test("poiKeysToReset：地点变更或变为详细地址时清掉旧负缓存", () => {
+  const before = [
+    { id: "a", company: "河南晨帆智能科技有限公司", location: "郑州" },
+    { id: "b", company: "必谦科技", location: "郑州" },
+    { id: "c", company: "联奕科技股份有限公司", location: "郑州 · 中原区" },
+  ];
+  const after = [
+    { id: "a", company: "河南晨帆智能科技有限公司", location: "郑州中原区国弘大厦B座17楼" },
+    { id: "b", company: "必谦科技", location: "郑州" },
+    { id: "c", company: "联奕科技股份有限公司", location: "郑州 · 中原区" },
+  ];
+  const poi = {
+    [poiKey("河南晨帆智能科技有限公司", "郑州")]: null,
+    [poiKey("必谦科技", "郑州")]: null,
+    [poiKey("联奕科技股份有限公司", "郑州")]: { lng: 1, lat: 2 },
+  };
+  const keys = poiKeysToReset(before, after, poi);
+  assert.deepEqual(keys, [poiKey("河南晨帆智能科技有限公司", "郑州")]);
+});
+
+test("poiKeysToReset：已有详细地址时丢掉公司名负缓存以便走地址兜底", () => {
+  const jobs = [{ id: "a", company: "河南晨帆智能科技有限公司", location: "郑州中原区国弘大厦B座17楼" }];
+  const key = poiKey("河南晨帆智能科技有限公司", "郑州中原区国弘大厦B座17楼");
+  assert.deepEqual(poiKeysToReset([], jobs, { [key]: null }), [key]);
+  assert.deepEqual(poiKeysToReset([], jobs, { [key]: { lng: 1, lat: 2 } }), []);
 });
 
 test("hasDetailedAddress 与 addressPoiKey 区分城市/区县与详细地址", () => {

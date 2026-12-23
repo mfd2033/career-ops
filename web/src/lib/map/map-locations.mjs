@@ -177,6 +177,7 @@ export function putFetchedLocation(root, url, entry) {
     location: String(entry.location ?? "").trim(),
     source: String(entry.source ?? "").trim(),
     error: entry.error ? String(entry.error).slice(0, 200) : undefined,
+    captureVersion: Number(entry.captureVersion) || undefined,
     at: new Date().toISOString(),
   };
   updateMapLocations(root, (store) => {

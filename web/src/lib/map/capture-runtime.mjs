@@ -5,32 +5,63 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { buildMapOverview } from "./map-overview.mjs";
-import { putFetchedLocation, putLastCaptureRun } from "./map-locations.mjs";
-import { isJobUnlocated } from "./map-core.mjs";
-import { createCaptureManager, extractPostingMeta, extractFromJobPosting, extractJsonLdBlocks } from "./map-capture.mjs";
+import { putFetchedLocation, putLastCaptureRun, readMapLocations, locationKey } from "./map-locations.mjs";
+import { expandVariants, hasDetailedAddress, isJobMissingForMap, isJobUnlocated } from "./map-core.mjs";
+import {
+  createCaptureManager,
+  extractPostingMeta,
+  extractFromJobPosting,
+  extractJsonLdBlocks,
+  pickCaptureLocation,
+} from "./map-capture.mjs";
 import { isBskBoardUrl } from "../bsk-daemon.mjs";
 
 const CAPTURE_TIMEOUT_MS = 90_000;
 const FETCH_TIMEOUT_MS = 12_000;
+// 地点提取版本：升级提取规则后 +1，让旧城市级结果（如 BOSS 只存了「郑州」）再补抓一次。
+// 已按当前版本补抓过、地点仍未变细的岗位不再反复进队列，避免每次批量补抓都重试死循环。
+export const LOCATION_CAPTURE_VERSION = 2;
 const globalScope = globalThis;
 
-/** 待补抓任务：当前总览里缺少地点（或新岗位缺公司名）且有 URL 的岗位。 */
+/**
+ * 待补抓任务：与地图页「缺少地点」口径一致 —— 缺地点/公司名，或公司 POI 全部未命中。
+ * 后者仅对旧提取版本结果再补抓一次（详细地址可能落在正文里没读出来）。
+ */
 export function buildCaptureTasks(root) {
-  let jobs = [];
+  let overview = { jobs: [], poi: {} };
   try {
-    jobs = buildMapOverview(root, { days: 30 }).jobs;
+    overview = buildMapOverview(root, { days: 30 });
   } catch {
-    jobs = [];
+    overview = { jobs: [], poi: {} };
   }
-  return jobs
-    .filter((j) => isJobUnlocated(j) && /^https?:\/\//i.test(j.url || ""))
-    .map((j) => ({
-      url: j.url,
-      layer: j.layer,
-      company: j.company || "",
-      role: j.role || "",
-      location: j.location || "",
-    }));
+  const jobs = Array.isArray(overview.jobs) ? overview.jobs : [];
+  const variants = expandVariants(jobs);
+  let store = { fetched: {} };
+  try {
+    store = readMapLocations(root);
+  } catch {
+    store = { fetched: {} };
+  }
+  const tasks = [];
+  for (const job of jobs) {
+    if (!/^https?:\/\//i.test(job.url || "")) continue;
+    const baseMissing = isJobUnlocated(job);
+    const mapMissing = baseMissing || isJobMissingForMap(job, variants, overview.poi);
+    if (!mapMissing) continue;
+    if (!baseMissing) {
+      // 已有公司名和城市地点，只是 POI 没命中：仅当从未按当前版本补抓过时才再抓。
+      const fetched = store.fetched?.[locationKey(job.url)];
+      if (fetched && Number(fetched.captureVersion || 0) >= LOCATION_CAPTURE_VERSION) continue;
+    }
+    tasks.push({
+      url: job.url,
+      layer: job.layer,
+      company: job.company || "",
+      role: job.role || "",
+      location: job.location || "",
+    });
+  }
+  return tasks;
 }
 
 function runNodeJson(root, script, args, timeoutMs) {
@@ -133,7 +164,8 @@ export async function runCaptureTask(root, task) {
     role: task.role,
   });
   const company = meta.company || raw.company || String(task.company || "");
-  const location = raw.location || meta.location;
+  // raw.location 可能是详情页横幅城市（如 BOSS 的「郑州」），正文提取的详细地址更具体时优先。
+  const location = pickCaptureLocation(raw.location, meta.location);
   const layer = task.layer === "new" ? "new" : "applied";
   const missing = [];
   if (!location) missing.push("地点");
@@ -142,7 +174,7 @@ export async function runCaptureTask(root, task) {
     putFetchedLocation(root, url, { company, location, source, error: `原帖未提取到${missing.join("、")}` });
     throw new Error(`原帖未提取到${missing.join("、")}`);
   }
-  const record = putFetchedLocation(root, url, { company, location, source });
+  const record = putFetchedLocation(root, url, { company, location, source, captureVersion: LOCATION_CAPTURE_VERSION });
   return { company, location, source, record };
 }
 

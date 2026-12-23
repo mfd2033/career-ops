@@ -541,6 +541,43 @@ export function isJobUnlocated(job) {
   return false;
 }
 
+/**
+ * 「缺少地点」的完整口径（与地图页列表一致）：缺地点/公司名，或该岗位所有城市变体的
+ * 公司 POI 都被高德判为未命中。用于自动补抓任务，避免前端列为缺少地点却永远不进队列。
+ */
+export function isJobMissingForMap(job, variants, poiCache) {
+  if (isJobUnlocated(job)) return true;
+  const own = (Array.isArray(variants) ? variants : []).filter((v) => v && v.jobId === job.id && !v.manual);
+  if (!own.length || !String(job.company ?? "").trim()) return false;
+  const poi = poiCache && typeof poiCache === "object" ? poiCache : {};
+  const keys = new Set(own.map((v) => poiKey(job.company, v.location)));
+  return [...keys].every((k) => Object.prototype.hasOwnProperty.call(poi, k) && poi[k] === null);
+}
+
+/**
+ * 需要丢弃的过期 POI 负缓存键：
+ *  1) 岗位地点变了（补抓/人工改地点后）：旧地点查不到的负缓存不能继续挡住新地点；
+ *  2) 新地点细到街道/楼宇：按公司名查不到的旧缓存不能挡住地址兜底搜索。
+ */
+export function poiKeysToReset(prevJobs, nextJobs, poiCache) {
+  const poi = poiCache && typeof poiCache === "object" ? poiCache : {};
+  const prevById = new Map((Array.isArray(prevJobs) ? prevJobs : []).map((j) => [j && j.id, j]));
+  const out = new Set();
+  for (const job of Array.isArray(nextJobs) ? nextJobs : []) {
+    if (!job || !job.company) continue;
+    const prev = prevById.get(job.id);
+    if (prev && prev.location !== job.location) {
+      out.add(poiKey(job.company, prev.location));
+      out.add(poiKey(job.company, job.location));
+    }
+    if (hasDetailedAddress(job.location)) {
+      const key = poiKey(job.company, job.location);
+      if (Object.prototype.hasOwnProperty.call(poi, key) && poi[key] === null) out.add(key);
+    }
+  }
+  return [...out];
+}
+
 /** 对变体按当前筛选条件过滤：图层 + 新岗位时间窗 + 关键字 + 驾车时长。 */
 export function filterVariants(variants, filters) {
   const layers = filters.layers ?? { new: true, applied: true };

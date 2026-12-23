@@ -438,9 +438,81 @@
   }
 
   /**
-   * 从详情页 DOM 提取 JD 文本（标题+薪资+描述正文）。详情页专属锚点：
+   * 从任意文本中提取「工作地点/工作地址…」标签后的地点/详细地址。
+   * 智联详情页的「工作地点」卡片与内联 JD 正文是两块内容，正文提取不到地址，需要单独读。
+   * 同页出现多个候选时优先更具体的（街道/楼宇/园区），否则取更长的一条。
+   */
+  function extractWorkLocationFromText(text) {
+    const lines = String(text ?? "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const candidates = [];
+    const score = (v) => (/(路|街|大道|巷|号|栋|幢|座|楼|层|室|单元|园区|大厦|广场|中心|基地|产业园)/.test(v) ? 10 : 0) + v.length;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const m = line.match(/(?:工作地点|工作地址|办公地点|办公地址|上班地址|职位地点|职位地址)\s*[:：]?\s*(.*)$/);
+      if (!m) continue;
+      const rawValue = String(m[1] ?? "").trim();
+      let value = rawValue.replace(/^[\s:：·\-—–]+|[\s:：·\-—–]+$/g, "").replace(/\s+/g, " ").trim();
+      if (!value && !rawValue && i + 1 < lines.length) {
+        value = lines[i + 1].replace(/^[\s:：·\-—–]+|[\s:：·\-—–]+$/g, "").replace(/\s+/g, " ").trim();
+      }
+      if (!value || value.length < 2 || value.length > 60) continue;
+      if (/^(面议|不限|若干|查看地图|地图|展开|收起|公司信息|职位描述)$/.test(value)) continue;
+      candidates.push(value);
+    }
+    if (!candidates.length) return "";
+    let best = candidates[0];
+    for (const candidate of candidates.slice(1)) {
+      if (score(candidate) > score(best)) best = candidate;
+    }
+    return best;
+  }
+
+  /** 从详情页 DOM 读取「工作地点」区块的地点/地址（无独立稳定 class，按标签文本定位）。 */
+  function extractDetailLocation() {
+    if (typeof document === "undefined") return "";
+    const textOf = (el) => (el ? String(el.innerText || el.textContent || "").trim() : "");
+    const cardSelectors = [
+      '[class*="job-location"]',
+      '[class*="work-location"]',
+      '[class*="job-address"]',
+      '[class*="work-address"]',
+      '[class*="address-card"]',
+    ];
+    for (const sel of cardSelectors) {
+      const hit = extractWorkLocationFromText(textOf(document.querySelector(sel)));
+      if (hit) return hit;
+    }
+    const labelRe = /^(工作地点|工作地址|办公地点|办公地址|上班地址|职位地点|职位地址)\s*[:：]?$/;
+    let nodes = [];
+    try {
+      nodes = document.querySelectorAll("h1,h2,h3,h4,h5,dt,dd,div,span,p,section,li");
+    } catch {
+      nodes = [];
+    }
+    for (const el of nodes) {
+      const t = textOf(el);
+      if (!t || t.length > 24 || !labelRe.test(t)) continue;
+      const fromParent = extractWorkLocationFromText(textOf(el.parentElement));
+      if (fromParent) return fromParent;
+      let sib = el.nextElementSibling;
+      while (sib) {
+        const fromSib = extractWorkLocationFromText("工作地点：" + textOf(sib));
+        if (fromSib) return fromSib;
+        sib = sib.nextElementSibling;
+      }
+    }
+    const bodyText = textOf(document.body).slice(0, 20000);
+    return bodyText ? extractWorkLocationFromText(bodyText) : "";
+  }
+
+  /**
+   * 从详情页 DOM 提取 JD 文本（标题+薪资+地点+描述正文）。详情页专属锚点：
    * 标题 h1、薪资 SPAN.summary-planes__salary、正文 DIV.describtion-card
-   * （站点拼写 typo，照用）。城市从 positionList 按 number 匹配取 workCity。
+   * （站点拼写 typo，照用）。地点优先读页面「工作地点」区块，读不到再回退
+   * positionList 的 workCity（详情页常常没有列表状态，只剩城市或为空）。
    * 返回 {title,text}，text 为空表示提取失败。
    */
   function extractDetailJd() {
@@ -469,17 +541,18 @@
         }
       }
     }
-    // 城市：详情 URL /jobdetail/{number}.htm 的 number 与 positionList[].number 相同，
-    // 据此补城市文本（无独立稳定 class）。
-    let city = "";
-    const m = location.pathname.match(/\/jobdetail\/([^/]+)\.htm/i);
-    if (m) {
-      const p = getPositionList().find((x) => x && x.number === m[1]);
-      if (p && p.workCity) city = String(p.workCity).trim();
+    // 地点：优先页面「工作地点」卡片/地址；读不到再用 positionList 的 workCity 兜底。
+    let city = extractDetailLocation();
+    if (!city) {
+      const m = location.pathname.match(/\/jobdetail\/([^/]+)\.htm/i);
+      if (m) {
+        const p = getPositionList().find((x) => x && x.number === m[1]);
+        if (p && p.workCity) city = String(p.workCity).trim();
+      }
     }
     const parts = [title];
     if (price) parts.push(price);
-    if (city) parts.push(city);
+    if (city) parts.push("工作地点：" + city);
     if (desc) parts.push(desc);
     const text = parts.join("\n").trim().slice(0, 12000);
     return { title, text };
@@ -827,6 +900,7 @@
       module.exports = {
         ZHAOPIN_SITE, isDetailPath, cardIsList, cardUrl, currentActiveUrl,
         extractDetailJd, extractPosterName, extractListPaneJd,
+        extractWorkLocationFromText, extractDetailLocation,
         // url 缓存链路（缺缓存→补→重算），node 单测可直接驱动。
         getPositionList, refreshPositionList, ensureCardUrl, ensureUrlCache, setZpTransport,
         chatPositionFromKey,

@@ -48,8 +48,9 @@ import {
   formatDrivingMinutes,
   formatKm,
   haversineKm,
-  isJobUnlocated,
+  isJobMissingForMap,
   poiKey,
+  poiKeysToReset,
   prefilterNearby,
   routeCacheKey,
 } from "@/lib/map/map-core.mjs";
@@ -486,14 +487,18 @@ export function MapView() {
         error?: string;
       } | null;
       if (!r.ok || !data) throw new Error(data?.error || `HTTP ${r.status}`);
+      const prevJobs = jobsRef.current;
+      const nextJobs = Array.isArray(data.jobs) ? data.jobs : [];
       setConfig(data.config || null);
-      setJobs(Array.isArray(data.jobs) ? data.jobs : []);
+      setJobs(nextJobs);
       setExcluded(Array.isArray(data.excluded) ? data.excluded : []);
       // 服务端已有 POI 缓存随总览一起下发，直接灌入本地状态；已缓存的键不再逐个请求。
       // 本次会话刚解析出的结果放在后面，避免被较旧的服务端缓存覆盖。
       const serverPoi =
         data.poi && typeof data.poi === "object" && !Array.isArray(data.poi) ? data.poi : {};
       const mergedPoi = { ...serverPoi, ...poiByKeyRef.current };
+      // 补抓/改地点后旧地点/旧公司名负缓存作废，否则新详细地址会被旧 null 挡住、永远判缺地点。
+      for (const key of poiKeysToReset(prevJobs, nextJobs, mergedPoi)) delete mergedPoi[key];
       poiByKeyRef.current = mergedPoi;
       setPoiByKey(mergedPoi);
       setLoadError(data.error || "");
@@ -765,16 +770,7 @@ export function MapView() {
         const hay = [job.company, job.role, job.location, (job.locations || []).join(" "), job.source].filter(Boolean).join(" ").toLowerCase();
         if (!hay.includes(q)) continue;
       }
-      let missing = isJobUnlocated(job);
-      if (!missing) {
-        const own = baseVariants.filter((v) => v.jobId === job.id && !v.manual);
-        if (own.length > 0 && job.company) {
-          const keys = new Set(own.map((v) => poiKey(job.company, v.location)));
-          const allNotFound = [...keys].every((k) => has(poiByKey, k) && poiByKey[k] === null);
-          if (allNotFound) missing = true;
-        }
-      }
-      if (missing) out.push(job);
+      if (isJobMissingForMap(job, baseVariants, poiByKey)) out.push(job);
     }
     return out;
   }, [jobs, layers, windowDays, query, baseVariants, poiByKey]);

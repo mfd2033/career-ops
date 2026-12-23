@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-zhaopin.js")).href);
 // CJS 互操作: module.exports 对象即 default; 具名导出走 cjs-module-lexer 也能拿到。
-const { ZHAOPIN_SITE, isDetailPath, chatPositionFromKey } = mod.default ?? mod;
+const { ZHAOPIN_SITE, isDetailPath, chatPositionFromKey, extractWorkLocationFromText, extractDetailJd } = mod.default ?? mod;
 
 test("isDetailPath: /jobdetail/{id}.htm is a detail page", () => {
   assert.equal(isDetailPath("/jobdetail/CC445905420J40842265001.htm"), true);
@@ -138,4 +138,46 @@ test("chatPositionFromKey: 认不出职位链接 → null", () => {
   assert.equal(chatPositionFromKey(""), null);
   assert.equal(chatPositionFromKey("not json"), null);
   assert.equal(chatPositionFromKey(JSON.stringify({ href: "https://www.zhaopin.com/companydetail/x.htm" })), null);
+});
+
+test("extractWorkLocationFromText：读取「工作地点」标签后的详细地址", () => {
+  assert.equal(
+    extractWorkLocationFromText("技术副总监\n1.5-2万\n工作地点\n郑州中原区国弘大厦B座17楼\n职位描述"),
+    "郑州中原区国弘大厦B座17楼",
+  );
+  assert.equal(extractWorkLocationFromText("工作地点：郑州-中原区\n5-10年"), "郑州-中原区");
+  assert.equal(extractWorkLocationFromText("工作地点\n面议\n任职要求"), "");
+  assert.equal(extractWorkLocationFromText(""), "");
+});
+
+test("extractDetailJd：详情页带「工作地点」卡片时 JD 文本包含地点", () => {
+  const titleEl = { innerText: "技术副总监" };
+  const priceEl = { innerText: "1.5-2万" };
+  const descEl = { innerText: "岗位职责：" + "负责研发管理、架构设计与团队建设。".repeat(6) };
+  const locCard = { innerText: "工作地点\n郑州中原区国弘大厦B座17楼", textContent: "" };
+  const prevDocument = globalThis.document;
+  const prevLocation = globalThis.location;
+  globalThis.location = { pathname: "/jobdetail/CCL1485465150J40827850009.htm" };
+  globalThis.document = {
+    body: { innerText: "" },
+    querySelector(sel) {
+      if (sel === "h1") return titleEl;
+      if (sel.includes("summary-planes__salary")) return priceEl;
+      if (sel.includes("describtion-card")) return descEl;
+      if (sel.includes("job-location")) return locCard;
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+  };
+  try {
+    const jd = extractDetailJd();
+    assert.equal(jd.title, "技术副总监");
+    assert.match(jd.text, /^工作地点：郑州中原区国弘大厦B座17楼$/m);
+    assert.ok(jd.text.includes("岗位职责："));
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.location = prevLocation;
+  }
 });
