@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeUrl } from "../core/url-key.mjs";
+import { poiEntryMatchesKey } from "./map-core.mjs";
 
 export const MAP_LOCATIONS_REL = path.join("data", "map-locations.json");
 
@@ -153,6 +154,8 @@ export function poiCacheForClient(store, now = Date.now()) {
     }
     const coord = validCoord(entry);
     if (!coord) continue;
+    // 错城市、错公司的历史缓存不发给客户端，让它按新规则重新解析。
+    if (!poiEntryMatchesKey(key, entry)) continue;
     out[key] = {
       poiId: String(entry.poiId ?? ""),
       name: String(entry.poiName ?? entry.name ?? ""),

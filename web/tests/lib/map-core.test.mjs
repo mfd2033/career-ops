@@ -20,6 +20,12 @@ import {
   poiKey,
   hasDetailedAddress,
   addressPoiKey,
+  normalizeCityName,
+  cityMatches,
+  companyNameCore,
+  poiMatchesCompany,
+  pickCompanyPoi,
+  poiEntryMatchesKey,
   postedDaysAgo,
   clusterPoints,
 } from "../../src/lib/map/map-core.mjs";
@@ -44,10 +50,54 @@ test("splitLocations 拆分多城市并去重、过滤远程/不限", () => {
 
 test("cityFromLocation 推断城市名", () => {
   assert.equal(cityFromLocation("郑东新区 · 龙子湖"), "郑州");
+  assert.equal(cityFromLocation("郑州管城回族区月太软件园6楼"), "郑州");
+  assert.equal(cityFromLocation("经开区第二十二大街与航海东路交叉口"), "郑州");
   assert.equal(cityFromLocation("北京 · 海淀区"), "北京");
   assert.equal(cityFromLocation("西安 · 高新区"), "西安");
   assert.equal(cityFromLocation("上海 · 浦东新区"), "上海");
   assert.equal(cityFromLocation(""), "");
+});
+
+test("城市名规整与城市一致性校验", () => {
+  assert.equal(normalizeCityName("郑州市"), "郑州");
+  assert.equal(normalizeCityName(" 南宁市 "), "南宁");
+  assert.equal(cityMatches("郑州", "郑州市"), true);
+  assert.equal(cityMatches("郑州", "南宁市"), false);
+  assert.equal(cityMatches("郑州", ""), false);
+  assert.equal(cityMatches("", "南宁市"), true);
+});
+
+test("公司名相似度：挡住高德模糊搜索的无关结果", () => {
+  assert.equal(companyNameCore("南宁市烽昂科技有限公司"), "烽昂");
+  assert.equal(companyNameCore("金蝶软件（中国）有限公司郑州分公司"), "金蝶");
+  assert.equal(poiMatchesCompany("南宁市烽昂科技有限公司", "南宁市磊志电子科技有限公司"), false);
+  assert.equal(poiMatchesCompany("软语科技", "苏园·家宴(众意路店)"), false);
+  assert.equal(poiMatchesCompany("画方科技", "华方科技(公交站)"), false);
+  assert.equal(poiMatchesCompany("阿里云", "鸿雁开关/佛山照明"), false);
+  assert.equal(poiMatchesCompany("超聚变", "超聚变数字技术有限公司"), true);
+  assert.equal(poiMatchesCompany("金蝶软件（中国）有限公司郑州分公司", "金蝶软件郑州分公司"), true);
+  assert.equal(poiMatchesCompany("华为技术有限公司南京研究所", "华为南京研究所"), true);
+  assert.equal(poiMatchesCompany("中移集成", "中移系统集成有限公司"), true);
+});
+
+test("pickCompanyPoi 只取公司名匹配的候选", () => {
+  const candidates = [
+    { poiId: "N1", name: "南宁市磊志电子科技有限公司", city: "南宁市" },
+    { poiId: "Z1", name: "郑州昂灿网络科技有限公司", city: "郑州市" },
+  ];
+  assert.equal(pickCompanyPoi("南宁市烽昂科技有限公司", candidates), null);
+  assert.equal(pickCompanyPoi("郑州昂灿网络科技", candidates).poiId, "Z1");
+  assert.equal(pickCompanyPoi("郑州昂灿网络科技", []), null);
+});
+
+test("poiEntryMatchesKey 校验缓存键对应城市与公司", () => {
+  const poi = (poiName, city, lng = 113.7, lat = 34.77) => ({ poiName, city, lng, lat });
+  assert.equal(poiEntryMatchesKey("超聚变|郑州", poi("超聚变数字技术有限公司", "郑州市")), true);
+  assert.equal(poiEntryMatchesKey("南宁市烽昂科技有限公司|郑州", poi("南宁市磊志电子科技有限公司", "南宁市", 108.33, 22.86)), false);
+  assert.equal(poiEntryMatchesKey("软语科技|郑州", poi("苏园·家宴(众意路店)", "郑州市")), false);
+  assert.equal(poiEntryMatchesKey("addr|郑州管城回族区月太软件园6楼", poi("月太软件园", "郑州市")), true);
+  assert.equal(poiEntryMatchesKey("addr|郑州管城回族区月太软件园6楼", poi("月太软件园", "南宁市")), false);
+  assert.equal(poiEntryMatchesKey("南宁市烽昂科技有限公司|郑州", { poiName: "x", city: "郑州市", lng: "bad", lat: 34 }), false);
 });
 
 test("extractLocationFromText 识别显式标签", () => {

@@ -1,6 +1,8 @@
 // 高德 Web 服务代理的纯逻辑：POI 文本搜索、驾车路径规划与 Key 测试。
 // 统一由服务端调用；fetch 可注入，node:test 不访问网络。
 
+import { cityMatches } from "./map-core.mjs";
+
 export const AMAP_POI_URL = "https://restapi.amap.com/v3/place/text";
 export const AMAP_DRIVING_URL = "https://restapi.amap.com/v3/direction/driving";
 export const AMAP_GEOCODE_URL = "https://restapi.amap.com/v3/geocode/geo";
@@ -96,13 +98,29 @@ function poiToCandidate(p) {
 export async function searchPoi({ webKey, keyword, city, fetchImpl = fetch, limit = 5 }) {
   const q = String(keyword ?? "").trim();
   if (!q) return [];
+  const cityText = String(city ?? "").trim();
   const json = await amapGet(
     AMAP_POI_URL,
-    { key: webKey, keywords: q, city: city || "", offset: Math.min(10, Math.max(1, limit)), page: 1, extensions: "base", output: "JSON" },
+    {
+      key: webKey,
+      keywords: q,
+      city: cityText,
+      // 高德默认 citylimit=false，只把 city 当偏好；不传 true 会在本市无结果时跨城返回外地 POI。
+      citylimit: cityText ? "true" : "",
+      offset: Math.min(10, Math.max(1, limit)),
+      page: 1,
+      extensions: "base",
+      output: "JSON",
+    },
     fetchImpl,
   );
   const pois = Array.isArray(json.pois) ? json.pois : [];
-  return pois.map(poiToCandidate).filter(Boolean).slice(0, limit);
+  return pois
+    .map(poiToCandidate)
+    .filter(Boolean)
+    // 即使高德忽略 citylimit，也不接受其它城市的结果。
+    .filter((poi) => cityMatches(cityText, poi.city))
+    .slice(0, limit);
 }
 
 /**

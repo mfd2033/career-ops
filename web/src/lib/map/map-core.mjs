@@ -38,7 +38,7 @@ export const PREFILTER_LIMIT = 50;
 // 常见「区县名 → 所属城市」别名，补充 CITY_NAMES 只有城市名的情况。
 const DISTRICT_CITY_ALIASES = {
   郑东新区: "郑州", 高新区: "郑州", 金水区: "郑州", 二七区: "郑州", 管城区: "郑州",
-  中原区: "郑州", 惠济区: "郑州", 航空港区: "郑州", 中牟县: "郑州", 中牟: "郑州",
+  中原区: "郑州", 惠济区: "郑州", 航空港区: "郑州", 经开区: "郑州", 中牟县: "郑州", 中牟: "郑州",
   新郑市: "郑州", 荥阳市: "郑州", 新密市: "郑州", 登封市: "郑州",
   浦东新区: "上海", 徐汇区: "上海", 静安区: "上海", 海淀区: "北京", 朝阳区: "北京",
   南山区: "深圳", 福田区: "深圳", 宝安区: "深圳", 余杭区: "杭州", 滨江区: "杭州",
@@ -96,6 +96,105 @@ export function cityFromLocation(location) {
     return "";
   }
   return m ? m[1] : "";
+}
+
+const CITY_SUFFIX_RE = /(?:市|自治州|地区|盟)$/;
+
+/** 统一城市名写法：去空白与「市/自治州/地区/盟」后缀（郑州 / 郑州市 → 郑州）。 */
+export function normalizeCityName(city) {
+  return String(city ?? "").trim().replace(CITY_SUFFIX_RE, "");
+}
+
+/** 请求城市与返回城市是否为同一城市；未指定请求城市时不做限制。 */
+export function cityMatches(requested, actual) {
+  const want = normalizeCityName(requested);
+  if (!want) return true;
+  const got = normalizeCityName(actual);
+  return Boolean(got) && got === want;
+}
+
+// 公司名里反复出现的地域词，做 POI 名称比对前先剔除，避免「南宁市烽昂」被「南宁市」这类公共词带偏。
+const COMPANY_REGION_WORDS = [
+  "北京", "上海", "天津", "重庆", "深圳", "广州", "杭州", "南京", "武汉", "成都", "郑州", "西安",
+  "苏州", "厦门", "青岛", "大连", "合肥", "长沙", "福州", "济南", "宁波", "无锡", "佛山", "东莞",
+  "珠海", "昆明", "南昌", "贵阳", "南宁", "太原", "石家庄", "沈阳", "哈尔滨", "长春", "兰州",
+  "海口", "银川", "西宁", "乌鲁木齐", "呼和浩特", "拉萨", "常州", "徐州", "烟台", "温州", "嘉兴",
+  "绍兴", "南通", "泉州", "盐城", "漯河", "开封", "洛阳", "新乡", "安阳", "许昌", "平顶山",
+  "焦作", "信阳", "南阳", "周口", "商丘", "驻马店", "三门峡", "鹤壁", "濮阳", "济源",
+  "河南", "河北", "山东", "山西", "陕西", "江苏", "浙江", "安徽", "福建", "江西", "湖北", "湖南",
+  "广东", "广西", "海南", "四川", "贵州", "云南", "辽宁", "吉林", "黑龙江", "甘肃", "青海",
+  "宁夏", "新疆", "西藏", "内蒙古", "中国",
+];
+const COMPANY_LEGAL_SUFFIX_RE = /(?:股份有限公司|有限责任公司|有限公司|集团有限公司|集团|公司|分公司|子公司|办事处|代表处|研发中心|研究所|研究院|工作室|事务所|中心)$/;
+const COMPANY_INDUSTRY_SUFFIX_RE = /(?:网络信息科技|信息技术|信息科技|网络科技|电子科技|智能科技|数字科技|科技|技术|信息|网络|软件|智能|电子|实业|投资|管理|咨询|服务|人力资源|人才顾问|企服|数据|文化|传媒|商贸|贸易|电子商务|物流|医药|生物|食品|能源|环保|教育|金融|股份)$/;
+
+function normalizeCompanyPoiText(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[\s()（）[\]【】·.,，、\-_/|｜&]/g, "");
+}
+
+/** 提取公司名的品牌核心词：去括号附注、地域词、法人后缀与常见行业后缀。 */
+export function companyNameCore(company) {
+  let s = String(company ?? "").trim();
+  if (!s) return "";
+  s = s.replace(/[（(][^）)]*[）)]/g, "");
+  for (let round = 0; round < 4; round += 1) {
+    const prev = s;
+    s = s.replace(COMPANY_LEGAL_SUFFIX_RE, "").replace(COMPANY_INDUSTRY_SUFFIX_RE, "");
+    for (const region of COMPANY_REGION_WORDS) s = s.split(region).join("");
+    s = s.replace(/市/g, "");
+    if (s === prev) break;
+  }
+  return normalizeCompanyPoiText(s);
+}
+
+/**
+ * 公司名与高德 POI 名称是否像同一家：核心词包含，或共享至少一个二字片段。
+ * 用于挡住高德模糊搜索返回的无关结果（如「软语科技」匹配到「苏园·家宴」）。
+ */
+export function poiMatchesCompany(company, poiName) {
+  const core = companyNameCore(company);
+  const name = normalizeCompanyPoiText(poiName);
+  if (!core || !name) return false;
+  if (core.length === 1) return name.includes(core);
+  if (name.includes(core)) return true;
+  for (let i = 0; i + 1 < core.length; i += 1) {
+    if (name.includes(core.slice(i, i + 2))) return true;
+  }
+  return false;
+}
+
+/** 从候选 POI 里挑出与公司名匹配的第一条；都不匹配返回 null，避免把无关结果当公司地址。 */
+export function pickCompanyPoi(company, candidates) {
+  for (const candidate of Array.isArray(candidates) ? candidates : []) {
+    if (candidate && poiMatchesCompany(company, candidate.name)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * 校验 POI 缓存条目是否仍适合它的缓存键：
+ * 城市必须与键里的目标城市一致，公司条目还要求 POI 名与公司名相似。
+ * 负缓存与非法坐标由调用方处理，这里只判坐标有效后的内容。
+ */
+export function poiEntryMatchesKey(key, entry) {
+  if (!entry || typeof entry !== "object") return false;
+  const lng = Number(entry.lng);
+  const lat = Number(entry.lat);
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return false;
+  const rawKey = String(key ?? "");
+  if (rawKey.startsWith("addr|")) {
+    const wantCity = cityFromLocation(rawKey.slice(5));
+    return !wantCity || cityMatches(wantCity, entry.city);
+  }
+  const idx = rawKey.lastIndexOf("|");
+  if (idx <= 0) return false;
+  const company = rawKey.slice(0, idx);
+  const cityRaw = rawKey.slice(idx + 1).trim();
+  const wantCity = cityFromLocation(cityRaw) || (/^[\u4e00-\u9fa5]{2,5}$/.test(cityRaw) ? cityRaw : "");
+  if (wantCity && !cityMatches(wantCity, entry.city)) return false;
+  return poiMatchesCompany(company, String(entry.poiName ?? entry.name ?? ""));
 }
 
 const LOCATION_LABEL_PATTERN =

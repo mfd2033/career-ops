@@ -2,7 +2,15 @@ import { NextRequest } from "next/server";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { readMapKeys } from "@/lib/map/map-keys.mjs";
 import { readMapLocations, putAutoPoi, putPoiNotFound, deletePoiEntry, isPoiNotFoundFresh, validCoord } from "@/lib/map/map-locations.mjs";
-import { cityFromLocation, poiKey, hasDetailedAddress, addressPoiKey, normalizeLocationText } from "@/lib/map/map-core.mjs";
+import {
+  cityFromLocation,
+  poiKey,
+  hasDetailedAddress,
+  addressPoiKey,
+  normalizeLocationText,
+  poiEntryMatchesKey,
+  pickCompanyPoi,
+} from "@/lib/map/map-core.mjs";
 import { searchPoi, amapErrorBody, AmapError } from "@/lib/map/amap.mjs";
 
 export const runtime = "nodejs";
@@ -39,8 +47,17 @@ export async function POST(req: NextRequest) {
   const key = poiKey(keyword, location);
   const addrKey = hasDetailedAddress(location) ? addressPoiKey(location) : "";
   const store = readMapLocations(root);
-  const cached = store.poi?.[key];
-  const cachedAddr = addrKey ? store.poi?.[addrKey] : undefined;
+  let cached = store.poi?.[key];
+  // 历史缓存可能来自旧逻辑（跨城或公司名不匹配）：发现即清掉，按新规则重查。
+  if (cached && validCoord(cached) && !poiEntryMatchesKey(key, cached)) {
+    deletePoiEntry(root, key);
+    cached = undefined;
+  }
+  let cachedAddr = addrKey ? store.poi?.[addrKey] : undefined;
+  if (cachedAddr && validCoord(cachedAddr) && !poiEntryMatchesKey(addrKey, cachedAddr)) {
+    deletePoiEntry(root, addrKey);
+    cachedAddr = undefined;
+  }
   if (cached && validCoord(cached)) {
     return Response.json({ found: true, cached: true, matchedBy: "company", poi: poiPayload(cached) });
   }
@@ -62,7 +79,8 @@ export async function POST(req: NextRequest) {
     const city = cityFromLocation(location);
     // 旧的按公司负缓存仍有效且存在地址兜底时，跳过重复的公司请求，直接试地址。
     if (!isPoiNotFoundFresh(cached)) {
-      const top = (await searchPoi({ webKey: keys.webKey, keyword, city, limit: 1 }))[0];
+      const candidates = await searchPoi({ webKey: keys.webKey, keyword, city, limit: 5 });
+      const top = pickCompanyPoi(keyword, candidates);
       if (top) {
         putAutoPoi(root, key, {
           poiId: top.poiId,
@@ -78,7 +96,7 @@ export async function POST(req: NextRequest) {
     }
     if (addrKey) {
       const top = (await searchPoi({ webKey: keys.webKey, keyword: normalizeLocationText(location), city, limit: 1 }))[0];
-      if (top) {
+      if (top && poiEntryMatchesKey(addrKey, { ...top, poiName: top.name })) {
         // 清掉之前按公司名写下的「搜不到」占位，避免总览和客户端继续判未定位。
         if (cached?.notFound === true) deletePoiEntry(root, key);
         putAutoPoi(root, addrKey, {

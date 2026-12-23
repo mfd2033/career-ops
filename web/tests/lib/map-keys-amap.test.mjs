@@ -226,6 +226,52 @@ test("amap：POI 搜索与驾车解析", async () => {
   assert.equal(testRes.ok, true);
 });
 
+test("poi 缓存下发：过滤错城市与错公司的历史坏条目", () => {
+  const root = tempRoot();
+  try {
+    putAutoPoi(root, "超聚变|郑州", { poiName: "超聚变数字技术有限公司", city: "郑州市", lng: 113.8, lat: 34.82 });
+    putAutoPoi(root, "南宁市烽昂科技有限公司|郑州", {
+      poiName: "南宁市磊志电子科技有限公司",
+      city: "南宁市",
+      lng: 108.334466,
+      lat: 22.868988,
+    });
+    putAutoPoi(root, "软语科技|郑州", { poiName: "苏园·家宴(众意路店)", city: "郑州市", lng: 113.7, lat: 34.77 });
+    putAutoPoi(root, "addr|郑州管城回族区月太软件园6楼", { poiName: "月太软件园", city: "郑州市", lng: 113.7, lat: 34.75 });
+    putAutoPoi(root, "addr|郑州管城回族区另一栋楼", { poiName: "另一栋楼", city: "南宁市", lng: 108.3, lat: 22.8 });
+    const view = poiCacheForClient(readMapLocations(root));
+    assert.ok(view["超聚变|郑州"]);
+    assert.ok(view["addr|郑州管城回族区月太软件园6楼"]);
+    assert.equal("南宁市烽昂科技有限公司|郑州" in view, false);
+    assert.equal("软语科技|郑州" in view, false);
+    assert.equal("addr|郑州管城回族区另一栋楼" in view, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("amap：POI 搜索带 citylimit 并过滤跨城结果", async () => {
+  let seenUrl = "";
+  const fakeFetch = async (url) => {
+    seenUrl = url;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "1",
+        pois: [
+          { id: "N1", name: "南宁市磊志电子科技有限公司", address: "邕武路二塘西里112号", adname: "西乡塘区", cityname: "南宁市", pname: "广西壮族自治区", location: "108.334466,22.868988" },
+          { id: "Z1", name: "郑州昂灿网络科技有限公司", address: "郑汴路88号", adname: "管城回族区", cityname: "郑州市", pname: "河南省", location: "113.7,34.77" },
+        ],
+      }),
+    };
+  };
+  const pois = await searchPoi({ webKey: "k", keyword: "南宁市烽昂科技有限公司", city: "郑州", fetchImpl: fakeFetch });
+  assert.match(seenUrl, /[?&]citylimit=true(&|$)/);
+  assert.match(seenUrl, /[?&]city=(%E9%83%91%E5%B7%9E|郑州)(&|$)/);
+  assert.deepEqual(pois.map((p) => p.poiId), ["Z1"]);
+});
+
 test("amap：配额错误、网络异常与错误映射", async () => {
   const quotaFetch = async () => ({ ok: true, status: 200, json: async () => ({ status: "0", info: "CUQPS_HAS_EXCEEDED_THE_LIMIT", infocode: "10021" }) });
   await assert.rejects(
