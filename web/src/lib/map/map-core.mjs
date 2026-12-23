@@ -440,35 +440,37 @@ export function addressPoiKey(location) {
 }
 
 /**
- * 岗位 POI 查询键：公司+城市主键在前，地点细到街道/楼宇时附带地址兜底键。
- * 服务端按地址命中缓存时只写地址键，客户端只查主键会每次刷新都重复请求同一岗位。
+ * 岗位 POI 查询键，按优先级排列：地点细到街道/楼宇时详细地址键在前（地址比公司名
+ * 模糊匹配可靠，避免「天娱数科」搜到巩义的「杜甫天娱百货店」），查不到再退回公司键。
  */
 export function poiLookupKeys(company, location) {
   const keys = [];
-  if (String(company ?? "").trim() && String(location ?? "").trim()) {
-    keys.push(poiKey(company, location));
-  }
   if (hasDetailedAddress(location)) {
     const addrKey = addressPoiKey(location);
-    if (addrKey && !keys.includes(addrKey)) keys.push(addrKey);
+    if (addrKey) keys.push(addrKey);
+  }
+  if (String(company ?? "").trim() && String(location ?? "").trim()) {
+    const companyKey = poiKey(company, location);
+    if (!keys.includes(companyKey)) keys.push(companyKey);
   }
   return keys;
 }
 
 /**
- * 岗位 POI 缓存状态：found（任一键命中坐标）/ not_found（已查完所有可用兜底且全是负缓存）/
- * pending（仍需请求）。公司主键为负缓存但详细地址键尚未查过时，必须继续走地址兜底。
+ * 岗位 POI 缓存状态：按查询键优先级逐级判断。
+ * 任一高优先级键命中坐标即 found；高优先级键未查过就仍需 pending（即使公司旧缓存已命中，
+ * 也要先查过详细地址）；所有键都已有结果且均未命中才是 not_found。
  */
 export function poiLookupStatus(company, location, poiCache) {
   const keys = poiLookupKeys(company, location);
   if (!keys.length) return "none";
   const cache = poiCache && typeof poiCache === "object" ? poiCache : {};
   const hasKey = (k) => Object.prototype.hasOwnProperty.call(cache, k);
-  if (keys.some((k) => hasKey(k) && cache[k])) return "found";
-  const addrKey = keys.length > 1 ? keys[keys.length - 1] : "";
-  if (addrKey && !hasKey(addrKey)) return "pending";
-  if (keys.some((k) => hasKey(k))) return "not_found";
-  return "pending";
+  for (const key of keys) {
+    if (!hasKey(key)) return "pending";
+    if (cache[key]) return "found";
+  }
+  return "not_found";
 }
 
 /** 两点直线距离（km）。入参 {lng, lat}；非法返回 null。 */

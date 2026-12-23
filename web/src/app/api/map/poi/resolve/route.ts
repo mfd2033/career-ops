@@ -28,8 +28,9 @@ function poiPayload(cached: { poiId?: unknown; poiName?: unknown; address?: unkn
   };
 }
 
-// 自动 POI 匹配：先按公司名 + 地点推断城市搜索；搜不到且地点细到街道/楼宇时，
-// 改用详细地址搜索并按地址独立缓存，避免同公司不同办公地共用同一个 POI。
+// 自动 POI 匹配：地点细到街道/楼宇时优先按详细地址搜索（地址比公司名模糊匹配可靠），
+// 地址搜不到再退回按公司名 + 城市搜索；只有城市/区县时直接按公司名搜索。
+// 地址结果按地址独立缓存，避免同公司不同办公地共用同一个 POI。
 export async function POST(req: NextRequest) {
   let body: { company?: unknown; role?: unknown; location?: unknown };
   try {
@@ -58,17 +59,15 @@ export async function POST(req: NextRequest) {
     deletePoiEntry(root, addrKey);
     cachedAddr = undefined;
   }
-  if (cached && validCoord(cached)) {
-    return Response.json({ found: true, cached: true, matchedBy: "company", poi: poiPayload(cached) });
-  }
-  if (cachedAddr && validCoord(cachedAddr)) {
+  // 已缓存的详细地址结果最可靠，直接命中；旧的公司缓存命中也让位给地址。
+  if (addrKey && cachedAddr && validCoord(cachedAddr)) {
     if (cached?.notFound === true) deletePoiEntry(root, key);
     return Response.json({ found: true, cached: true, matchedBy: "address", poi: poiPayload(cachedAddr) });
   }
-  // 详细地址的负缓存仍有效：不重复请求高德。只有城市/区县时沿用原按公司负缓存逻辑。
-  if (isPoiNotFoundFresh(cachedAddr)) {
-    return Response.json({ found: false, cached: true, reason: "not_found" });
+  if (!addrKey && cached && validCoord(cached)) {
+    return Response.json({ found: true, cached: true, matchedBy: "company", poi: poiPayload(cached) });
   }
+  // 只有城市/区县时沿用原按公司负缓存逻辑；详细地址的负缓存留到地址阶段后处理。
   if (!addrKey && isPoiNotFoundFresh(cached)) {
     return Response.json({ found: false, cached: true, reason: "not_found" });
   }
@@ -77,24 +76,8 @@ export async function POST(req: NextRequest) {
   try {
     if (!keys.webKey) throw new AmapError("缺少 Web 服务 Key", { code: "map_keys_missing", status: 409 });
     const city = cityFromLocation(location);
-    // 旧的按公司负缓存仍有效且存在地址兜底时，跳过重复的公司请求，直接试地址。
-    if (!isPoiNotFoundFresh(cached)) {
-      const candidates = await searchPoi({ webKey: keys.webKey, keyword, city, limit: 5 });
-      const top = pickCompanyPoi(keyword, candidates);
-      if (top) {
-        putAutoPoi(root, key, {
-          poiId: top.poiId,
-          poiName: top.name,
-          address: top.address,
-          district: top.district,
-          city: top.city,
-          lng: top.lng,
-          lat: top.lat,
-        });
-        return Response.json({ found: true, cached: false, matchedBy: "company", poi: top });
-      }
-    }
-    if (addrKey) {
+    if (addrKey && !isPoiNotFoundFresh(cachedAddr)) {
+      // 地址负缓存无效/过期时先按详细地址搜索，命中即返回，不再受公司名模糊匹配干扰。
       const top = (await searchPoi({ webKey: keys.webKey, keyword: normalizeLocationText(location), city, limit: 1 }))[0];
       if (top && poiEntryMatchesKey(addrKey, { ...top, poiName: top.name })) {
         // 清掉之前按公司名写下的「搜不到」占位，避免总览和客户端继续判未定位。
@@ -110,9 +93,30 @@ export async function POST(req: NextRequest) {
         });
         return Response.json({ found: true, cached: false, matchedBy: "address", poi: top });
       }
+      putPoiNotFound(root, addrKey, "not_found");
     }
-    if (!isPoiNotFoundFresh(cached)) putPoiNotFound(root, key, "not_found");
-    if (addrKey) putPoiNotFound(root, addrKey, "not_found");
+    // 地址查不到（或负缓存仍有效）时退回按公司名匹配。
+    if (cached && validCoord(cached)) {
+      return Response.json({ found: true, cached: true, matchedBy: "company", poi: poiPayload(cached) });
+    }
+    if (isPoiNotFoundFresh(cached)) {
+      return Response.json({ found: false, cached: true, reason: "not_found" });
+    }
+    const candidates = await searchPoi({ webKey: keys.webKey, keyword, city, limit: 5 });
+    const top = pickCompanyPoi(keyword, candidates);
+    if (top) {
+      putAutoPoi(root, key, {
+        poiId: top.poiId,
+        poiName: top.name,
+        address: top.address,
+        district: top.district,
+        city: top.city,
+        lng: top.lng,
+        lat: top.lat,
+      });
+      return Response.json({ found: true, cached: false, matchedBy: "company", poi: top });
+    }
+    putPoiNotFound(root, key, "not_found");
     return Response.json({ found: false, reason: "not_found" });
   } catch (err) {
     const { status, body: errBody } = amapErrorBody(err);

@@ -391,16 +391,16 @@ test("hasDetailedAddress 与 addressPoiKey 区分城市/区县与详细地址", 
   assert.equal(addressPoiKey("  "), "");
 });
 
-test("poiLookupKeys 同时给出公司主键与详细地址兜底键", () => {
+test("poiLookupKeys 详细地址键优先，公司主键作为兜底", () => {
   assert.deepEqual(poiLookupKeys("必谦科技", "郑州金水区平安保险大厦郑州市经三路68号"), [
-    "必谦科技|郑州",
     "addr|郑州金水区平安保险大厦郑州市经三路68号",
+    "必谦科技|郑州",
   ]);
   assert.deepEqual(poiLookupKeys("必谦科技", "郑州 · 金水区"), ["必谦科技|郑州"]);
   assert.deepEqual(poiLookupKeys("", "郑州"), []);
 });
 
-test("poiLookupStatus 区分命中、未命中与待查（含地址兜底）", () => {
+test("poiLookupStatus 按键优先级区分命中、未命中与待查", () => {
   const company = "前锦网络信息技术（上海）有限公司";
   const shortLoc = "郑州";
   const shortKey = poiKey(company, shortLoc);
@@ -410,10 +410,30 @@ test("poiLookupStatus 区分命中、未命中与待查（含地址兜底）", (
   assert.equal(poiLookupStatus(company, shortLoc, {}), "pending");
   assert.equal(poiLookupStatus(company, shortLoc, { [shortKey]: null }), "not_found");
   assert.equal(poiLookupStatus(company, shortLoc, { [shortKey]: { lng: 1, lat: 2 } }), "found");
-  // 公司主键负缓存、地址键还没查过：必须继续走地址兜底
+  // 地址键未查过时即使公司负缓存也在，仍算待查（要走地址兜底）
   assert.equal(poiLookupStatus(company, addrLoc, { [companyKey]: null }), "pending");
   assert.equal(poiLookupStatus(company, addrLoc, { [addrKey]: { lng: 1, lat: 2 } }), "found");
   assert.equal(poiLookupStatus(company, addrLoc, { [companyKey]: null, [addrKey]: null }), "not_found");
+  // 公司旧缓存命中也不能跳过地址：地址键未查过仍待查，地址查不到后才退回公司命中
+  assert.equal(poiLookupStatus(company, addrLoc, { [companyKey]: { lng: 1, lat: 2 } }), "pending");
+  assert.equal(poiLookupStatus(company, addrLoc, { [addrKey]: null, [companyKey]: { lng: 1, lat: 2 } }), "found");
+});
+
+test("详细地址优先：公司旧 POI 命中时仍先解析地址，不被相似店名带偏", () => {
+  const company = "天娱数科";
+  const location = "郑州金水区UFO.WORK共享办公";
+  const companyKey = poiKey(company, location);
+  const addrKey = addressPoiKey(location);
+  const oldCompanyPoi = { poiName: "杜甫天娱百货店", city: "郑州市", district: "巩义市", lng: 112.99, lat: 34.74 };
+  assert.deepEqual(poiLookupKeys(company, location), [addrKey, companyKey]);
+  assert.equal(poiLookupStatus(company, location, { [companyKey]: oldCompanyPoi }), "pending");
+  assert.equal(
+    poiLookupStatus(company, location, {
+      [addrKey]: { poiName: "UFO.WORK共享办公", city: "郑州市", lng: 113.7, lat: 34.77 },
+      [companyKey]: oldCompanyPoi,
+    }),
+    "found",
+  );
 });
 
 test("clusterPoints 低缩放聚合、放大后散开", () => {
