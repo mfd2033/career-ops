@@ -124,6 +124,27 @@ try {
     fail(`normalizeJd duplicate banner => ${JSON.stringify(alreadyThere.text)}`);
   }
 
+  // 本岗公司与城市（BOSS 详情横幅）也必须置顶成带显式标签的事实；
+  // 地图补抓的地点 / 公司提取依赖「公司名称：」「工作地点：」标签。
+  const withFacts = normalizeJd(
+    {
+      heading: '产品研发',
+      salary: '面议',
+      company: '中讯邮电咨询设计院',
+      location: '郑州',
+      text: '入职公司：中讯邮电咨询设计院郑州 在校/应届\n职位直聘描述',
+    },
+    'https://x/1',
+  );
+  if (
+    withFacts.text ===
+    'Title: 产品研发\nAdvertised salary: 面议\n公司名称: 中讯邮电咨询设计院\n工作地点: 郑州\n\n入职公司：中讯邮电咨询设计院郑州 在校/应届\n职位直聘描述'
+  ) {
+    pass('normalizeJd puts extracted company + location above the body with explicit labels');
+  } else {
+    fail(`normalizeJd company/location banner => ${JSON.stringify(withFacts)}`);
+  }
+
   // normalizeListing — resolve relatives, drop nav/short labels, dedup, cap
   const anchors = [
     { href: '/jobs/1', label: 'Staff Engineer' },

@@ -172,6 +172,16 @@ const READ_DOM_JS = `(() => {
     const nb = document.querySelector('.name-box');
     if (nb) salary = extractSalaryFromText(nb.innerText || '');
   }
+  // BOSS 详情横幅（含校招详情页）：城市是独立的 .text-city 节点，公司放在 .brand-name
+  // （文本带「入职公司：」前缀）。innerText 会把两者粘成「入职公司：XX设计院郑州」，
+  // 既没有「工作地点：」标签，也会把城市和「在校/应届」混进公司名，所以定点读取。
+  const isZhipin = /(^|\\.)zhipin\\.com$/i.test(location.hostname);
+  const company = isZhipin
+    ? pickText(['.job-banner .brand-name', '.job-banner .company-name', '.job-banner .job-co-name', '.job-banner .company-info .name']).replace(/^入职公司[:：]/, '').trim()
+    : '';
+  const jobLocation = isZhipin
+    ? pickText(['.job-banner .text-city', '.job-primary .text-city', '.job-banner .job-area', '.job-primary .job-area'])
+    : '';
   // Prefer a semantic container, then a Chinese board's job-body class, then body.
   // 前程无忧详情页（2026-12-23）：「工作地址」与 .job-detail 是同级区块，都在 .lft-content 里；
   // 通用 root 会先命中只包住职位描述的 .job-detail，把工作地址整块漏掉。本站在详情页优先取 .lft-content。
@@ -272,7 +282,7 @@ const READ_DOM_JS = `(() => {
       })
       .filter(Boolean);
   } catch (e) { /* 埋点属性格式变化不能拖垮整页读取 */ }
-  return JSON.stringify({ title: title || heading, heading, salary, text, anchors: anchors.concat(synth, job51), url: location.href });
+  return JSON.stringify({ title: title || heading, heading, salary, company, location: jobLocation, text, anchors: anchors.concat(synth, job51), url: location.href });
 })()`;
 
 // ── bsk plumbing ─────────────────────────────────────────────────────────

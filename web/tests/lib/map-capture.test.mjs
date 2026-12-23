@@ -23,6 +23,20 @@ test("extractPostingMeta：新岗位提取公司与地点，已申请保留原�
   assert.match(a.location, /北京市海淀区/);
 });
 
+test("extractPostingMeta：BOSS 校招详情页把横幅城市与入职公司转成显式标签后可提取", () => {
+  const text = [
+    "Title: 产品研发",
+    "Advertised salary: 面议",
+    "公司名称: 中讯邮电咨询设计院",
+    "工作地点: 郑州",
+    "",
+    "入职公司：中讯邮电咨询设计院郑州 在校/应届",
+    "职位直聘描述",
+  ].join("\n");
+  const meta = extractPostingMeta({ text, title: "产品研发", layer: "new", company: "", role: "产品研发" });
+  assert.deepEqual(meta, { company: "中讯邮电咨询设计院", location: "郑州" });
+});
+
 test("extractFromJobPosting 与 extractJsonLdBlocks", () => {
   const ld = {
     "@context": "https://schema.org",

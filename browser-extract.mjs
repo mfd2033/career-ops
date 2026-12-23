@@ -91,16 +91,22 @@ export function compactText(s, cap = JD_TEXT_CAP) {
  * **是否以它开头**：任何「正文里出现过」式的 contains 都会被右侧推荐位里「别的
  * 岗位」撞掉——#1217 的正文后段就有推荐位别的职位的 20-30k/25-40k，拿它去重会让
  * 本岗事实又被吞掉一次。
- * @param {{ title?: string, heading?: string, salary?: string, text?: string }} raw
+ * @param {{ title?: string, heading?: string, salary?: string, company?: string, location?: string, text?: string }} raw
  * @param {string} finalUrl
  */
 export function normalizeJd(raw, finalUrl, textCap = JD_TEXT_CAP) {
   const heading = compactText(raw?.heading || '', 300);
   const salary = compactText(raw?.salary || '', 120);
+  const company = compactText(raw?.company || '', 120);
+  const location = compactText(raw?.location || '', 120);
   const body = compactText(raw?.text || '', textCap);
   const banner = [];
   if (heading && !body.startsWith(heading)) banner.push(`Title: ${heading}`);
   if (salary && !body.startsWith(salary)) banner.push(`Advertised salary: ${salary}`);
+  // 详情横幅里的公司与城市常不带「工作地点：」标签（BOSS 校招页的城市甚至与入职公司
+  // 拼在一行），统一补成显式标签，评估与地图补抓才能直接取到本岗事实。
+  if (company) banner.push(`公司名称: ${company}`);
+  if (location) banner.push(`工作地点: ${location}`);
   const text = banner.length ? compactText(`${banner.join('\n')}\n\n${body}`, textCap) : body;
   return {
     url: finalUrl,
