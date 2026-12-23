@@ -29,6 +29,8 @@ import {
   companyNameCore,
   poiMatchesCompany,
   pickCompanyPoi,
+  poiMatchesAddress,
+  pickAddressPoi,
   poiEntryMatchesKey,
   postedDaysAgo,
   clusterPoints,
@@ -86,6 +88,33 @@ test("公司名相似度：挡住高德模糊搜索的无关结果", () => {
   assert.equal(poiMatchesCompany("金蝶软件（中国）有限公司郑州分公司", "金蝶软件郑州分公司"), true);
   assert.equal(poiMatchesCompany("华为技术有限公司南京研究所", "华为南京研究所"), true);
   assert.equal(poiMatchesCompany("中移集成", "中移系统集成有限公司"), true);
+  // 只共享通用经营词或品牌片段不能算同一家（德佑洗护店、河南一建投资发展、知名度服饰店）
+  assert.equal(poiMatchesCompany("Deeyeo德佑", "德佑洗护旗舰店"), false);
+  assert.equal(poiMatchesCompany("河南双汇投资发展股份有限公司", "河南一建投资发展有限公司"), false);
+  assert.equal(poiMatchesCompany("某知名计算机软件上市公司", "知名度服饰店"), false);
+  assert.equal(poiMatchesCompany("上海同与企业管理", "润泽广通企业管理"), false);
+});
+
+test("poiMatchesAddress 校验详细地址与 POI 是否同一处", () => {
+  const poi = (name, address, city = "郑州市") => ({ name, address, city });
+  assert.equal(poiMatchesAddress("郑州二七区锦绣商务大厦13楼", poi("锦绣商务大厦", "金沙江路188号")), true);
+  assert.equal(poiMatchesAddress("郑州金水区招商银行大厦19层1906", poi("招商银行大厦", "经三路68号")), true);
+  assert.equal(poiMatchesAddress("郑州中原区郑州天健湖大数据产业园二期10号楼", poi("郑州天健湖大数据产业园二期", "枫香街与雪兰路交叉口西南角")), true);
+  // 高德首条无关结果：同名店铺/银行/别家公司/错楼栋/错座/错门牌
+  assert.equal(poiMatchesAddress("郑州管城回族区云广大厦河南农商", poi("河南农商银行(郑州管城支行)", "西大街126-1号")), false);
+  assert.equal(poiMatchesAddress("郑州金水区华为技术有限公司郑州办事处1", poi("郑州高华信息技术有限公司", "大学科技园西区1号南配楼")), false);
+  assert.equal(poiMatchesAddress("郑州二七区盛世经纬B座5楼艾瑞奇", poi("郑州艾瑞奇商贸有限公司", "陇海路兴华北街向北200米IU酒店5楼")), false);
+  assert.equal(poiMatchesAddress("郑州中原区河南省国家大学科技园东区12号楼3层", poi("河南省国家大学科技园东区18号楼B座", "河南省国家大学科技园东区18号楼")), false);
+  assert.equal(poiMatchesAddress("郑州金水区绿地原盛国际1号楼A座15楼6768室", poi("绿地·原盛国际6号楼A座", "金水路49号东南方向92米")), false);
+  assert.equal(poiMatchesAddress("郑州金水区绿地原盛国际1号楼A座15楼6768室", poi("绿地·原盛国际1号楼B座", "绿地原盛国际1号楼")), false);
+  assert.equal(poiMatchesAddress("郑州中原西路114号宸隆商务3楼燕文物流", poi("路锦汽车产业园", "中原西路143号")), false);
+  // 候选里挑第一条对得上的
+  const picked = pickAddressPoi("郑州金水区绿地原盛国际1号楼B座16楼整层", [
+    { name: "绿地·原盛国际6号楼A座", address: "金水路49号东南方向92米", city: "郑州市" },
+    { name: "绿地·原盛国际1号楼B座", address: "绿地原盛国际1号楼", city: "郑州市" },
+  ]);
+  assert.equal(picked.name, "绿地·原盛国际1号楼B座");
+  assert.equal(pickAddressPoi("郑州金水区绿地原盛国际1号楼A座15楼6768室", [{ name: "绿地·原盛国际6号楼A座", address: "金水路49号", city: "郑州市" }]), null);
 });
 
 test("pickCompanyPoi 只取公司名匹配的候选", () => {
@@ -183,6 +212,20 @@ test("extractLocationFromText 识别标签下一行 / 行尾标签的原帖地�
   );
   // 地图地址本身是 null 时不产出假地点
   assert.equal(extractLocationFromText("工作地址 null 完整地址：null null公司信息"), "");
+  // 正文里泛泛的「目前地点：…」不能压过结构化「工作地址」
+  assert.equal(
+    extractLocationFromText(
+      "工作地点: 郑州\n\n1. 目前地点：郑州市金水区商都路街道云广大厦27.5月左右，开始搬到新址\n\n工作地址\n\n郑州管城回族区云广大厦河南农商\n\n点击查看地图",
+    ),
+    "郑州管城回族区云广大厦河南农商",
+  );
+  // 报告正文用中文引号引用工作地址时也要识别；画像引用行不能冒充岗位地点
+  assert.equal(
+    extractLocationFromText(
+      "**地理位置矛盾检查：** 跳过矛盾标记。工作地址「郑州二七区锦绣商务大厦 13 楼」与候选人现居郑州一致，不构成矛盾。\n- \"郑州本地（config/profile.yml location：郑州）\"",
+    ),
+    "郑州二七区锦绣商务大厦 13 楼",
+  );
 });
 
 test("extractLocationFromText 过滤报告正文里的薪资句与备注句", () => {
@@ -203,7 +246,7 @@ test("extractLocationFromText 过滤报告正文里的薪资句与备注句", ()
   // 行内链接里的 location 字段
   assert.equal(
     extractLocationFromText("  - \"现居郑州，岗位工作地点在郑州中原区，无异地摩擦（config/profile.yml location: 郑州）\""),
-    "郑州",
+    "",
   );
   assert.equal(extractLocationFromText("地点：郑州 / 二者一致 / 无矛盾标记"), "郑州");
   assert.equal(extractLocationFromText("location: 中国/郑州），JD 无户籍、居住证或工作许可类表述 → **➖ 不需要**。"), "");

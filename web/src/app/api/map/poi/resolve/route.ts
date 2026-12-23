@@ -10,6 +10,7 @@ import {
   normalizeLocationText,
   poiEntryMatchesKey,
   pickCompanyPoi,
+  pickAddressPoi,
 } from "@/lib/map/map-core.mjs";
 import { searchPoi, amapErrorBody, AmapError } from "@/lib/map/amap.mjs";
 
@@ -77,9 +78,10 @@ export async function POST(req: NextRequest) {
     if (!keys.webKey) throw new AmapError("缺少 Web 服务 Key", { code: "map_keys_missing", status: 409 });
     const city = cityFromLocation(location);
     if (addrKey && !isPoiNotFoundFresh(cachedAddr)) {
-      // 地址负缓存无效/过期时先按详细地址搜索，命中即返回，不再受公司名模糊匹配干扰。
-      const top = (await searchPoi({ webKey: keys.webKey, keyword: normalizeLocationText(location), city, limit: 1 }))[0];
-      if (top && poiEntryMatchesKey(addrKey, { ...top, poiName: top.name })) {
+      // 地址负缓存无效/过期时先按详细地址搜索；高德可能返回若干候选，取第一条与地址对得上的。
+      const candidates = await searchPoi({ webKey: keys.webKey, keyword: normalizeLocationText(location), city, limit: 5 });
+      const top = pickAddressPoi(location, candidates);
+      if (top) {
         // 清掉之前按公司名写下的「搜不到」占位，避免总览和客户端继续判未定位。
         if (cached?.notFound === true) deletePoiEntry(root, key);
         putAutoPoi(root, addrKey, {

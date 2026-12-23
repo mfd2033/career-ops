@@ -20,7 +20,7 @@ const CAPTURE_TIMEOUT_MS = 90_000;
 const FETCH_TIMEOUT_MS = 12_000;
 // 地点提取版本：升级提取规则后 +1，让旧城市级结果（如 BOSS 只存了「郑州」）再补抓一次。
 // 已按当前版本补抓过、地点仍未变细的岗位不再反复进队列，避免每次批量补抓都重试死循环。
-export const LOCATION_CAPTURE_VERSION = 3;
+export const LOCATION_CAPTURE_VERSION = 4;
 const globalScope = globalThis;
 
 /**
@@ -45,14 +45,20 @@ export function buildCaptureTasks(root) {
   const tasks = [];
   for (const job of jobs) {
     if (!/^https?:\/\//i.test(job.url || "")) continue;
+    // 手动确认过位置的岗位不再自动补抓覆盖。
+    if (job.manual) continue;
+    const fetched = store.fetched?.[locationKey(job.url)];
+    const capturedCurrent = Boolean(fetched && Number(fetched.captureVersion || 0) >= LOCATION_CAPTURE_VERSION);
     const baseMissing = isJobUnlocated(job);
     const mapMissing = baseMissing || isJobMissingForMap(job, variants, overview.poi);
-    if (!mapMissing) continue;
-    if (!baseMissing) {
-      // 已有公司名和城市地点，只是 POI 没命中：仅当从未按当前版本补抓过时才再抓。
-      const fetched = store.fetched?.[locationKey(job.url)];
-      if (fetched && Number(fetched.captureVersion || 0) >= LOCATION_CAPTURE_VERSION) continue;
+    if (!mapMissing) {
+      // 已定位但地点只到城市/区县：BOSS/猎聘等原帖通常带更细的「工作地址」，按版本补抓一次；
+      // 已按当前版本抓过仍未变细的不再反复入队。
+      const coarseZhBoard = isBskBoardUrl(job.url) && !hasDetailedAddress(job.location);
+      if (!coarseZhBoard || capturedCurrent) continue;
     }
+    // 已有公司名和城市地点，只是 POI 没命中或地点不够细：仅当从未按当前版本补抓过时才再抓。
+    if (!baseMissing && capturedCurrent) continue;
     tasks.push({
       url: job.url,
       layer: job.layer,

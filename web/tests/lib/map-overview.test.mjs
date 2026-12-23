@@ -209,6 +209,72 @@ test("buildMapOverview：返回下发给客户端的高德 POI 缓存", () => {
   }
 });
 
+test("buildMapOverview：报告正文的详细工作地址优先于城市级扫描地点", () => {
+  const root = makeRoot();
+  try {
+    fs.writeFileSync(
+      path.join(root, "data/scan-history.tsv"),
+      [
+        "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\tsalary",
+        "https://x.test/apply/201\t2026-12-01\tbrowser-zhipin\t产品经理\t\tapplied\t郑州\t\t\t\t\t\t",
+      ].join("\n"),
+    );
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [产品]\n  negative: []\n");
+    fs.writeFileSync(path.join(root, "data/pipeline.md"), "");
+    fs.writeFileSync(
+      path.join(root, "data/applications.md"),
+      HEADER +
+        "| 201 | 2026-12-01 | Deeyeo德佑 | — | AI应用工程师 | 2.4/5 | Applied | | ✅ | [201](../reports/201-deeyeo.md) | | https://x.test/apply/201 | |\n",
+    );
+    fs.writeFileSync(
+      path.join(root, "reports/201-deeyeo.md"),
+      "# Evaluation\n\n- \"郑州本地（config/profile.yml location：郑州）\"\n\n---\n\n**地理位置矛盾检查：** 工作地址「郑州二七区锦绣商务大厦 13 楼」与候选人现居郑州一致。\n",
+    );
+    const { jobs } = buildMapOverview(root, { now: NOW, days: 30 });
+    const job = jobs.find((j) => j.n === "201");
+    assert.equal(job.location, "郑州二七区锦绣商务大厦 13 楼");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildCaptureTasks：BOSS 岗位只有城市级地点时按版本补抓一次", () => {
+  const root = makeRoot();
+  try {
+    const url = "https://www.zhipin.com/job_detail/abc123.html";
+    fs.writeFileSync(
+      path.join(root, "data/scan-history.tsv"),
+      [
+        "url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\tsalary",
+        `${url}\t2026-12-18\tbrowser-zhipin\t产品经理\t\tapplied\t郑州\t\t\t\t\t\t`,
+      ].join("\n"),
+    );
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [产品]\n  negative: []\n");
+    fs.writeFileSync(path.join(root, "data/pipeline.md"), "");
+    fs.writeFileSync(
+      path.join(root, "data/applications.md"),
+      HEADER +
+        `| 201 | 2026-12-01 | 超聚变 | — | 产品经理 | 4.0/5 | Applied | | ✅ | | | ${url} | |\n`,
+    );
+    putAutoPoi(root, "超聚变|郑州", {
+      poiId: "B1",
+      poiName: "超聚变数字技术有限公司",
+      address: "龙子湖",
+      district: "郑东新区",
+      city: "郑州市",
+      lng: 113.8,
+      lat: 34.82,
+    });
+    // 公司 POI 命中但地点只有郑州：仍要补抓原帖拿详细地址
+    assert.deepEqual(buildCaptureTasks(root).map((t) => t.url), [url]);
+    // 当前版本已抓过、地点仍是城市级 → 不再重复入队
+    putFetchedLocation(root, url, { company: "超聚变", location: "郑州", source: "bsk", captureVersion: LOCATION_CAPTURE_VERSION });
+    assert.deepEqual(buildCaptureTasks(root), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("buildMapOverview：空目录返回空列表", () => {
   const root = makeRoot();
   try {

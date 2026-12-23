@@ -12,6 +12,7 @@ import { rowToOfferOrNull, normalizeUrl } from "../whats-new-filter.mjs";
 import {
   IN_PROGRESS_STATUSES,
   extractLocationFromText,
+  hasDetailedAddress,
   normalizeLocationText,
   postedDaysAgo,
   splitLocations,
@@ -143,6 +144,11 @@ export function reportNumFromApp(app) {
   return Number.isFinite(n) ? String(n) : "";
 }
 
+function pickDetailedLocation(candidates) {
+  const list = (Array.isArray(candidates) ? candidates : []).map((v) => String(v ?? "").trim()).filter(Boolean);
+  return list.find((v) => hasDetailedAddress(v)) || list[0] || "";
+}
+
 /**
  * 全体计算函数（fs 薄封装）：读根目录文件 → jobs 列表。
  */
@@ -170,7 +176,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
     const manual = urlKey ? getManualLocation(store, offer.url) : null;
     const companyRaw = String(fetched?.company || offer.company || "").trim();
     const company = companyRaw === "?" ? "" : companyRaw;
-    const rawLocation = manual?.location || fetched?.location || offer.location || "";
+    const rawLocation = manual?.location || pickDetailedLocation([fetched?.location, offer.location]);
     const locations = manual?.location ? [normalizeLocationText(manual.location)] : splitLocations(rawLocation);
     jobs.push({
       id,
@@ -199,7 +205,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
     const reportLoc = readReportLocation(reportFile);
     const scan = urlKey ? scanLoc.get(urlKey) || "" : "";
     const rawLocation =
-      manual?.location || trackerLoc || fetched?.location || reportLoc.header || scan || reportLoc.body || "";
+      manual?.location || pickDetailedLocation([trackerLoc, fetched?.location, reportLoc.header, scan, reportLoc.body]);
     const locations = manual?.location ? [normalizeLocationText(manual.location)] : splitLocations(rawLocation);
     const company = String(app.company && app.company !== "?" ? app.company : fetched?.company || "").trim();
     jobs.push({

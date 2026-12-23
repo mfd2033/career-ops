@@ -162,9 +162,19 @@ export function companyNameCore(company) {
   return normalizeCompanyPoiText(s);
 }
 
+// 公司名里常见的通用经营词，二字片段命中它们不能算同一家公司
+// （否则「河南双汇投资发展」会匹配「河南一建投资发展」）。
+const GENERIC_COMPANY_BIGRAMS = new Set([
+  "投资", "资发", "发展", "知名", "管理", "咨询", "服务", "信息", "技术", "网络", "科技", "软件",
+  "智能", "数字", "电子", "实业", "产业", "企业", "事业", "集团", "公司", "有限", "股份", "人力",
+  "资源", "商贸", "贸易", "物流", "文化", "传媒", "教育", "金融", "能源", "环保", "生物", "医药",
+  "食品", "建设", "工程", "设计", "研究", "开发", "运营", "销售", "市场", "品牌", "中心",
+]);
+
 /**
- * 公司名与高德 POI 名称是否像同一家：核心词包含，或共享至少一个二字片段。
- * 用于挡住高德模糊搜索返回的无关结果（如「软语科技」匹配到「苏园·家宴」）。
+ * 公司名与高德 POI 名称是否像同一家：核心词包含，或共享至少两个非通用二字片段且覆盖六成以上。
+ * 用于挡住高德模糊搜索返回的无关结果（如「软语科技」匹配到「苏园·家宴」、
+ * 「Deeyeo德佑」匹配到「德佑洗护旗舰店」、「双汇投资发展」匹配到「河南一建投资发展」）。
  */
 export function poiMatchesCompany(company, poiName) {
   const core = companyNameCore(company);
@@ -172,16 +182,130 @@ export function poiMatchesCompany(company, poiName) {
   if (!core || !name) return false;
   if (core.length === 1) return name.includes(core);
   if (name.includes(core)) return true;
-  for (let i = 0; i + 1 < core.length; i += 1) {
-    if (name.includes(core.slice(i, i + 2))) return true;
-  }
-  return false;
+  const bigrams = [];
+  for (let i = 0; i + 1 < core.length; i += 1) bigrams.push(core.slice(i, i + 2));
+  const meaningful = bigrams.filter((b) => !GENERIC_COMPANY_BIGRAMS.has(b));
+  if (meaningful.length < 2) return false;
+  const matched = meaningful.filter((b) => name.includes(b)).length;
+  return matched >= 2 && matched / meaningful.length >= 0.6;
 }
 
 /** 从候选 POI 里挑出与公司名匹配的第一条；都不匹配返回 null，避免把无关结果当公司地址。 */
 export function pickCompanyPoi(company, candidates) {
   for (const candidate of Array.isArray(candidates) ? candidates : []) {
     if (candidate && poiMatchesCompany(company, candidate.name)) return candidate;
+  }
+  return null;
+}
+
+const ADDRESS_BASE_SUFFIX_RE =
+  /^(.{1,24}?)(?:\d+\s*号楼|\d+\s*[a-z]?座|[a-z]\s*座|大厦|广场|中心|科技园|软件园|产业园|工业园|创业园|园区|基地|商务楼|商务|公寓|花园|小区|写字楼|医院|酒店|号院|园|公司|集团)/;
+const ADDRESS_GENERIC_PHRASES =
+  /(?:有限责任公司|股份有限公司|有限公司|分公司|办事处|集团|公司|网络信息科技|信息技术|信息科技|网络科技|电子科技|智能科技|数字科技|科技|技术|信息|网络|软件|智能|电子|实业|产业|园区|大厦|广场|中心|产业园|科技园|工业园|创业园|基地|商务|医院|酒店|大学|学院|研究院|研究所|俱乐部|健身|篮球|银行|支行|营业厅|分行|河南|郑州|街道|社区|号楼|单元)/g;
+
+function stripAddressPunct(value) {
+  return String(value ?? "").toLowerCase().replace(/[\s·()（）[\]【】,，。\-_/|｜]/g, "");
+}
+
+/** 去掉地址开头的省/市/区县与街道办前缀，得到可做楼宇/道路比对的剩余部分。 */
+function addressRest(location) {
+  let s = normalizeLocationText(location).toLowerCase().replace(/^[\s·\-—]+/, "");
+  for (let round = 0; round < 4; round += 1) {
+    const prev = s;
+    s = s.replace(/^(?:河南省|河南|郑州市?|郑州|[\u4e00-\u9fa5]{2,6}?(?:新区|开发区|高新区|区|县|市))[\s·\-—]*/, "");
+    if (s === prev) break;
+  }
+  return s.replace(/^[\u4e00-\u9fa5]{2,12}?(?:街道|镇|乡)办事处/, "").trim();
+}
+
+/** 从详细地址里取楼宇/地标核心词，去掉城市、行政区与「路+门牌」前缀。 */
+function addressTokens(location) {
+  const rest = addressRest(location);
+  if (!rest) return [];
+  const match = rest.match(ADDRESS_BASE_SUFFIX_RE);
+  const base = match ? match[1] : rest.slice(0, 12);
+  let parts = base.split("·").map((s) => s.trim()).filter((s) => stripAddressPunct(s).length >= 2);
+  if (!parts.length) parts = [base];
+  const tokens = [];
+  for (let part of parts) {
+    const roadMatch = part.match(/^.*?([\u4e00-\u9fa5]{1,10}(?:路|街|大道))/);
+    if (roadMatch) {
+      const after = part.slice(roadMatch[0].length).replace(/^[\d\s号]+/, "");
+      if (stripAddressPunct(after).length >= 2) part = after;
+    }
+    const token = stripAddressPunct(part).slice(0, 12);
+    if (token.length >= 2) tokens.push(token);
+  }
+  return tokens;
+}
+
+function longestCommonSubstringLength(a, b) {
+  if (!a || !b) return 0;
+  let best = 0;
+  const dp = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = 0;
+    for (let j = 1; j <= b.length; j += 1) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev + 1 : 0;
+      if (dp[j] > best) best = dp[j];
+      prev = tmp;
+    }
+  }
+  return best;
+}
+
+/**
+ * 详细地址与高德 POI 是否对得上：城市一致，且楼宇/门牌不冲突、地标核心词或长公共片段命中。
+ * 用于挡住高德文本搜索的首条无关结果（如地址写「12号楼」却返回「18号楼B座」、
+ * 「华为…办事处」返回「郑州高华信息技术有限公司」、「云广大厦」返回「河南农商银行」）。
+ */
+export function poiMatchesAddress(location, poi) {
+  const loc = normalizeLocationText(location);
+  if (!loc) return true;
+  const poiTextRaw = String([poi?.name, poi?.poiName, poi?.address].filter(Boolean).join(" "));
+  const poiText = stripAddressPunct(poiTextRaw);
+  if (!cityMatches(cityFromLocation(loc), poi?.city)) return false;
+
+  // 楼栋号：地址写了 N 号楼而 POI 写的是别的楼栋号 → 判为错楼
+  const locNums = [...loc.matchAll(/(\d+)\s*号楼/g)].map((m) => m[1]);
+  const poiNums = [...poiTextRaw.matchAll(/(\d+)\s*号楼/g)].map((m) => m[1]);
+  if (locNums.length && poiNums.length && locNums.some((n) => !poiNums.includes(n))) return false;
+
+  // 座号：地址写 A 座而 POI 是 B 座 → 判为错座
+  const locTowers = [...loc.matchAll(/(?:^|[^a-z])([a-z])\s*座/gi)].map((m) => m[1].toUpperCase());
+  const poiTowerBlob = (poiTextRaw.match(/[A-Za-z]{1,3}\s*座/g) || [])
+    .map((s) => s.replace(/\s*座/, "").toUpperCase())
+    .join("");
+  if (locTowers.length && poiTowerBlob && locTowers.some((t) => !poiTowerBlob.includes(t))) return false;
+
+  // 同一路名下的门牌号不一致 → 判为错地址
+  const cleaned = addressRest(loc);
+  for (const m of cleaned.matchAll(/([\u4e00-\u9fa5]{1,10}?(?:路|街|大道))(\d+)\s*号/g)) {
+    const road = m[1];
+    const no = m[2];
+    const idx = poiTextRaw.indexOf(road);
+    if (idx < 0) continue;
+    const tail = poiTextRaw.slice(idx + road.length, idx + road.length + 8);
+    const poiNo = tail.match(/^(\d+)\s*号/);
+    if (poiNo && poiNo[1] !== no) return false;
+  }
+
+  const tokens = addressTokens(loc);
+  if (tokens.some((t) => poiText.includes(t))) return true;
+  if (longestCommonSubstringLength(
+    stripAddressPunct(loc).replace(ADDRESS_GENERIC_PHRASES, ""),
+    stripAddressPunct(poiTextRaw).replace(ADDRESS_GENERIC_PHRASES, ""),
+  ) >= 5) return true;
+  // 地址里提到的路名与 POI 地址一致（且没有门牌冲突）时，也视为命中
+  const locRoads = [...cleaned.matchAll(/([\u4e00-\u9fa5]{2,8}?(?:路|街|大道))/g)].map((m) => m[1]);
+  return locRoads.some((road) => poiTextRaw.includes(road));
+}
+
+/** 地址搜索候选里挑第一条与地址对得上的 POI；都不匹配返回 null。 */
+export function pickAddressPoi(location, candidates) {
+  for (const candidate of Array.isArray(candidates) ? candidates : []) {
+    if (candidate && poiMatchesAddress(location, { ...candidate, poiName: candidate.name ?? candidate.poiName })) return candidate;
   }
   return null;
 }
@@ -198,8 +322,7 @@ export function poiEntryMatchesKey(key, entry) {
   if (!Number.isFinite(lng) || !Number.isFinite(lat)) return false;
   const rawKey = String(key ?? "");
   if (rawKey.startsWith("addr|")) {
-    const wantCity = cityFromLocation(rawKey.slice(5));
-    return !wantCity || cityMatches(wantCity, entry.city);
+    return poiMatchesAddress(rawKey.slice(5), entry);
   }
   const idx = rawKey.lastIndexOf("|");
   if (idx <= 0) return false;
@@ -219,6 +342,8 @@ const LOCATION_LABEL_RE = new RegExp(
 // 原帖详情页常见「标签独占一行 / 标签在行尾」（BOSS 工作地址、猎聘 职位地址：、智联 工作地点），
 // 地点文本在下一行——只认行尾标签，避免把「工作地点 公司信息 …」这类无关文案误当标签。
 const LOCATION_LINE_END_RE = new RegExp(`${LOCATION_LABEL_PATTERN}\\s*[:：]?\\s*$`);
+// 「工作地址「郑州…」」这类报告正文写法：标签后不跟冒号，直接用引号包住地点。
+const LOCATION_QUOTED_RE = new RegExp(`${LOCATION_LABEL_PATTERN}\\s*[「『“"]([^」』”"]{2,80})[」』”"]`, "i");
 // 原帖抓取文本会被压成单行（如 51job 正文里的「工作地址 河南省…」），地点紧跟在标签后的空白之后，
 // 只取紧随其后的一个不含空白的片段，交给 cleanLocationValue 做地点校验。
 const LOCATION_INLINE_RE = new RegExp(`${LOCATION_LABEL_PATTERN}\\s+([^\\s]{2,60})`);
@@ -236,6 +361,19 @@ const ADDRESS_DETAIL_RE = /(?:路|街|大道|巷|弄|胡同|号|栋|幢|座|楼|
  * @param {string} text
  * @returns {string} 规整后的地点文本，找不到返回 ""
  */
+// 标签权重：原帖结构化「工作地址」优先于正文里泛泛的「目前地点：」等描述。
+const LOCATION_LABEL_ADDRESS_RE = /工作地址|办公地址|上班地址|职位地址|岗位地址/;
+const LOCATION_LABEL_PLACE_RE = /工作地点|办公地点|上班地点|职位地点|工作城市|work\s+location/i;
+const LOCATION_LABEL_WEAK_RE = /地点|城市/;
+
+function locationLabelPriority(matchedText) {
+  const s = String(matchedText ?? "");
+  if (LOCATION_LABEL_ADDRESS_RE.test(s)) return 4;
+  if (LOCATION_LABEL_PLACE_RE.test(s)) return 3;
+  if (LOCATION_LABEL_WEAK_RE.test(s)) return 2;
+  return 1;
+}
+
 export function extractLocationFromText(text) {
   const raw = String(text ?? "");
   if (!raw) return "";
@@ -243,8 +381,15 @@ export function extractLocationFromText(text) {
   const candidates = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    const match = line.match(LOCATION_LABEL_RE) || line.match(LOCATION_LINE_END_RE) || line.match(LOCATION_INLINE_RE);
+    // 报告里引用 config/profile.yml 的 location 字段是候选人画像描述，不是岗位地点。
+    if (/config\/profile\.(?:ya?ml)|profile\.yml/i.test(line)) continue;
+    const match =
+      line.match(LOCATION_LABEL_RE) ||
+      line.match(LOCATION_LINE_END_RE) ||
+      line.match(LOCATION_INLINE_RE) ||
+      line.match(LOCATION_QUOTED_RE);
     if (!match) continue;
+    const priority = locationLabelPriority(match[0]);
     // 冒号后有内容但不像地点（如「工作地点：面议」）直接跳过，不能把下一行当作地点。
     const rawValue = String(match[1] ?? "").trim();
     let value = rawValue ? cleanLocationValue(rawValue) : "";
@@ -256,26 +401,30 @@ export function extractLocationFromText(text) {
       const fullMatch = line.match(FULL_ADDRESS_INLINE_RE);
       if (fullMatch) value = cleanLocationValue(fullMatch[1]);
     }
-    if (value) candidates.push(value);
+    if (value) candidates.push({ value, priority });
   }
   if (!candidates.length) return "";
-  // 同一页可能同时有置顶的「工作地点：郑州」和正文的「工作地址：详细地址」；
-  // 取更具体的候选（门牌/楼宇优先，其次更长），避免只留下城市。
+  // 同一页可能同时有置顶的「工作地点：郑州」、正文里泛泛的「目前地点：…」和结构化的「工作地址：详细地址」；
+  // 先看标签优先级，再看具体程度（门牌/楼宇优先，其次更长），避免只留下城市或被无关描述带偏。
   let best = candidates[0];
-  let bestScore = locationCandidateScore(best);
+  let bestScore = priorityScore(best);
   for (let i = 1; i < candidates.length; i += 1) {
-    const score = locationCandidateScore(candidates[i]);
+    const score = priorityScore(candidates[i]);
     if (score > bestScore) {
       best = candidates[i];
       bestScore = score;
     }
   }
-  return best;
+  return best.value;
+}
+
+function priorityScore(candidate) {
+  return (Number(candidate.priority) || 0) * 1000 + locationCandidateScore(candidate.value);
 }
 
 function locationCandidateScore(value) {
   const text = String(value ?? "");
-  return (ADDRESS_DETAIL_RE.test(text) ? 10 : 0) + text.length;
+  return (ADDRESS_DETAIL_RE.test(text) ? 10 : 0) + Math.min(text.length, 80);
 }
 
 // 猎聘等页面会把「城市-区县 + 公司名」的地址拼接多段，同一城市后接连出现多个
