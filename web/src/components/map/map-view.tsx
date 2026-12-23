@@ -2096,6 +2096,7 @@ export function MapView() {
                         <button type="button" className="act" onClick={() => openEditModal({ mode: "relocate", job, title: "修改位置", subtitle: `${job.company || "待补抓公司"} · ${job.role}`, initialKeyword: job.company || job.role })}>
                           <MapPin className="ic" />改位置
                         </button>
+                        <button type="button" className="act act-icon act-remove" onClick={() => void excludeJob(job)} aria-label="移出地图" title="移出地图"><EyeOff className="ic" /></button>
                         <a className="act act-icon" href={job.url} target="_blank" rel="noreferrer" aria-label="打开原帖" title="打开原帖"><ExternalLink className="ic" /></a>
                         <button type="button" className="act act-icon" onClick={() => router.push("/explore")} aria-label="去探索页" title="去探索页"><Compass className="ic" /></button>
                       </>
@@ -2119,6 +2120,7 @@ export function MapView() {
                           <MapPin className="ic" />改位置
                         </button>
                         <Link className="act" href={`/report/${job.reportNum || job.n || ""}`}><FileText className="ic" />看报告</Link>
+                        <button type="button" className="act act-icon act-remove" onClick={() => void excludeJob(job)} aria-label="移出地图" title="移出地图"><EyeOff className="ic" /></button>
                         <a className="act act-icon" href={job.url} target="_blank" rel="noreferrer" aria-label="打开原帖" title="打开原帖"><ExternalLink className="ic" /></a>
                         <Link className="act act-icon" href={`/pipeline?q=${encodeURIComponent(job.n || "")}`} aria-label="去管道页" title="去管道页"><ListChecks className="ic" /></Link>
                       </>
