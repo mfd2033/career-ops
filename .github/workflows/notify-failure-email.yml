@@ -6,7 +6,9 @@ name: Actions 失败邮件通知
 #   MAIL_AUTH_CODE   QQ 邮箱 SMTP 授权码
 #   MAIL_TO          收件邮箱
 # 新增 workflow 时，把它的 name 补进下面的 workflows 列表，否则失败不会触发通知。
+# 在 Actions 页面手动运行本 workflow（workflow_dispatch）会发送一封测试通知邮件。
 on:
+  workflow_dispatch:
   workflow_run:
     workflows:
       - Auto-triage scan output
@@ -36,6 +38,7 @@ permissions:
 jobs:
   notify-failure:
     if: >-
+      github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'failure' ||
       github.event.workflow_run.conclusion == 'timed_out' ||
       github.event.workflow_run.conclusion == 'startup_failure'
@@ -44,6 +47,7 @@ jobs:
     steps:
       - name: 收集失败任务
         id: failed
+        if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
@@ -69,16 +73,16 @@ jobs:
           MAIL_AUTH_CODE: ${{ secrets.MAIL_AUTH_CODE }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           REPO: ${{ github.repository }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
-          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
-          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          RUN_URL: ${{ github.event.workflow_run.html_url }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          EVENT_NAME: ${{ github.event.workflow_run.event }}
-          ACTOR_LOGIN: ${{ github.event.workflow_run.actor.login }}
-          HEAD_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
-          FAILED_JOBS: ${{ steps.failed.outputs.failed_jobs }}
+          WORKFLOW_NAME: ${{ github.event_name == 'workflow_dispatch' && '手动配置测试' || github.event.workflow_run.name }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number || github.run_number }}
+          RUN_CONCLUSION: ${{ github.event_name == 'workflow_dispatch' && 'failure（手动测试）' || github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event_name == 'workflow_dispatch' && format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) || github.event.workflow_run.html_url }}
+          HEAD_BRANCH: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
+          EVENT_NAME: ${{ github.event_name == 'workflow_dispatch' && github.event_name || github.event.workflow_run.event }}
+          ACTOR_LOGIN: ${{ github.event_name == 'workflow_dispatch' && github.actor || github.event.workflow_run.actor.login }}
+          HEAD_MESSAGE: ${{ github.event_name == 'workflow_dispatch' && '手动触发失败通知测试' || github.event.workflow_run.head_commit.message }}
+          FAILED_JOBS: ${{ github.event_name == 'workflow_dispatch' && '手动触发测试（无真实失败任务）' || steps.failed.outputs.failed_jobs }}
         run: |
           python3 - <<'PY'
           import os
