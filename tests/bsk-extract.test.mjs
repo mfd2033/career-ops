@@ -38,7 +38,7 @@ const EN_PAGE = 'https://jobs.apple.com/en-us/details/1';
 const wallCases = [
   [{ title: '访问验证', text: '请稍候，正在验证您的访问'.repeat(30) }, true, 'title 就是访问验证（页脚可能把正文撑过 400 字）'],
   [{ title: '项目负责人', text: '工作地址 河南省郑州市… 岗位职责…' }, false, '正常职位页不误判'],
-  [{ title: '项目负责人', text: '岗位职责：负责开发验证码系统，熟悉安全验证流程' }, false, '正文提到验证码且内容不算短，不误判'],
+  [{ title: '项目负责人', text: '岗位职责：负责开发验证码系统，熟悉安全验证流程。'.repeat(20) }, false, '正文提到验证码且内容不算短，不误判'],
   [{ title: '', text: '安全验证' }, true, '正文短且含验证墙字样'],
 ];
 for (const [page, expected, why] of wallCases) {
