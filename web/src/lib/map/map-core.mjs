@@ -265,14 +265,20 @@ function locationCandidateScore(value) {
   return (ADDRESS_DETAIL_RE.test(text) ? 10 : 0) + text.length;
 }
 
-// 猎聘等页面会把「城市-区县 + 公司名」的地址拼接多段，同一城市在文本里出现多次；
-// 这种情况只保留开头那段城市与区县，避免整行超长被丢弃或展示成公司名字符串。
+// 猎聘等页面会把「城市-区县 + 公司名」的地址拼接多段，同一城市后接连出现多个
+// 「城市+区县」片段；这种情况只保留开头那段城市与区县，避免整行超长被丢弃或展示成公司名。
+// 单个完整地址里城市名再次出现（如 BOSS 的「郑州金水区…郑州市经三路68号」）不是拼接，
+// 不能截断——第二个「郑州」后面跟的是「市」而非区县。
 function collapseRepeatedCityPrefix(value) {
-  const repeated = CITY_NAMES.some((city) => value.split(city).length > 2);
-  if (!repeated) return value;
   const match = value.match(/^([\u4e00-\u9fa5]{2,6}?)[-—–·\s]*([\u4e00-\u9fa5]{2,8}?(?:新区|开发区|高新区|区|县|市))/);
   if (!match || !CITY_NAMES.includes(match[1])) return value;
-  return `${match[1]} · ${match[2]}`;
+  const city = match[1];
+  const citySegmentRe = new RegExp(
+    `${city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!市)[-—–·\\s]*[\\u4e00-\\u9fa5]{0,4}?(?:新区|开发区|高新区|区|县)`,
+    "g",
+  );
+  if ((value.match(citySegmentRe) || []).length < 2) return value;
+  return `${city} · ${match[2]}`;
 }
 
 function stripLocationNoise(value) {

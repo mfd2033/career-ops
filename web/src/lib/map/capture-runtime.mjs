@@ -20,7 +20,7 @@ const CAPTURE_TIMEOUT_MS = 90_000;
 const FETCH_TIMEOUT_MS = 12_000;
 // 地点提取版本：升级提取规则后 +1，让旧城市级结果（如 BOSS 只存了「郑州」）再补抓一次。
 // 已按当前版本补抓过、地点仍未变细的岗位不再反复进队列，避免每次批量补抓都重试死循环。
-export const LOCATION_CAPTURE_VERSION = 2;
+export const LOCATION_CAPTURE_VERSION = 3;
 const globalScope = globalThis;
 
 /**
