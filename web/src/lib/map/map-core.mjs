@@ -107,6 +107,11 @@ const LOCATION_LABEL_RE = new RegExp(
 // 原帖详情页常见「标签独占一行 / 标签在行尾」（BOSS 工作地址、猎聘 职位地址：、智联 工作地点），
 // 地点文本在下一行——只认行尾标签，避免把「工作地点 公司信息 …」这类无关文案误当标签。
 const LOCATION_LINE_END_RE = new RegExp(`${LOCATION_LABEL_PATTERN}\\s*[:：]?\\s*$`);
+// 原帖抓取文本会被压成单行（如 51job 正文里的「工作地址 河南省…」），地点紧跟在标签后的空白之后，
+// 只取紧随其后的一个不含空白的片段，交给 cleanLocationValue 做地点校验。
+const LOCATION_INLINE_RE = new RegExp(`${LOCATION_LABEL_PATTERN}\\s+([^\\s]{2,60})`);
+// 51job 的地图区块常附带「地图完整地址：河南省郑州…」，比「工作地址」里的楼宇名更完整，作为同行的兜底。
+const FULL_ADDRESS_INLINE_RE = /(?:地图)?完整地址\s*[:：]\s*([^\s]{2,80})/;
 // 报告正文里的地点行常夹带备注、薪资或候选中口径，命中这些词就整段/整片丢弃。
 const LOCATION_NOISE_RE =
   /(需确认|待确认|不确定|未确认|未写|未提|未说明|未注明|未提供|详见|见下|标注|估计|保守|区间|月薪|薪资|候选人|现居|工作地|出差|坐班|远程|可接受|优先|是否|意愿|安排|要求|通勤|许可|岗位|职责|面议|一致|矛盾|标记|主体|社保|签约|招聘|显示|落户|户籍|居住证|加班|检索|快照|来源|聚合|办公地(?!址))/;
@@ -123,7 +128,7 @@ export function extractLocationFromText(text) {
   const lines = raw.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    const match = line.match(LOCATION_LABEL_RE) || line.match(LOCATION_LINE_END_RE);
+    const match = line.match(LOCATION_LABEL_RE) || line.match(LOCATION_LINE_END_RE) || line.match(LOCATION_INLINE_RE);
     if (!match) continue;
     // 冒号后有内容但不像地点（如「工作地点：面议」）直接跳过，不能把下一行当作地点。
     const rawValue = String(match[1] ?? "").trim();
@@ -131,6 +136,10 @@ export function extractLocationFromText(text) {
     if (!value && !rawValue) {
       const nextLine = lines.slice(i + 1).find((l) => l.trim());
       if (nextLine) value = cleanLocationValue(nextLine);
+    }
+    if (!value) {
+      const fullMatch = line.match(FULL_ADDRESS_INLINE_RE);
+      if (fullMatch) value = cleanLocationValue(fullMatch[1]);
     }
     if (value) return value;
   }

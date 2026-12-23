@@ -173,7 +173,11 @@ const READ_DOM_JS = `(() => {
     if (nb) salary = extractSalaryFromText(nb.innerText || '');
   }
   // Prefer a semantic container, then a Chinese board's job-body class, then body.
+  // 前程无忧详情页（2026-12-23）：「工作地址」与 .job-detail 是同级区块，都在 .lft-content 里；
+  // 通用 root 会先命中只包住职位描述的 .job-detail，把工作地址整块漏掉。本站在详情页优先取 .lft-content。
+  const is51 = /(^|\\.)51job\\.com$/i.test(location.hostname);
   const root =
+    (is51 ? document.querySelector('.lft-content, .inner-wrapper') : null) ||
     document.querySelector('main, [role="main"], article, [class*="job-detail"], [class*="jobDetail"], [class*="job-intro"], [class*="job-intro-container"]') ||
     document.body;
   let text = '';
@@ -181,6 +185,11 @@ const READ_DOM_JS = `(() => {
     const c = root.cloneNode(true);
     c.querySelectorAll('script, style, nav, header, footer, noscript').forEach((el) => el.remove());
     text = c.innerText || '';
+  }
+  // 兜底：若 51job 的 root 没带上地址区块，把页面上的 .job-address 补进正文，避免再漏地点。
+  if (is51 && !text.includes('工作地址')) {
+    const addrEl = document.querySelector('.job-address');
+    if (addrEl && addrEl.innerText) text = (text + '\\n\\n' + addrEl.innerText).trim();
   }
   // Boards with no semantic container dump the whole page in body.innerText —
   // we keep that rather than return nothing; the nav chrome is cheap for the

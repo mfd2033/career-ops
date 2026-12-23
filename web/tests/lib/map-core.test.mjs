@@ -74,6 +74,22 @@ test("extractLocationFromText 识别标签下一行 / 行尾标签的原帖地�
   );
   // 标签后还有无关文字（非行尾、无冒号）不能误当标签
   assert.equal(extractLocationFromText("工作地点 公司信息 某某公司\n未融资 · 20-99人"), "");
+  // 前程无忧详情页抓取文本被压成单行：工作地址 后跟空格与完整地址
+  assert.equal(
+    extractLocationFromText(
+      "职位描述【工作内容】项目管理团队管理成本管控工作地址 河南省郑州市新郑市新华路街道光明街西段77号 地图完整地址：河南省郑州市新郑市新华路街道光明街西段77号 公司信息郑州市感柒商贸有限公司",
+    ),
+    "河南省郑州市新郑市新华路街道光明街西段77号",
+  );
+  // 工作地址只有楼宇名时，用同行的「地图完整地址」补全城市与区
+  assert.equal(
+    extractLocationFromText(
+      "工作地址 总部企业基地2期106号楼6层 点击查看地图shadow总部企业基地2期106号楼6层 地图完整地址：河南省郑州高新区总部企业基地2期106号楼6层 总部企业基地2期106号楼6层公司信息",
+    ),
+    "河南省郑州高新区总部企业基地2期106号楼6层",
+  );
+  // 地图地址本身是 null 时不产出假地点
+  assert.equal(extractLocationFromText("工作地址 null 完整地址：null null公司信息"), "");
 });
 
 test("extractLocationFromText 过滤报告正文里的薪资句与备注句", () => {
