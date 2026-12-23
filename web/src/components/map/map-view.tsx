@@ -1851,6 +1851,9 @@ export function MapView() {
           ) : (
             <>
               <Link className="act act-icon" href={`/report/${job.reportNum || job.n || ""}`} aria-label="看报告" title="看报告"><FileText className="ic" /></Link>
+              {job.url ? (
+                <a className="act act-icon" href={job.url} target="_blank" rel="noreferrer" aria-label="打开职位链接" title="打开职位链接"><ExternalLink className="ic" /></a>
+              ) : null}
               <Link className="act act-icon" href={`/pipeline?q=${encodeURIComponent(job.n || "")}`} aria-label="去管道页" title="去管道页"><ListChecks className="ic" /></Link>
             </>
           )}
