@@ -565,7 +565,7 @@ export function filterVariants(variants, filters) {
 
 /**
  * 列表行：同一岗位只出现一次，取当前可用的最佳变体（已算驾车取时长最短，否则直线最近）。
- * 未定位岗位不在这里（走折叠区）。
+ * 缺少地点的岗位不在这里（走「缺少地点」列表）。
  */
 export function buildListRows(variants) {
   const byJob = new Map();

@@ -392,7 +392,7 @@ export function MapView() {
   const [query, setQuery] = useState("");
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
-  const [unlocatedOpen, setUnlocatedOpen] = useState(false);
+  const [missingOnly, setMissingOnly] = useState(false);
   const [removedOpen, setRemovedOpen] = useState(false);
   const [excluded, setExcluded] = useState<ExcludedJob[]>([]);
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -742,6 +742,8 @@ export function MapView() {
   );
   const locatedScoped = useMemo(() => scopedVariants.filter((v) => v.destination), [scopedVariants]);
   const rows = useMemo(() => buildListRows(locatedScoped) as ListRow[], [locatedScoped]);
+  // 缺少地点视图只看缺少地点的岗位，地图上不保留定位点。
+  const mapVariants = useMemo(() => (missingOnly ? [] : locatedScoped), [locatedScoped, missingOnly]);
   const rowByJob = useMemo(() => {
     const m = new Map<string, ListRow>();
     for (const r of rows) m.set(r.jobId, r);
@@ -1009,13 +1011,13 @@ export function MapView() {
   // 岗位标记与聚合：只在点位集合 / 选中项 / 缩放变化时重建；驾车时长逐条返回不触发重建，
   // 避免几十次全量拆装标记。
   const markerItemsRef = useRef<Variant[]>([]);
-  markerItemsRef.current = locatedScoped;
+  markerItemsRef.current = mapVariants;
   const markerSig = useMemo(
     () =>
-      locatedScoped
+      mapVariants
         .map((v) => `${v.id}@${v.destination?.lng},${v.destination?.lat}:${v.layer}:${v.status || ""}:${v.manual ? 1 : 0}`)
         .join("|"),
-    [locatedScoped],
+    [mapVariants],
   );
   useEffect(() => {
     const map = mapRef.current;
@@ -1588,6 +1590,20 @@ export function MapView() {
   /* ── 批量操作的派生展示 ─────────────────────────────────────────────── */
   const missingCount = unlocatedJobs.length;
   const filtersOn = Boolean(query.trim()) || duration > 0 || !layers.new || !layers.applied || windowDays !== 7;
+  const clearFilters = () => {
+    setQuery("");
+    setDuration(0);
+    setLayers({ new: true, applied: true });
+    setWindowDays(7);
+  };
+  // 进入缺少地点视图：驾车时长筛选不适用，先清空，避免残留筛选影响返回后的列表。
+  const enterMissingView = () => {
+    setDuration(0);
+    setSelectedJobId(null);
+    setSelectedVariantId(null);
+    setMissingOnly(true);
+  };
+  const exitMissingView = () => setMissingOnly(false);
   const locationBusy = geoStatus === "requesting";
   const poiPending = poiStats.total > poiStats.done;
   const captureElapsedText = typeof capture.elapsedMs === "number" ? formatCaptureDuration(capture.elapsedMs) : null;
@@ -1738,7 +1754,12 @@ export function MapView() {
         <div className="banner">
           <span className="banner-icon"><MapPinOff className="ic" /></span>
           <div className="banner-body">
-            <div className="banner-title">还有 {missingCount} 条岗位缺少地点</div>
+            <div className={`banner-title${missingOnly ? "" : " has-link"}`}>
+              还有 {missingCount} 条岗位缺少地点
+              {!missingOnly ? (
+                <button type="button" className="banner-link" onClick={enterMissingView}>查看列表</button>
+              ) : null}
+            </div>
             <div className="banner-desc">
               {lastRun ? (
                 <>
@@ -1772,6 +1793,70 @@ export function MapView() {
       : <span className={`badge ${statusClass(job.status)}`}><span className="dot" />{statusLabel(job.status)}</span>;
     const displayLoc = job.locations?.length ? job.locations.join(" / ") : job.location || "";
     return { isNew, badge, displayLoc };
+  };
+
+  const unlocatedCard = (job: MapJob) => {
+    const { isNew, badge } = viewJob(job);
+    const fetching = fetchingIds.has(job.id);
+    const reason = !job.company && isNew
+      ? "缺公司名与地点"
+      : !(job.locations?.length || job.location)
+        ? "缺地点"
+        : "未匹配到公司地址";
+    return (
+      <div className="u-card" key={job.id} role="listitem">
+        <div className="u-top">
+          <span className="u-co">{job.company || "公司名与地点待补抓"}</span>
+          {badge}
+        </div>
+        <div className="u-role">{job.role}</div>
+        <div className="u-meta">
+          {job.location ? (<><span>{job.location}</span><span>·</span></>) : null}
+          {isNew ? (
+            <>
+              <span>{job.source || "招聘平台"}</span><span>·</span>
+              {job.salary ? (<><span>{job.salary}</span><span>·</span></>) : null}
+              <span className="reason">{reason}</span>
+            </>
+          ) : (
+            <>
+              <span>{statusLabel(job.status)}</span><span>·</span>
+              <span>报告 #{job.reportNum || "—"}</span>
+              {job.score ? (<><span>·</span><span>{job.score}</span></>) : null}
+              <span>·</span><span className="reason">{reason}</span>
+            </>
+          )}
+        </div>
+        <div className="u-actions">
+          <button type="button" className="act act-eval" onClick={() => openEditModal({ mode: "fill", job, title: "补充地点", subtitle: `${job.company || "待补抓公司"} · ${job.role}`, initialKeyword: job.company || job.role })}>
+            <MapPin className="ic" />补地点
+          </button>
+          <button type="button" className="act act-primary" disabled={fetching} onClick={() => void handleRefetchOne(job)}>
+            {fetching ? "补抓中…" : "补抓"}
+          </button>
+          <button
+            type="button"
+            className="act act-remove"
+            title="确认职位页没有任何地点信息后移出地图，后续补抓会跳过"
+            onClick={() => void excludeJob(job)}
+          >
+            <EyeOff className="ic" />移出地图
+          </button>
+          <span className="act-spacer" />
+          {isNew ? (
+            <>
+              <a className="act act-icon" href={job.url} target="_blank" rel="noreferrer" aria-label="打开原帖" title="打开原帖"><ExternalLink className="ic" /></a>
+              <button type="button" className="act act-icon" onClick={() => router.push("/explore")} aria-label="去探索页" title="去探索页"><Compass className="ic" /></button>
+            </>
+          ) : (
+            <>
+              <Link className="act act-icon" href={`/report/${job.reportNum || job.n || ""}`} aria-label="看报告" title="看报告"><FileText className="ic" /></Link>
+              <Link className="act act-icon" href={`/pipeline?q=${encodeURIComponent(job.n || "")}`} aria-label="去管道页" title="去管道页"><ListChecks className="ic" /></Link>
+            </>
+          )}
+        </div>
+      </div>
+    );
   };
 
   const listPanel = (
@@ -1812,6 +1897,20 @@ export function MapView() {
           <button type="button" className={`chip layer-chip${layers.applied ? " is-on" : ""}`} aria-pressed={layers.applied} onClick={() => setLayers((s) => ({ ...s, applied: !s.applied }))}>
             <span className="dot dot-applied" />已申请 <span className="chip-count">{loading ? "…" : counts.applied}</span>
           </button>
+          {missingCount > 0 || missingOnly ? (
+            <>
+              <span className="chip-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className={`chip missing-chip${missingOnly ? " is-on" : ""}`}
+                aria-pressed={missingOnly}
+                title="只看缺少地点的岗位"
+                onClick={() => (missingOnly ? exitMissingView() : enterMissingView())}
+              >
+                <MapPinOff className="ic" />缺少地点 <span className="chip-count">{loading ? "…" : missingCount}</span>
+              </button>
+            </>
+          ) : null}
         </div>
         <div className="chip-row" role="group" aria-label="驾车时长筛选">
           {DURATION_FILTERS.map((d) => (
@@ -1820,8 +1919,8 @@ export function MapView() {
               type="button"
               className={`chip${duration === d ? " is-on" : ""}`}
               aria-pressed={duration === d}
-              disabled={routeDisabled && d !== 0}
-              title={routeDisabled && d !== 0 ? "本次会话已停用驾车计算" : undefined}
+              disabled={missingOnly || (routeDisabled && d !== 0)}
+              title={missingOnly ? "缺少地点的岗位不参与驾车时长筛选" : routeDisabled && d !== 0 ? "本次会话已停用驾车计算" : undefined}
               onClick={() => setDuration(d)}
             >
               {d === 0 ? "不限" : `${d} 分钟`}
@@ -1831,12 +1930,15 @@ export function MapView() {
       </div>
       <div className="list-meta">
         <span>
-          {loading ? "正在读取岗位与地点…" : (
+          {loading ? "正在读取岗位与地点…" : missingOnly ? (
+            <>缺少地点 <span className="num">{missingCount}</span> 条 <span className="meta-extra">· 不参与驾车时长筛选</span></>
+          ) : (
             <>地图内 <span className="num">{locatedScoped.length}</span> 个点位 · 列表 <span className="num">{rows.length}</span> 条</>
           )}
         </span>
         <span className="list-meta-right">
-          {filtersOn && !loading ? <button type="button" className="link-btn" onClick={() => { setQuery(""); setDuration(0); setLayers({ new: true, applied: true }); setWindowDays(7); }}>清空筛选</button> : null}
+          {missingOnly && !loading ? <button type="button" className="link-btn" onClick={exitMissingView}>返回全部岗位</button> : null}
+          {filtersOn && !loading ? <button type="button" className="link-btn" onClick={clearFilters}>清空筛选</button> : null}
           {lastRun ? <button type="button" className="link-btn" onClick={openResultModal}>上次补抓结果</button> : null}
         </span>
       </div>
@@ -1864,39 +1966,60 @@ export function MapView() {
                 <div className="empty-actions"><button type="button" className="btn btn-outline btn-sm" onClick={() => void loadOverview()}>重试</button></div>
               </div>
             ) : null}
-            {rows.length === 0 && unlocatedJobs.length === 0 && !loadError ? (
-              <div className="empty-box">
-                {!layers.new && !layers.applied ? <MapIcon className="ic" /> : <Search className="ic" />}
-                <div className="empty-title">{!layers.new && !layers.applied ? "两个图层都已关闭" : filtersOn ? "没有符合条件的岗位" : excluded.length > 0 ? "当前没有在图的岗位" : "暂时没有可定位的岗位"}</div>
-                <div className="empty-desc">
-                  {!layers.new && !layers.applied
-                    ? "打开图层后，这里会显示附近的岗位。"
-                    : filtersOn
-                      ? "试试放宽驾车时长、切换时间窗，或清空搜索关键字。"
-                      : excluded.length > 0
-                        ? `已移出 ${excluded.length} 条岗位，可在下方「已移出地图」里展开恢复。`
-                        : "近 7 天没有新岗位，也没有进行中的申请。可以切换时间窗或去探索页扫描。"}
-                </div>
-                <div className="empty-actions">
-                  {!layers.new && !layers.applied ? (
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setLayers({ new: true, applied: true })}>打开全部图层</button>
-                  ) : filtersOn ? (
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => { setQuery(""); setDuration(0); setLayers({ new: true, applied: true }); setWindowDays(7); }}>清空筛选</button>
-                  ) : (
-                    <Link href="/explore" className="btn btn-outline btn-sm">去探索页</Link>
-                  )}
-                </div>
-              </div>
-            ) : null}
-            {rows.length === 0 && unlocatedJobs.length > 0 && !loadError ? (
-              <div className="empty-box">
-                <MapPinOff className="ic" />
-                <div className="empty-title">{poiPending ? "正在匹配岗位位置…" : "当前定位岗位都在未定位列表里"}</div>
-                <div className="empty-desc">可以放宽筛选，或展开下方「未定位岗位」补抓、补地点。</div>
-              </div>
-            ) : null}
+            {missingOnly ? (
+              <>
+                {!loadError && missingCount === 0 ? (
+                  <div className="empty-box">
+                    <MapPinOff className="ic" />
+                    <div className="empty-title">{filtersOn ? "没有符合条件的岗位" : "没有缺少地点的岗位"}</div>
+                    <div className="empty-desc">
+                      {filtersOn
+                        ? "当前筛选下没有缺少地点的岗位，可以清空筛选或返回全部岗位。"
+                        : "当前所有岗位都已有地点。关掉「缺少地点」可回到地图岗位列表。"}
+                    </div>
+                    <div className="empty-actions">
+                      {filtersOn ? <button type="button" className="btn btn-outline btn-sm" onClick={clearFilters}>清空筛选</button> : null}
+                      <button type="button" className="btn btn-outline btn-sm" onClick={exitMissingView}>返回全部岗位</button>
+                    </div>
+                  </div>
+                ) : null}
+                {missingCount > 0 ? <div className="u-list">{unlocatedJobs.map(unlocatedCard)}</div> : null}
+              </>
+            ) : (
+              <>
+                {rows.length === 0 && unlocatedJobs.length === 0 && !loadError ? (
+                  <div className="empty-box">
+                    {!layers.new && !layers.applied ? <MapIcon className="ic" /> : <Search className="ic" />}
+                    <div className="empty-title">{!layers.new && !layers.applied ? "两个图层都已关闭" : filtersOn ? "没有符合条件的岗位" : excluded.length > 0 ? "当前没有在图的岗位" : "暂时没有可定位的岗位"}</div>
+                    <div className="empty-desc">
+                      {!layers.new && !layers.applied
+                        ? "打开图层后，这里会显示附近的岗位。"
+                        : filtersOn
+                          ? "试试放宽驾车时长、切换时间窗，或清空搜索关键字。"
+                          : excluded.length > 0
+                            ? `已移出 ${excluded.length} 条岗位，可在下方「已移出地图」里展开恢复。`
+                            : "近 7 天没有新岗位，也没有进行中的申请。可以切换时间窗或去探索页扫描。"}
+                    </div>
+                    <div className="empty-actions">
+                      {!layers.new && !layers.applied ? (
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => setLayers({ new: true, applied: true })}>打开全部图层</button>
+                      ) : filtersOn ? (
+                        <button type="button" className="btn btn-outline btn-sm" onClick={clearFilters}>清空筛选</button>
+                      ) : (
+                        <Link href="/explore" className="btn btn-outline btn-sm">去探索页</Link>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+                {rows.length === 0 && unlocatedJobs.length > 0 && !loadError ? (
+                  <div className="empty-box">
+                    <MapPinOff className="ic" />
+                    <div className="empty-title">{poiPending ? "正在匹配岗位位置…" : "当前定位岗位都在缺少地点列表里"}</div>
+                    <div className="empty-desc">可以放宽筛选，或点筛选行「缺少地点」查看并补抓、补地点。</div>
+                  </div>
+                ) : null}
 
-            {rows.map((row) => {
+                {rows.map((row) => {
               const rep = row.representative;
               const job = jobs.find((j) => j.id === row.jobId) || (rep as unknown as MapJob);
               const { isNew, badge, displayLoc } = viewJob({ ...job, location: rep.location, locations: job.locations || rep.locations || [] });
@@ -1994,71 +2117,9 @@ export function MapView() {
                   </div>
                 </article>
               );
-            })}
-
-            {unlocatedJobs.length > 0 ? (
-              <div className="unlocated">
-                <button type="button" className="unloc-toggle" aria-expanded={unlocatedOpen} onClick={() => setUnlocatedOpen((v) => !v)}>
-                  <ChevronRight className="ic chev" />
-                  未定位岗位 <span className="num" style={{ fontWeight: 500, color: "var(--faint)" }}>{unlocatedJobs.length}</span>
-                  <span className="unloc-hint">{unlocatedOpen ? "收起" : "缺地点，不参与驾车时长筛选"}</span>
-                </button>
-                {unlocatedOpen ? (
-                  <div className="unloc-list">
-                    {unlocatedJobs.map((job) => {
-                      const { isNew, badge } = viewJob(job);
-                      const fetching = fetchingIds.has(job.id);
-                      const reason = !job.company && isNew
-                        ? "缺公司名与地点"
-                        : !(job.locations?.length || job.location)
-                          ? "缺地点"
-                          : "未匹配到公司地址";
-                      const meta = isNew
-                        ? `${job.source || "招聘平台"} · ${reason}${job.salary ? ` · ${job.salary}` : ""}`
-                        : `${statusLabel(job.status)} · 报告 #${job.reportNum || "—"}${job.score ? ` · ${job.score}` : ""} · ${reason}`;
-                      return (
-                        <div className="u-card" key={job.id} role="listitem">
-                          <div className="u-top">
-                            <span className="u-co">{job.company || "公司名与地点待补抓"}</span>
-                            {badge}
-                          </div>
-                          <div className="u-role">{job.company ? `${job.company} · ${job.role}` : job.role}</div>
-                          <div className="u-meta">{job.location ? `${job.location} · ` : ""}{meta}</div>
-                          <div className="u-actions">
-                            <button type="button" className="act act-eval" onClick={() => openEditModal({ mode: "fill", job, title: "补充地点", subtitle: `${job.company || "待补抓公司"} · ${job.role}`, initialKeyword: job.company || job.role })}>
-                              <MapPin className="ic" />补地点
-                            </button>
-                            <button type="button" className="act act-primary" disabled={fetching} onClick={() => void handleRefetchOne(job)}>
-                              {fetching ? "补抓中…" : "补抓"}
-                            </button>
-                            <button
-                              type="button"
-                              className="act act-remove"
-                              title="确认职位页没有任何地点信息后移出地图，后续补抓会跳过"
-                              onClick={() => void excludeJob(job)}
-                            >
-                              <EyeOff className="ic" />移出地图
-                            </button>
-                            <span className="act-spacer" />
-                            {isNew ? (
-                              <>
-                                <a className="act act-icon" href={job.url} target="_blank" rel="noreferrer" aria-label="打开原帖" title="打开原帖"><ExternalLink className="ic" /></a>
-                                <button type="button" className="act act-icon" onClick={() => router.push("/explore")} aria-label="去探索页" title="去探索页"><Compass className="ic" /></button>
-                              </>
-                            ) : (
-                              <>
-                                <Link className="act act-icon" href={`/report/${job.reportNum || job.n || ""}`} aria-label="看报告" title="看报告"><FileText className="ic" /></Link>
-                                <Link className="act act-icon" href={`/pipeline?q=${encodeURIComponent(job.n || "")}`} aria-label="去管道页" title="去管道页"><ListChecks className="ic" /></Link>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+                })}
+              </>
+            )}
 
             {excluded.length > 0 ? (
               <div className="unlocated removed">
@@ -2099,7 +2160,7 @@ export function MapView() {
   );
 
   const mapPanel = (
-    <section className={`map-panel${!loading && !poiPending && locatedScoped.length === 0 ? " no-pins" : ""}`} aria-label="岗位地图">
+    <section className={`map-panel${!loading && (missingOnly || (!poiPending && mapVariants.length === 0)) ? " no-pins" : ""}`} aria-label="岗位地图">
       <div className="amap-box" ref={mapElRef} />
       {!amapReady ? (
         <div className="map-loading-cover">
@@ -2146,10 +2207,12 @@ export function MapView() {
         <span className="lg-item"><span className="lg-dot" style={{ background: "var(--st-offer-dot)" }} />录用通知</span>
         <span className="lg-item"><span className="lg-dot" style={{ background: "var(--st-hired-dot)" }} />已入职</span>
       </div>
-      <div className="map-empty-pill">{poiPending ? "正在匹配岗位位置…" : "当前筛选下没有可定位的岗位"}</div>
-      {!loading && !poiPending && rows.length === 0 ? (
+      <div className="map-empty-pill">
+        {missingOnly ? "缺少地点的岗位不在地图上显示" : poiPending ? "正在匹配岗位位置…" : "当前筛选下没有可定位的岗位"}
+      </div>
+      {!missingOnly && !loading && !poiPending && rows.length === 0 ? (
         <div className="map-pins-empty">
-          {unlocatedJobs.length > 0 ? "当前没有可定位的岗位，未定位岗位在下方列表里。" : "当前筛选条件下没有岗位。"}
+          {unlocatedJobs.length > 0 ? "当前没有可定位的岗位，缺少地点的岗位在「缺少地点」列表里。" : "当前筛选条件下没有岗位。"}
         </div>
       ) : null}
     </section>
