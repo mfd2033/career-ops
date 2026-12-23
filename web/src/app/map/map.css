@@ -57,6 +57,10 @@
 }
 
 .map-page * { box-sizing: border-box; }
+/* 地图页的弹窗、toast 等浮层要盖住 AppShell 的桌面侧栏 / 移动端顶栏（z-30）和助手按钮（z-50）。
+   .page-enter 的 isolation:isolate 会把页内 z-index 困在它下面，手机端结果弹窗的标题会被顶栏盖住；
+   这里只对地图页放开层叠隔离，其他页面保持原样。 */
+body:has(.map-page) .page-enter { isolation: auto; }
 .map-page [hidden] { display: none !important; }
 .map-page button { cursor: pointer; }
 .map-page .ic { width: 16px; height: 16px; flex-shrink: 0; }
