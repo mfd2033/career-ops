@@ -79,16 +79,29 @@ export function splitLocations(raw) {
   return Array.from(new Set(parts));
 }
 
-/** 从地点文本推断城市名（优先匹配 CITY_NAMES，再查区县别名）。 */
+/** 从地点文本推断城市名：取文本中最先出现的城市名或区县别名，避免地址里的校名/公司名带偏。 */
 export function cityFromLocation(location) {
   const text = String(location ?? "").trim();
   if (!text) return "";
+  let bestCity = "";
+  let bestIndex = Infinity;
   for (const name of CITY_NAMES) {
-    if (text.includes(name)) return name;
+    const index = text.indexOf(name);
+    if (index < 0) continue;
+    if (index < bestIndex || (index === bestIndex && name.length > bestCity.length)) {
+      bestCity = name;
+      bestIndex = index;
+    }
   }
   for (const [district, city] of Object.entries(DISTRICT_CITY_ALIASES)) {
-    if (text.includes(district)) return city;
+    const index = text.indexOf(district);
+    if (index < 0) continue;
+    if (index < bestIndex || (index === bestIndex && city.length > bestCity.length)) {
+      bestCity = city;
+      bestIndex = index;
+    }
   }
+  if (bestCity) return bestCity;
   const first = text.split(/\s*·\s*|\s+/)[0] ?? "";
   const m = first.match(/^([\u4e00-\u9fa5]{2,8}?)(?:市|区|县|新区)?$/);
   if (m && /(市|区|县|新区)$/.test(first)) {

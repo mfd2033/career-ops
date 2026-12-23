@@ -59,6 +59,10 @@ test("cityFromLocation 推断城市名", () => {
   assert.equal(cityFromLocation("北京 · 海淀区"), "北京");
   assert.equal(cityFromLocation("西安 · 高新区"), "西安");
   assert.equal(cityFromLocation("上海 · 浦东新区"), "上海");
+  // 地址里的校名/公司名含其他城市时，按最靠前的城市名判定，不能被后面的「北京」带偏。
+  assert.equal(cityFromLocation("郑州金水区北京理工大学郑州智能科技研究院"), "郑州");
+  assert.equal(cityFromLocation("金水区北京理工大学郑州智能科技研究院"), "郑州");
+  assert.equal(cityFromLocation("北京海淀区郑州大厦"), "北京");
   assert.equal(cityFromLocation(""), "");
 });
 
@@ -321,6 +325,7 @@ test("filterVariants / buildListRows / countByLayer", () => {
 
 test("poiKey 与 postedDaysAgo", () => {
   assert.equal(poiKey("超聚变", "郑东新区 · 龙子湖"), poiKey("超聚变", "郑州"));
+  assert.equal(poiKey("艾瑞迈迪", "郑州金水区北京理工大学郑州智能科技研究院"), "艾瑞迈迪|郑州");
   assert.equal(postedDaysAgo("2026-12-18", Date.parse("2026-12-21T10:00:00Z")), 3);
   assert.equal(postedDaysAgo("", Date.now()), 0);
 });
