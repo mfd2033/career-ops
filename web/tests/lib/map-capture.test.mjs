@@ -7,7 +7,10 @@ import {
   createCaptureManager,
   formatCaptureDuration,
   formatCaptureClock,
+  formatCaptureFinished,
+  formatCapturePeriod,
 } from "../../src/lib/map/map-capture.mjs";
+import { normalizeLastCaptureRun } from "../../src/lib/map/capture-runtime.mjs";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -187,4 +190,122 @@ test("CaptureManager.one 直接返回成功或失败", async () => {
   });
   assert.deepEqual(await manager.one({ url: "https://x.test/ok" }), { ok: true, result: { location: "郑州" } });
   assert.deepEqual(await manager.one({ url: "https://x.test/x" }), { ok: false, error: "nope" });
+});
+
+test("CaptureManager：onFinish 在完成前拿到整轮明细，暂停续跑只触发一次，空队列不覆盖", async () => {
+  const finished = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const manager = createCaptureManager({
+    captureTask: async (task) => {
+      if (task.url.endsWith("/1")) await gate;
+      if (task.url.endsWith("/bad")) throw new Error("原帖未提取到地点");
+      return { company: task.company, location: "郑州 · 金水区", source: "bsk" };
+    },
+    onFinish: (run) => finished.push(run),
+  });
+  manager.start([
+    { url: "https://x.test/1", company: "A", role: "r1", layer: "applied" },
+    { url: "https://x.test/bad", company: "B", role: "r2", layer: "new" },
+  ]);
+  manager.pause();
+  release();
+  await tick();
+  await tick();
+  assert.equal(manager.status().state, "paused");
+  assert.equal(finished.length, 0);
+  manager.resume();
+  await tick();
+  await tick();
+  await tick();
+  assert.equal(manager.status().state, "done");
+  assert.equal(finished.length, 1);
+  const run = finished[0];
+  assert.equal(run.total, 2);
+  assert.equal(run.succeeded, 1);
+  assert.equal(run.failed, 1);
+  assert.ok(run.startedAt && run.finishedAt);
+  assert.equal(run.results.length, 2);
+  assert.equal(run.results[0].ok, true);
+  assert.equal(run.results[0].result.location, "郑州 · 金水区");
+  assert.equal(run.results[1].ok, false);
+  assert.equal(run.results[1].error, "原帖未提取到地点");
+  assert.equal(run.results[1].layer, "new");
+  manager.start([]);
+  assert.equal(finished.length, 1);
+});
+
+test("normalizeLastCaptureRun：保留成功地点与失败原因，成功项优先用解析出的公司名", () => {
+  const run = normalizeLastCaptureRun({
+    startedAt: "2026-12-23T08:58:35.876Z",
+    finishedAt: "2026-12-23T09:27:59.922Z",
+    total: 2,
+    succeeded: 1,
+    failed: 1,
+    results: [
+      {
+        url: "https://x.test/1",
+        layer: "new",
+        company: "",
+        role: "产品经理",
+        ok: true,
+        result: { company: "超聚变", location: "郑州 · 郑东新区", source: "bsk" },
+        error: "",
+        at: "2026-12-23T08:58:36.000Z",
+      },
+      {
+        url: "https://x.test/2",
+        layer: "applied",
+        company: "猎聘",
+        role: "技术总监",
+        ok: false,
+        result: undefined,
+        error: "原帖未提取到地点",
+        at: "2026-12-23T09:25:01.000Z",
+      },
+    ],
+  });
+  assert.equal(run.total, 2);
+  assert.equal(run.succeeded, 1);
+  assert.equal(run.failed, 1);
+  assert.deepEqual(run.results[0], {
+    url: "https://x.test/1",
+    layer: "new",
+    company: "超聚变",
+    role: "产品经理",
+    ok: true,
+    location: "郑州 · 郑东新区",
+    error: "",
+    source: "bsk",
+    at: "2026-12-23T08:58:36.000Z",
+  });
+  assert.deepEqual(run.results[1], {
+    url: "https://x.test/2",
+    layer: "applied",
+    company: "猎聘",
+    role: "技术总监",
+    ok: false,
+    location: "",
+    error: "原帖未提取到地点",
+    source: "",
+    at: "2026-12-23T09:25:01.000Z",
+  });
+});
+
+test("formatCaptureFinished 与 formatCapturePeriod", () => {
+  const now = new Date(2026, 11, 23, 18, 0, 0).getTime();
+  assert.equal(formatCaptureFinished(new Date(2026, 11, 23, 17, 27).toISOString(), now), "今天 17:27");
+  assert.equal(formatCaptureFinished(new Date(2026, 11, 22, 9, 5).toISOString(), now), "昨天 09:05");
+  assert.equal(formatCaptureFinished(new Date(2026, 11, 20, 9, 5).toISOString(), now), "12月20日 09:05");
+  assert.equal(formatCaptureFinished("not-a-date", now), null);
+
+  assert.equal(
+    formatCapturePeriod(new Date(2026, 11, 23, 16, 58).toISOString(), new Date(2026, 11, 23, 17, 27).toISOString()),
+    "12月23日 16:58 – 17:27",
+  );
+  assert.equal(
+    formatCapturePeriod(new Date(2026, 11, 23, 23, 50).toISOString(), new Date(2026, 11, 24, 0, 10).toISOString()),
+    "12月23日 23:50 – 12月24日 00:10",
+  );
+  assert.equal(formatCapturePeriod("not-a-date", "not-a-date"), null);
 });

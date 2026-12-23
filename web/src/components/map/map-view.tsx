@@ -50,7 +50,12 @@ import {
   prefilterNearby,
   routeCacheKey,
 } from "@/lib/map/map-core.mjs";
-import { formatCaptureClock, formatCaptureDuration } from "@/lib/map/map-capture.mjs";
+import {
+  formatCaptureClock,
+  formatCaptureDuration,
+  formatCaptureFinished,
+  formatCapturePeriod,
+} from "@/lib/map/map-capture.mjs";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -138,6 +143,30 @@ type Origin = { lng: number; lat: number; label: string };
 
 type RouteRec = { minutes: number; km: number; at: number };
 
+type CaptureResultItem = {
+  url: string;
+  layer: Layer;
+  company: string;
+  role: string;
+  ok: boolean;
+  location: string;
+  error: string;
+  source?: string;
+  at?: string;
+};
+
+type CaptureRun = {
+  startedAt: string;
+  finishedAt: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: CaptureResultItem[];
+};
+
+type CaptureResultTab = "fail" | "ok" | "all";
+type ToastAction = { label: string; onClick: () => void };
+
 type CaptureStatus = {
   state: "idle" | "running" | "paused" | "done";
   total: number;
@@ -150,6 +179,7 @@ type CaptureStatus = {
   remainingMs?: number | null;
   etaAt?: string | null;
   errors?: { url: string; role: string; error: string }[];
+  lastRun?: CaptureRun | null;
 };
 
 type EditModal = {
@@ -362,6 +392,9 @@ export function MapView() {
   const [routes, setRoutes] = useState<Record<string, RouteRec>>({});
 
   const [capture, setCapture] = useState<CaptureStatus>({ state: "idle", total: 0, completed: 0, succeeded: 0, failed: 0 });
+  const [resultModalOpen, setResultModalOpen] = useState(false);
+  const [resultTab, setResultTab] = useState<CaptureResultTab>("fail");
+  const [resultQuery, setResultQuery] = useState("");
   const [fetchingIds, setFetchingIds] = useState<Set<string>>(new Set());
   const [evaluatingIds, setEvaluatingIds] = useState<Set<string>>(new Set());
 
@@ -376,7 +409,7 @@ export function MapView() {
   const [failModal, setFailModal] = useState<FailModal | null>(null);
   const [evalFail, setEvalFail] = useState<EvalFail | null>(null);
   const [pickJob, setPickJob] = useState<MapJob | null>(null);
-  const [toast, setToast] = useState<{ text: string; undo?: () => void; seq: number } | null>(null);
+  const [toast, setToast] = useState<{ text: string; action?: ToastAction; seq: number } | null>(null);
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const originRef = useRef<Origin | null>(null);
@@ -417,10 +450,11 @@ export function MapView() {
   pickJobRef.current = pickJob;
   const pickJobSaveRef = useRef<(job: MapJob, lng: number, lat: number) => void>(() => {});
 
-  const showToast = useCallback((text: string, undo?: () => void) => {
+  const showToast = useCallback((text: string, actionOrUndo?: (() => void) | ToastAction) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    setToast({ text, undo, seq: Date.now() });
-    toastTimer.current = setTimeout(() => setToast(null), undo ? 6500 : 3600);
+    const action = typeof actionOrUndo === "function" ? { label: "撤销", onClick: actionOrUndo } : actionOrUndo;
+    setToast({ text, action, seq: Date.now() });
+    toastTimer.current = setTimeout(() => setToast(null), action ? 6500 : 3600);
   }, []);
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
@@ -1246,11 +1280,33 @@ export function MapView() {
     return () => clearInterval(t);
   }, [capture.state, fetchCaptureStatus]);
 
+  const openResultModal = useCallback(() => {
+    const run = capture.lastRun;
+    if (!run || !run.total || !Array.isArray(run.results)) {
+      showToast("还没有上一轮补抓结果");
+      return;
+    }
+    setResultTab(run.failed > 0 ? "fail" : "ok");
+    setResultQuery("");
+    setResultModalOpen(true);
+  }, [capture.lastRun, showToast]);
+
   useEffect(() => {
     const prev = capturePrevRef.current;
     capturePrevRef.current = capture.state;
     if (capture.state === "done" && (prev === "running" || prev === "paused")) {
-      showToast(`补抓完成：成功 ${capture.succeeded} 条${capture.failed ? `，失败 ${capture.failed} 条` : ""}`);
+      const failedCount = capture.failed;
+      showToast(
+        `补抓完成：成功 ${capture.succeeded} 条${failedCount ? `，失败 ${failedCount} 条` : ""}`,
+        {
+          label: "查看结果",
+          onClick: () => {
+            setResultTab(failedCount > 0 ? "fail" : "ok");
+            setResultQuery("");
+            setResultModalOpen(true);
+          },
+        },
+      );
       void loadOverview(true);
     }
   }, [capture.state, capture.succeeded, capture.failed, loadOverview, showToast]);
@@ -1266,8 +1322,12 @@ export function MapView() {
         const s = (await r.json().catch(() => null)) as CaptureStatus | null;
         if (s && typeof s.state === "string") {
           setCapture(s);
-          if (action === "start" && s.total === 0) showToast("当前没有需要补抓的岗位");
-          else if (action === "pause" && s.state === "running") showToast("正在暂停：当前任务结束后停止");
+          if (action === "start") {
+            setBannerDismissed(false);
+            if (s.total === 0) showToast("当前没有需要补抓的岗位");
+          } else if (action === "pause" && s.state === "running") {
+            showToast("正在暂停：当前任务结束后停止");
+          }
         }
       } catch {
         showToast("补抓服务暂时不可用，请稍后重试");
@@ -1441,6 +1501,9 @@ export function MapView() {
   const captureElapsedText = typeof capture.elapsedMs === "number" ? formatCaptureDuration(capture.elapsedMs) : null;
   const captureRemainingText = typeof capture.remainingMs === "number" ? formatCaptureDuration(capture.remainingMs) : null;
   const captureEtaText = capture.etaAt ? formatCaptureClock(capture.etaAt) : null;
+  const lastRun =
+    capture.lastRun && capture.lastRun.total > 0 && Array.isArray(capture.lastRun.results) ? capture.lastRun : null;
+  const lastRunFinishedText = lastRun?.finishedAt ? formatCaptureFinished(lastRun.finishedAt) : null;
 
   const captureBanner = (() => {
     if (pickJob) {
@@ -1579,9 +1642,22 @@ export function MapView() {
           <span className="banner-icon"><MapPinOff className="ic" /></span>
           <div className="banner-body">
             <div className="banner-title">还有 {missingCount} 条岗位缺少地点</div>
-            <div className="banner-desc">补抓原帖后可定位到公司，并按驾车时长参与排序。</div>
+            <div className="banner-desc">
+              {lastRun ? (
+                <>
+                  上一轮补抓：成功 <span className="val num">{lastRun.succeeded}</span> 条
+                  {lastRun.failed ? <>，失败 <span className="val num">{lastRun.failed}</span> 条</> : null}
+                  {lastRunFinishedText ? <><span className="sep">·</span>{lastRunFinishedText} 完成</> : null}
+                </>
+              ) : (
+                "补抓原帖后可定位到公司，并按驾车时长参与排序。"
+              )}
+            </div>
           </div>
           <div className="banner-actions">
+            {lastRun ? (
+              <button type="button" className="btn btn-outline btn-sm" onClick={openResultModal}>查看结果</button>
+            ) : null}
             <button type="button" className="btn btn-primary btn-sm" onClick={() => void captureAction("start")}>开始补抓</button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setBannerDismissed(true)}>稍后</button>
           </div>
@@ -1662,7 +1738,10 @@ export function MapView() {
             <>地图内 <span className="num">{locatedScoped.length}</span> 个点位 · 列表 <span className="num">{rows.length}</span> 条</>
           )}
         </span>
-        {filtersOn && !loading ? <button type="button" className="link-btn" onClick={() => { setQuery(""); setDuration(0); setLayers({ new: true, applied: true }); setWindowDays(7); }}>清空筛选</button> : null}
+        <span className="list-meta-right">
+          {filtersOn && !loading ? <button type="button" className="link-btn" onClick={() => { setQuery(""); setDuration(0); setLayers({ new: true, applied: true }); setWindowDays(7); }}>清空筛选</button> : null}
+          {lastRun ? <button type="button" className="link-btn" onClick={openResultModal}>上次补抓结果</button> : null}
+        </span>
       </div>
       <div className="list-scroll" role="list" aria-busy={loading}>
         {loading ? (
@@ -2046,6 +2125,144 @@ export function MapView() {
         </>
       );
     }
+    if (resultModalOpen && lastRun) {
+      const query = resultQuery.trim().toLowerCase();
+      const baseRows =
+        resultTab === "fail"
+          ? lastRun.results.filter((r) => !r.ok)
+          : resultTab === "ok"
+            ? lastRun.results.filter((r) => r.ok)
+            : lastRun.results;
+      const resultRows = query
+        ? baseRows.filter((r) => [r.company, r.role, r.location, r.error].filter(Boolean).join(" ").toLowerCase().includes(query))
+        : baseRows;
+      const periodText = formatCapturePeriod(lastRun.startedAt, lastRun.finishedAt);
+      const startedMs = Date.parse(lastRun.startedAt);
+      const finishedMs = Date.parse(lastRun.finishedAt);
+      const durationText =
+        Number.isFinite(startedMs) && Number.isFinite(finishedMs) && finishedMs >= startedMs
+          ? formatCaptureDuration(finishedMs - startedMs)
+          : null;
+      const tabs: { key: CaptureResultTab; label: string; count: number }[] = [
+        { key: "fail", label: "失败", count: lastRun.failed },
+        { key: "ok", label: "成功", count: lastRun.succeeded },
+        { key: "all", label: "全部", count: lastRun.total },
+      ];
+      return (
+        <>
+          <div className="modal-scrim" role="presentation" onClick={() => setResultModalOpen(false)} />
+          <div className="modal result-modal" role="dialog" aria-modal="true" aria-labelledby="map-result-title">
+            <div className="modal-head">
+              <div>
+                <h2 id="map-result-title">上一轮补抓结果</h2>
+                <p className="modal-sub">
+                  {periodText ? (<>{periodText}<span className="sep">·</span></>) : null}
+                  {durationText ? (<>用时 <span className="num">{durationText}</span><span className="sep">·</span></>) : null}
+                  成功 <span className="num">{lastRun.succeeded}</span><span className="sep">·</span>失败 <span className="num">{lastRun.failed}</span>
+                </p>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setResultModalOpen(false)} aria-label="关闭" title="关闭"><X className="ic" /></button>
+            </div>
+            <div className="result-toolbar">
+              <div className="result-tabs" role="group" aria-label="按补抓结果筛选">
+                {tabs.map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    className={`result-tab${resultTab === tab.key ? " is-on" : ""}`}
+                    aria-pressed={resultTab === tab.key}
+                    onClick={() => setResultTab(tab.key)}
+                  >
+                    {tab.label} <span className="num">{tab.count}</span>
+                  </button>
+                ))}
+              </div>
+              <label className="modal-search result-search">
+                <Search className="ic" />
+                <input
+                  type="text"
+                  value={resultQuery}
+                  onChange={(e) => setResultQuery(e.target.value)}
+                  placeholder="搜索公司或岗位"
+                  aria-label="搜索补抓结果"
+                />
+              </label>
+            </div>
+            <div className="result-list" role="list">
+              {resultRows.length === 0 ? (
+                <div className="result-empty">没有匹配的岗位</div>
+              ) : resultRows.map((item, idx) => {
+                const layerLabel = item.layer === "new" ? "新岗位" : "已申请";
+                if (item.ok) {
+                  return (
+                    <div className="result-row" role="listitem" key={`${item.url}-${idx}`}>
+                      <div className="result-main">
+                        <div className="result-top">
+                          <span className="result-co">{item.company || "公司名待补抓"}</span>
+                          <span className="badge badge-ok"><span className="dot" />已补抓</span>
+                        </div>
+                        <div className="result-role">{item.role || "—"}</div>
+                        <div className="result-detail">
+                          <span className="layer-tag">{layerLabel}</span><span className="sep">·</span>地点：{item.location}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="result-row" role="listitem" key={`${item.url}-${idx}`}>
+                    <div className="result-main">
+                      <div className="result-top">
+                        <span className="result-co">{item.company || "公司名待补抓"}</span>
+                        <span className="badge badge-fail"><span className="dot" />失败</span>
+                      </div>
+                      <div className="result-role">{item.role || "—"}</div>
+                      <div className="result-detail is-fail">
+                        <span className="layer-tag">{layerLabel}</span><span className="sep">·</span>{item.error || "抓取失败"}
+                      </div>
+                    </div>
+                    <div className="result-actions">
+                      <button
+                        type="button"
+                        className="act"
+                        onClick={() => {
+                          const job: MapJob = jobs.find((j) => j.url === item.url) || {
+                            id: `${item.layer}:${item.url}`,
+                            layer: item.layer === "new" ? "new" : "applied",
+                            url: item.url,
+                            company: item.company || "",
+                            role: item.role || "",
+                            location: item.location || "",
+                            locations: item.location ? [item.location] : [],
+                          };
+                          setResultModalOpen(false);
+                          openEditModal({
+                            mode: "fill",
+                            job,
+                            title: "补充地点",
+                            subtitle: `${job.company || "待补抓公司"} · ${job.role}`,
+                            initialKeyword: job.company || job.role,
+                          });
+                        }}
+                      >
+                        <MapPin className="ic" /><span className="act-text">补地点</span>
+                      </button>
+                      <a className="act act-icon" href={item.url} target="_blank" rel="noreferrer" aria-label="打开原帖" title="打开原帖">
+                        <ExternalLink className="ic" />
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="result-foot">
+              <span>只保留最近一轮补抓记录</span>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setResultModalOpen(false)}>关闭</button>
+            </div>
+          </div>
+        </>
+      );
+    }
     if (editModal) {
       return (
         <>
@@ -2179,18 +2396,18 @@ export function MapView() {
       {toast ? (
         <div className="map-toast" role="status" key={toast.seq}>
           <span>{toast.text}</span>
-          {toast.undo ? (
+          {toast.action ? (
             <button
               type="button"
               className="undo"
               onClick={() => {
-                const fn = toast.undo;
+                const fn = toast.action?.onClick;
                 if (toastTimer.current) clearTimeout(toastTimer.current);
                 setToast(null);
                 fn?.();
               }}
             >
-              撤销
+              {toast.action.label}
             </button>
           ) : null}
         </div>

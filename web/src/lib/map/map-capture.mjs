@@ -95,11 +95,47 @@ export function formatCaptureClock(etaIso, nowMs = Date.now()) {
 }
 
 /**
+ * 把最近一次完成时间格式成本地时钟：今天 HH:mm / 昨天 HH:mm / 12月21日 HH:mm。
+ * 无效时间返回 null，界面据此不显示。
+ */
+export function formatCaptureFinished(iso, nowMs = Date.now()) {
+  const finished = new Date(iso);
+  if (Number.isNaN(finished.getTime())) return null;
+  const now = new Date(nowMs);
+  const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((dayStart(finished) - dayStart(now)) / 86_400_000);
+  const pad = (n) => String(n).padStart(2, "0");
+  const hm = `${pad(finished.getHours())}:${pad(finished.getMinutes())}`;
+  if (diffDays === 0) return `今天 ${hm}`;
+  if (diffDays === -1) return `昨天 ${hm}`;
+  return `${finished.getMonth() + 1}月${finished.getDate()}日 ${hm}`;
+}
+
+/**
+ * 把一轮补抓的起止时间格式化成「12月23日 16:58 – 17:27」，跨日时两端都带日期。
+ * 无效时间返回 null，界面据此不显示。
+ */
+export function formatCapturePeriod(startedIso, finishedIso) {
+  const start = new Date(startedIso);
+  const finish = new Date(finishedIso);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(finish.getTime())) return null;
+  const pad = (n) => String(n).padStart(2, "0");
+  const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const md = (d) => `${d.getMonth() + 1}月${d.getDate()}日`;
+  const sameDay =
+    start.getFullYear() === finish.getFullYear() &&
+    start.getMonth() === finish.getMonth() &&
+    start.getDate() === finish.getDate();
+  return `${md(start)} ${hm(start)} – ${sameDay ? hm(finish) : `${md(finish)} ${hm(finish)}`}`;
+}
+
+/**
  * 任务管理器：同一时间只跑一个抓取任务；暂停在当前任务结束后生效；续跑从断点继续。
  * 记录每条任务实际耗时，用于估算剩余耗时与结束时间（可注入 now 便于测试）。
- * @param {{ captureTask: (task: any) => Promise<any>, now?: () => number }} deps
+ * onFinish 在整轮抓取完成、状态切到 done 之前同步调用，用于持久化上一轮结果。
+ * @param {{ captureTask: (task: any) => Promise<any>, now?: () => number, onFinish?: (run: any) => void }} deps
  */
-export function createCaptureManager({ captureTask, now = () => Date.now() } = {}) {
+export function createCaptureManager({ captureTask, now = () => Date.now(), onFinish = null } = {}) {
   if (typeof captureTask !== "function") throw new Error("captureTask required");
   let tasks = [];
   let index = 0;
@@ -111,6 +147,7 @@ export function createCaptureManager({ captureTask, now = () => Date.now() } = {
   let startedAt = null;
   let finishedAt = null;
   const errors = [];
+  const results = [];
   /** 已完成任务的实际耗时（毫秒），不含暂停等待时间 */
   const taskDurations = [];
   let currentStartedAt = null;
@@ -150,20 +187,48 @@ export function createCaptureManager({ captureTask, now = () => Date.now() } = {
       const task = tasks[index];
       current = { url: task.url, company: task.company || "", role: task.role || "", layer: task.layer || "" };
       currentStartedAt = now();
+      const entry = {
+        url: task.url,
+        layer: task.layer || "",
+        company: task.company || "",
+        role: task.role || "",
+        ok: true,
+        result: undefined,
+        error: "",
+        at: new Date(currentStartedAt).toISOString(),
+      };
       try {
-        await captureTask(task);
+        entry.result = await captureTask(task);
         succeeded += 1;
       } catch (err) {
         failed += 1;
-        errors.push({ url: task.url, role: task.role || "", error: err instanceof Error ? err.message : String(err) });
+        const message = err instanceof Error ? err.message : String(err);
+        entry.ok = false;
+        entry.error = message;
+        errors.push({ url: task.url, role: task.role || "", error: message });
       }
+      results.push(entry);
       taskDurations.push(Math.max(0, now() - currentStartedAt));
       currentStartedAt = null;
       index += 1;
       current = null;
     }
-    state = "done";
     finishedAt = new Date(now()).toISOString();
+    if (typeof onFinish === "function") {
+      try {
+        onFinish({
+          startedAt,
+          finishedAt,
+          total: tasks.length,
+          succeeded,
+          failed,
+          results: results.map((r) => ({ ...r })),
+        });
+      } catch {
+        /* 持久化失败不能阻断状态切换；下一次补抓会覆盖 */
+      }
+    }
+    state = "done";
   }
 
   return {
@@ -181,6 +246,7 @@ export function createCaptureManager({ captureTask, now = () => Date.now() } = {
       succeeded = 0;
       failed = 0;
       errors.length = 0;
+      results.length = 0;
       taskDurations.length = 0;
       currentStartedAt = null;
       finishedAt = null;

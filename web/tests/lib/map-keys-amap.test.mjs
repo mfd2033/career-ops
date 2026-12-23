@@ -16,6 +16,8 @@ import {
   getFetchedLocation,
   getManualLocation,
   updateMapLocations,
+  putLastCaptureRun,
+  readLastCaptureRun,
 } from "../../src/lib/map/map-locations.mjs";
 import { AmapError, searchPoi, drivingRoute, testAmapKey, amapErrorBody } from "../../src/lib/map/amap.mjs";
 
@@ -71,6 +73,42 @@ test("map locations：手动纠错、自动 POI、抓取缓存互不覆盖", () 
       s.fetched["x"] = { company: "a", location: "郑州", at: "t" };
     });
     assert.equal(readMapLocations(root).fetched.x.company, "a");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("上一轮补抓结果：与位置缓存互不覆盖，可整轮覆盖", () => {
+  const root = tempRoot();
+  try {
+    assert.equal(readLastCaptureRun(root), null);
+    putFetchedLocation(root, "https://x.test/1", { company: "A", location: "郑州", source: "bsk" });
+    const run = {
+      startedAt: "2026-12-23T08:58:35.876Z",
+      finishedAt: "2026-12-23T09:27:59.922Z",
+      total: 2,
+      succeeded: 1,
+      failed: 1,
+      results: [
+        { url: "https://x.test/1", layer: "applied", company: "A", role: "r1", ok: true, location: "郑州", error: "", source: "bsk", at: "t1" },
+        { url: "https://x.test/2", layer: "applied", company: "B", role: "r2", ok: false, location: "", error: "原帖未提取到地点", source: "", at: "t2" },
+      ],
+    };
+    putLastCaptureRun(root, run);
+    assert.deepEqual(readLastCaptureRun(root), run);
+    // 写入其它缓存段不丢掉 lastCapture
+    putManualLocation(root, "https://x.test/2", { location: "郑州 · 金水区", lng: 113.7, lat: 34.8 });
+    putFetchedLocation(root, "https://x.test/2", { company: "B", location: "郑州", source: "bsk" });
+    assert.equal(readLastCaptureRun(root).total, 2);
+    assert.equal(readLastCaptureRun(root).results[1].ok, false);
+    // 新一轮覆盖旧的
+    const nextRun = { ...run, total: 1, succeeded: 0, failed: 1, results: run.results.slice(1) };
+    putLastCaptureRun(root, nextRun);
+    assert.deepEqual(readLastCaptureRun(root), nextRun);
+    // 非法输入不写入
+    assert.equal(putLastCaptureRun(root, null), null);
+    assert.equal(putLastCaptureRun(root, { total: 3 }), null);
+    assert.deepEqual(readLastCaptureRun(root), nextRun);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

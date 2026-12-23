@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { buildMapOverview } from "./map-overview.mjs";
-import { putFetchedLocation } from "./map-locations.mjs";
+import { putFetchedLocation, putLastCaptureRun } from "./map-locations.mjs";
 import { isJobUnlocated } from "./map-core.mjs";
 import { createCaptureManager, extractPostingMeta, extractFromJobPosting, extractJsonLdBlocks } from "./map-capture.mjs";
 import { isBskBoardUrl } from "../bsk-daemon.mjs";
@@ -146,12 +146,46 @@ export async function runCaptureTask(root, task) {
   return { company, location, source, record };
 }
 
+/** 把任务管理器的一轮结果规整成落盘形状：只保留界面需要展示的字段。 */
+export function normalizeLastCaptureRun(run) {
+  const results = (Array.isArray(run?.results) ? run.results : []).map((item) => {
+    const ok = Boolean(item?.ok);
+    const meta = ok && item?.result && typeof item.result === "object" ? item.result : {};
+    return {
+      url: String(item?.url || ""),
+      layer: item?.layer === "new" ? "new" : "applied",
+      company: String(ok ? meta.company || item?.company || "" : item?.company || "").trim(),
+      role: String(item?.role || "").trim(),
+      ok,
+      location: ok ? String(meta.location || "").trim() : "",
+      error: ok ? "" : String(item?.error || "补抓失败").trim(),
+      source: ok ? String(meta.source || "").trim() : "",
+      at: String(item?.at || ""),
+    };
+  });
+  return {
+    startedAt: String(run?.startedAt || ""),
+    finishedAt: String(run?.finishedAt || ""),
+    total: Number(run?.total) || results.length,
+    succeeded: Number(run?.succeeded) || 0,
+    failed: Number(run?.failed) || 0,
+    results,
+  };
+}
+
 function getManager(root) {
   const key = "__careerOpsMapCaptureManager";
   if (!globalScope[key] || globalScope[key].root !== root) {
     globalScope[key] = {
       root,
-      manager: createCaptureManager({ captureTask: (task) => runCaptureTask(root, task) }),
+      manager: createCaptureManager({
+        captureTask: (task) => runCaptureTask(root, task),
+        onFinish: (run) => {
+          const lastRun = normalizeLastCaptureRun(run);
+          // 空队列的 done 不覆盖上一轮真实结果
+          if (lastRun.total > 0) putLastCaptureRun(root, lastRun);
+        },
+      }),
     };
   }
   return globalScope[key].manager;

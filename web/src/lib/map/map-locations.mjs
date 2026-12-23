@@ -9,15 +9,15 @@ import { normalizeUrl } from "../core/url-key.mjs";
 export const MAP_LOCATIONS_REL = path.join("data", "map-locations.json");
 
 /**
- * @returns {{ version: number, manual: Record<string, any>, poi: Record<string, any>, fetched: Record<string, any> }}
+ * @returns {{ version: number, manual: Record<string, any>, poi: Record<string, any>, fetched: Record<string, any>, lastCapture: any }}
  */
 function emptyStore() {
-  return { version: 1, manual: {}, poi: {}, fetched: {} };
+  return { version: 1, manual: {}, poi: {}, fetched: {}, lastCapture: null };
 }
 
 /**
  * @param {string} root
- * @returns {{ version: number, manual: Record<string, any>, poi: Record<string, any>, fetched: Record<string, any> }}
+ * @returns {{ version: number, manual: Record<string, any>, poi: Record<string, any>, fetched: Record<string, any>, lastCapture: any }}
  */
 export function readMapLocations(root) {
   try {
@@ -33,6 +33,9 @@ function normalizeStore(raw) {
   if (!raw || typeof raw !== "object") return base;
   for (const key of ["manual", "poi", "fetched"]) {
     if (raw[key] && typeof raw[key] === "object" && !Array.isArray(raw[key])) base[key] = { ...raw[key] };
+  }
+  if (raw.lastCapture && typeof raw.lastCapture === "object" && !Array.isArray(raw.lastCapture)) {
+    base.lastCapture = raw.lastCapture;
   }
   return base;
 }
@@ -173,6 +176,22 @@ export function getFetchedLocation(store, url) {
 export function getManualLocation(store, url) {
   const key = locationKey(url);
   return key ? store.manual?.[key] ?? null : null;
+}
+
+/** 保存上一轮补抓结果（整轮字段 + 每条任务的成功/失败明细），覆盖旧的一轮。 */
+export function putLastCaptureRun(root, run) {
+  if (!run || typeof run !== "object" || !Array.isArray(run.results)) return null;
+  updateMapLocations(root, (store) => {
+    store.lastCapture = run;
+  });
+  return run;
+}
+
+/** 读取上一轮补抓结果；缺失或结构不合法时返回 null。 */
+export function readLastCaptureRun(root) {
+  const run = readMapLocations(root).lastCapture;
+  if (!run || typeof run !== "object" || !Array.isArray(run.results)) return null;
+  return run;
 }
 
 /**
