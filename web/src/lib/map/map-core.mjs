@@ -426,6 +426,22 @@ export function addressPoiKey(location) {
   return text ? `addr|${text.toLowerCase()}` : "";
 }
 
+/**
+ * 岗位 POI 查询键：公司+城市主键在前，地点细到街道/楼宇时附带地址兜底键。
+ * 服务端按地址命中缓存时只写地址键，客户端只查主键会每次刷新都重复请求同一岗位。
+ */
+export function poiLookupKeys(company, location) {
+  const keys = [];
+  if (String(company ?? "").trim() && String(location ?? "").trim()) {
+    keys.push(poiKey(company, location));
+  }
+  if (hasDetailedAddress(location)) {
+    const addrKey = addressPoiKey(location);
+    if (addrKey && !keys.includes(addrKey)) keys.push(addrKey);
+  }
+  return keys;
+}
+
 /** 两点直线距离（km）。入参 {lng, lat}；非法返回 null。 */
 export function haversineKm(a, b) {
   if (!a || !b) return null;

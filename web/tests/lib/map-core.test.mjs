@@ -20,6 +20,7 @@ import {
   isJobMissingForMap,
   poiKey,
   poiKeysToReset,
+  poiLookupKeys,
   hasDetailedAddress,
   addressPoiKey,
   normalizeCityName,
@@ -373,6 +374,15 @@ test("hasDetailedAddress 与 addressPoiKey 区分城市/区县与详细地址", 
   assert.equal(hasDetailedAddress("郑州郑州银行"), true);
   assert.equal(addressPoiKey("郑州管城回族区牧原集团"), "addr|郑州管城回族区牧原集团");
   assert.equal(addressPoiKey("  "), "");
+});
+
+test("poiLookupKeys 同时给出公司主键与详细地址兜底键", () => {
+  assert.deepEqual(poiLookupKeys("必谦科技", "郑州金水区平安保险大厦郑州市经三路68号"), [
+    "必谦科技|郑州",
+    "addr|郑州金水区平安保险大厦郑州市经三路68号",
+  ]);
+  assert.deepEqual(poiLookupKeys("必谦科技", "郑州 · 金水区"), ["必谦科技|郑州"]);
+  assert.deepEqual(poiLookupKeys("", "郑州"), []);
 });
 
 test("clusterPoints 低缩放聚合、放大后散开", () => {

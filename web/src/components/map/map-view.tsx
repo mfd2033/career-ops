@@ -49,8 +49,8 @@ import {
   formatKm,
   haversineKm,
   isJobMissingForMap,
-  poiKey,
   poiKeysToReset,
+  poiLookupKeys,
   prefilterNearby,
   routeCacheKey,
 } from "@/lib/map/map-core.mjs";
@@ -586,22 +586,30 @@ export function MapView() {
       // 没有公司名的岗位不猜 POI，留给未定位区补抓或补地点。
       const keyword = v.company || "";
       if (!keyword) continue;
-      const key = poiKey(keyword, v.location);
+      const lookup = poiLookupKeys(keyword, v.location);
+      if (!lookup.length) continue;
+      // 公司主键或详细地址兜底键任一已缓存，就不再进匹配队列。
+      if (lookup.some((k) => has(poiByKey, k))) continue;
+      const key = lookup[0];
       if (!map.has(key)) map.set(key, { key, company: keyword, location: v.location });
     }
     return [...map.values()];
-  }, [scopedBase]);
+  }, [scopedBase, poiByKey]);
 
   const poiStats = useMemo(() => {
     const keys = new Set<string>();
+    const doneKeys = new Set<string>();
     for (const v of scopedBase) {
       if (v.manual || v.destination || !v.location) continue;
       const keyword = v.company || "";
-      if (keyword) keys.add(poiKey(keyword, v.location));
+      if (!keyword) continue;
+      const lookup = poiLookupKeys(keyword, v.location);
+      if (!lookup.length) continue;
+      const key = lookup[0];
+      keys.add(key);
+      if (lookup.some((k) => has(poiByKey, k))) doneKeys.add(key);
     }
-    let done = 0;
-    for (const k of keys) if (has(poiByKey, k)) done += 1;
-    return { total: keys.size, done };
+    return { total: keys.size, done: doneKeys.size };
   }, [scopedBase, poiByKey]);
 
   const pumpPoiQueue = useCallback(async () => {
@@ -713,15 +721,15 @@ export function MapView() {
       let poiDistrict = v.poiDistrict || "";
       if (!destination) {
         const keyword = v.company || "";
-        const key = keyword && v.location ? poiKey(keyword, v.location) : "";
-        if (key && has(poiByKey, key)) {
-          const poi = poiByKey[key];
-          if (poi) {
-            destination = { lng: Number(poi.lng), lat: Number(poi.lat) };
-            poiName = poi.name || poi.poiName || "";
-            poiAddress = poi.address || "";
-            poiDistrict = poi.district || "";
-          }
+        const lookup = keyword && v.location ? poiLookupKeys(keyword, v.location) : [];
+        for (const key of lookup) {
+          const poi = has(poiByKey, key) ? poiByKey[key] : null;
+          if (!poi) continue;
+          destination = { lng: Number(poi.lng), lat: Number(poi.lat) };
+          poiName = poi.name || poi.poiName || "";
+          poiAddress = poi.address || "";
+          poiDistrict = poi.district || "";
+          break;
         }
       }
       const straightKm = origin && destination ? haversineKm(origin, destination) : null;
