@@ -21,6 +21,7 @@ import {
   poiKey,
   poiKeysToReset,
   poiLookupKeys,
+  poiLookupStatus,
   hasDetailedAddress,
   addressPoiKey,
   normalizeCityName,
@@ -335,6 +336,14 @@ test("isJobMissingForMap：POI 全部未命中也算缺少地点，找到 POI �
   // 手动确认位置的岗位永不算缺少地点
   const manualJob = { ...job, manual: { lng: 113.6, lat: 34.7, location: "郑州" } };
   assert.equal(isJobMissingForMap(manualJob, expandVariants([manualJob]), { [key]: null }), false);
+  // 公司主键负缓存但详细地址兜底尚未查完时不算缺少地点；地址也确认未命中后才算缺
+  const detailedJob = { id: "applied:1933", layer: "applied", company: "前锦网络信息技术（上海）有限公司", location: "经开区第二十二大街与航海东路交叉口" };
+  const detailedVariants = expandVariants([detailedJob]);
+  const companyKey = poiKey(detailedJob.company, detailedJob.location);
+  const addrKey = addressPoiKey(detailedJob.location);
+  assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: null }), false);
+  assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: null, [addrKey]: null }), true);
+  assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: null, [addrKey]: { lng: 113.83, lat: 34.72 } }), false);
 });
 
 test("poiKeysToReset：地点变更或变为详细地址时清掉旧负缓存", () => {
@@ -372,6 +381,7 @@ test("hasDetailedAddress 与 addressPoiKey 区分城市/区县与详细地址", 
   assert.equal(hasDetailedAddress("郑州管城回族区牧原大厦1801"), true);
   assert.equal(hasDetailedAddress("郑州金水区绿地原盛国际1号楼A座15楼6768室"), true);
   assert.equal(hasDetailedAddress("郑州郑州银行"), true);
+  assert.equal(hasDetailedAddress("郑州站"), true);
   assert.equal(addressPoiKey("郑州管城回族区牧原集团"), "addr|郑州管城回族区牧原集团");
   assert.equal(addressPoiKey("  "), "");
 });
@@ -383,6 +393,22 @@ test("poiLookupKeys 同时给出公司主键与详细地址兜底键", () => {
   ]);
   assert.deepEqual(poiLookupKeys("必谦科技", "郑州 · 金水区"), ["必谦科技|郑州"]);
   assert.deepEqual(poiLookupKeys("", "郑州"), []);
+});
+
+test("poiLookupStatus 区分命中、未命中与待查（含地址兜底）", () => {
+  const company = "前锦网络信息技术（上海）有限公司";
+  const shortLoc = "郑州";
+  const shortKey = poiKey(company, shortLoc);
+  const addrLoc = "经开区第二十二大街与航海东路交叉口";
+  const companyKey = poiKey(company, addrLoc);
+  const addrKey = addressPoiKey(addrLoc);
+  assert.equal(poiLookupStatus(company, shortLoc, {}), "pending");
+  assert.equal(poiLookupStatus(company, shortLoc, { [shortKey]: null }), "not_found");
+  assert.equal(poiLookupStatus(company, shortLoc, { [shortKey]: { lng: 1, lat: 2 } }), "found");
+  // 公司主键负缓存、地址键还没查过：必须继续走地址兜底
+  assert.equal(poiLookupStatus(company, addrLoc, { [companyKey]: null }), "pending");
+  assert.equal(poiLookupStatus(company, addrLoc, { [addrKey]: { lng: 1, lat: 2 } }), "found");
+  assert.equal(poiLookupStatus(company, addrLoc, { [companyKey]: null, [addrKey]: null }), "not_found");
 });
 
 test("clusterPoints 低缩放聚合、放大后散开", () => {

@@ -216,7 +216,7 @@ const LOCATION_NOISE_RE =
   /(需确认|待确认|不确定|未确认|未写|未提|未说明|未注明|未提供|详见|见下|标注|估计|保守|区间|月薪|薪资|候选人|现居|工作地|出差|坐班|远程|可接受|优先|是否|意愿|安排|要求|通勤|许可|岗位|职责|面议|一致|矛盾|标记|主体|社保|签约|招聘|显示|落户|户籍|居住证|加班|检索|快照|来源|聚合|办公地(?!址))/;
 const LOCATION_SPLIT_RE = /\s*[/／|｜、,，;；]\s*/;
 // 超过 40 字的候选文本必须带街道门牌或楼宇信息，才认定为完整地址。
-const ADDRESS_DETAIL_RE = /(?:路|街|大道|巷|弄|胡同|号|栋|幢|座|楼|层|室|单元|园区|大厦|广场|中心|基地|产业园)/;
+const ADDRESS_DETAIL_RE = /(?:路|街|大道|巷|弄|胡同|号|栋|幢|座|楼|层|室|单元|园区|大厦|广场|中心|基地|产业园|站|机场|码头)/;
 
 /**
  * 从报告正文 / 原帖文本中提取地点文本。只认显式标签与紧邻的中文城市名，不做无根据猜测。
@@ -442,6 +442,22 @@ export function poiLookupKeys(company, location) {
   return keys;
 }
 
+/**
+ * 岗位 POI 缓存状态：found（任一键命中坐标）/ not_found（已查完所有可用兜底且全是负缓存）/
+ * pending（仍需请求）。公司主键为负缓存但详细地址键尚未查过时，必须继续走地址兜底。
+ */
+export function poiLookupStatus(company, location, poiCache) {
+  const keys = poiLookupKeys(company, location);
+  if (!keys.length) return "none";
+  const cache = poiCache && typeof poiCache === "object" ? poiCache : {};
+  const hasKey = (k) => Object.prototype.hasOwnProperty.call(cache, k);
+  if (keys.some((k) => hasKey(k) && cache[k])) return "found";
+  const addrKey = keys.length > 1 ? keys[keys.length - 1] : "";
+  if (addrKey && !hasKey(addrKey)) return "pending";
+  if (keys.some((k) => hasKey(k))) return "not_found";
+  return "pending";
+}
+
 /** 两点直线距离（km）。入参 {lng, lat}；非法返回 null。 */
 export function haversineKm(a, b) {
   if (!a || !b) return null;
@@ -571,9 +587,8 @@ export function isJobMissingForMap(job, variants, poiCache) {
   if (isJobUnlocated(job)) return true;
   const own = (Array.isArray(variants) ? variants : []).filter((v) => v && v.jobId === job.id && !v.manual);
   if (!own.length || !String(job.company ?? "").trim()) return false;
-  const poi = poiCache && typeof poiCache === "object" ? poiCache : {};
-  const keys = new Set(own.map((v) => poiKey(job.company, v.location)));
-  return [...keys].every((k) => Object.prototype.hasOwnProperty.call(poi, k) && poi[k] === null);
+  // 有任一城市变体命中坐标（含详细地址兜底）或仍在等待查询，就不算缺少地点。
+  return own.every((v) => poiLookupStatus(job.company, v.location, poiCache) === "not_found");
 }
 
 /**

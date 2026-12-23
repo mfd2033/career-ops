@@ -51,6 +51,7 @@ import {
   isJobMissingForMap,
   poiKeysToReset,
   poiLookupKeys,
+  poiLookupStatus,
   prefilterNearby,
   routeCacheKey,
 } from "@/lib/map/map-core.mjs";
@@ -588,8 +589,9 @@ export function MapView() {
       if (!keyword) continue;
       const lookup = poiLookupKeys(keyword, v.location);
       if (!lookup.length) continue;
-      // 公司主键或详细地址兜底键任一已缓存，就不再进匹配队列。
-      if (lookup.some((k) => has(poiByKey, k))) continue;
+      // 公司主键或详细地址兜底键已查完、或命中坐标，就不再进匹配队列；
+      // 公司主键是负缓存但地址兜底还没查过时仍算待匹配。
+      if (poiLookupStatus(keyword, v.location, poiByKey) !== "pending") continue;
       const key = lookup[0];
       if (!map.has(key)) map.set(key, { key, company: keyword, location: v.location });
     }
@@ -607,7 +609,7 @@ export function MapView() {
       if (!lookup.length) continue;
       const key = lookup[0];
       keys.add(key);
-      if (lookup.some((k) => has(poiByKey, k))) doneKeys.add(key);
+      if (poiLookupStatus(keyword, v.location, poiByKey) !== "pending") doneKeys.add(key);
     }
     return { total: keys.size, done: doneKeys.size };
   }, [scopedBase, poiByKey]);
