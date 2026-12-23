@@ -148,6 +148,16 @@ export function extractLocationFromText(text) {
   return "";
 }
 
+// 猎聘等页面会把「城市-区县 + 公司名」的地址拼接多段，同一城市在文本里出现多次；
+// 这种情况只保留开头那段城市与区县，避免整行超长被丢弃或展示成公司名字符串。
+function collapseRepeatedCityPrefix(value) {
+  const repeated = CITY_NAMES.some((city) => value.split(city).length > 2);
+  if (!repeated) return value;
+  const match = value.match(/^([\u4e00-\u9fa5]{2,6}?)[-—–·\s]*([\u4e00-\u9fa5]{2,8}?(?:新区|开发区|高新区|区|县|市))/);
+  if (!match || !CITY_NAMES.includes(match[1])) return value;
+  return `${match[1]} · ${match[2]}`;
+}
+
 function stripLocationNoise(value) {
   let s = String(value ?? "").trim();
   if (!s) return "";
@@ -160,6 +170,7 @@ function stripLocationNoise(value) {
   s = s.replace(/^[（()）\[\]【】《》「」『』`"'“”‘’\s]+|[（()）\[\]【】《》「」『』`"'“”‘’\s]+$/g, "").trim();
   s = s.replace(/^(?:位于|在|：|:|\s)+/, "").trim();
   if (!s) return "";
+  s = collapseRepeatedCityPrefix(s);
   if (s.length > 40) {
     // 智联等详情页的完整地址常超过 40 字（如「新郑市…产业园B区12号楼3楼」），
     // 只有单行、无可拆词、且带门牌/楼宇信息的文本才放行，避免把整段备注当地点。
