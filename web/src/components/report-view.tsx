@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, FileText, ExternalLink, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowLeft, FileText, ExternalLink, ChevronDown, ChevronLeft, ChevronRight, MapPin } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useEffect, useState } from "react";
@@ -454,6 +454,9 @@ export function ReportView({
     rawStatus !== "-" &&
     ["SKIP", "DISCARDED", "REJECTED", "EXPIRED"].includes(canonStatus(rawStatus));
   const pdfReady = (app?.pdf ?? "").includes("✅");
+  // 地图入口只对地图图层内的状态显示：已评估与进行中的投递状态；
+  // 已拒绝 / 已放弃 / 跳过 / 已失效的岗位不在图上，避免点了无处可定位。
+  const mapEligible = Boolean(app) && ["EVALUATED", "APPLIED", "RESPONDED", "INTERVIEW", "OFFER", "HIRED"].includes(canonStatus(rawStatus));
   // The tailored CV is recorded in data/pdf-index.tsv keyed by its REPORT number
   // (a re-evaluated row keeps its tracker `#` but links a new report file, so the
   // two differ). Resolving the view/open links by that exact number — not the
@@ -567,6 +570,15 @@ export function ReportView({
               fallbackHref={`/pipeline${contextQuery}`}
               hasListContext={position != null}
             />
+          )}
+          {mapEligible && (
+            <Link
+              href={`/map?report=${encodeURIComponent(linkedReport)}`}
+              title={t("pipeline.report.viewOnMapTitle")}
+              className="inline-flex items-center justify-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand max-sm:min-h-[44px]"
+            >
+              <MapPin className="size-3.5" /> {t("pipeline.report.viewOnMap")}
+            </Link>
           )}
           <GeneratePdfButton n={id} report={linkedReport} company={companyLabel} pdfReady={pdfReady} />
           <ReevaluateButton id={id} url={url && url.startsWith("http") ? url : undefined} company={companyLabel} />

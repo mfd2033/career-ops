@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeUrl } from "../core/url-key.mjs";
-import { poiEntryMatchesKey } from "./map-core.mjs";
+import { normalizeMapLayer, poiEntryMatchesKey } from "./map-core.mjs";
 
 export const MAP_LOCATIONS_REL = path.join("data", "map-locations.json");
 
@@ -214,7 +214,8 @@ export function putExcludedJob(root, entry) {
     id: String(entry?.id ?? "").trim(),
     company: String(entry?.company ?? "").trim(),
     role: String(entry?.role ?? "").trim(),
-    layer: entry?.layer === "new" ? "new" : "applied",
+    layer: normalizeMapLayer(entry?.layer),
+    reportNum: String(entry?.reportNum ?? "").trim(),
     at: new Date().toISOString(),
   };
   updateMapLocations(root, (store) => {
@@ -249,7 +250,8 @@ export function excludedJobsForClient(store) {
       id: String(record.id ?? ""),
       company: String(record.company ?? ""),
       role: String(record.role ?? ""),
-      layer: record.layer === "new" ? "new" : "applied",
+      layer: normalizeMapLayer(record.layer),
+      reportNum: String(record.reportNum ?? ""),
       at: String(record.at ?? ""),
     }));
 }

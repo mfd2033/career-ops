@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ChevronDown,
@@ -54,6 +54,9 @@ import {
   poiLookupKeys,
   poiLookupStatus,
   prefilterNearby,
+  normalizeMapLayer,
+  normalizeReportId,
+  findJobByReportId,
   routeCacheKey,
 } from "@/lib/map/map-core.mjs";
 import {
@@ -65,7 +68,7 @@ import {
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-type Layer = "new" | "applied";
+type Layer = "new" | "evaluated" | "applied";
 
 type ManualLocation = {
   location: string;
@@ -177,6 +180,7 @@ type ExcludedJob = {
   company: string;
   role: string;
   layer: Layer;
+  reportNum?: string;
   at: string;
 };
 
@@ -351,7 +355,14 @@ function statusLabel(status?: string): string {
 
 function statusClass(status?: string): string {
   const s = String(status || "Applied");
+  if (s === "Evaluated") return "st-evaluated";
   return IN_PROGRESS_STATUSES.includes(s as never) ? `st-${s.toLowerCase()}` : "st-applied";
+}
+
+function layerLabel(layer?: string): string {
+  if (layer === "new") return "新岗位";
+  if (layer === "evaluated") return "已评估";
+  return "已申请";
 }
 
 function candidateLocation(c: PoiCandidate): string {
@@ -377,6 +388,8 @@ function postedLabel(days?: number): string {
 
 export function MapView() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const deepReportParam = (searchParams.get("report") || "").trim();
   const { jobs: workerJobs, startJob } = useJobs();
 
   const [jobs, setJobs] = useState<MapJob[]>([]);
@@ -389,7 +402,7 @@ export function MapView() {
   const [amapReady, setAmapReady] = useState(false);
   const [zoomTick, setZoomTick] = useState(12);
 
-  const [layers, setLayers] = useState({ new: true, applied: true });
+  const [layers, setLayers] = useState({ new: true, evaluated: true, applied: true });
   const [duration, setDuration] = useState(0);
   const [windowDays, setWindowDays] = useState(7);
   const [query, setQuery] = useState("");
@@ -460,6 +473,11 @@ export function MapView() {
   const prefilterSigRef = useRef("");
   const poiLastRequestAtRef = useRef(0);
   const routeLastRequestAtRef = useRef(0);
+  // 深链定位（/map?report=N）：定位完成后锁住地图中心，直到用户主动选点/选岗位/重新定位。
+  const focusLockRef = useRef(false);
+  const pendingFocusCenterRef = useRef(false);
+  const pendingFocusScrollRef = useRef(false);
+  const deepHandledRef = useRef("");
 
   const capturePrevRef = useRef<string>("idle");
   const editSeqRef = useRef(0);
@@ -516,8 +534,21 @@ export function MapView() {
     void loadOverview();
   }, [loadOverview]);
 
+  // 评估 worker 完成后（无论从地图页还是其他入口派发），自动重拉总览让新评估岗位出现在地图上。
+  useEffect(() => {
+    const onDone = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { kind?: string } | undefined;
+      if (detail?.kind === "evaluate" || detail?.kind === "batch-evaluate") void loadOverview(true);
+    };
+    window.addEventListener("co-job-done", onDone);
+    return () => window.removeEventListener("co-job-done", onDone);
+  }, [loadOverview]);
+
   /* ── 位置：读取本地记录；没有就请求一次定位 ─────────────────────────── */
   const applyOrigin = useCallback((next: Origin | null) => {
+    // 手动选点/改位置后解除深链定位锁定，让地图中心跟随新的用户位置。
+    focusLockRef.current = false;
+    pendingFocusCenterRef.current = false;
     setOrigin(next);
     writeOrigin(next);
     if (next) setGeoStatus("ok");
@@ -535,6 +566,11 @@ export function MapView() {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           const next: Origin = { lng: pos.coords.longitude, lat: pos.coords.latitude, label: "当前位置" };
+          // 用户主动点「定位到我」时解除深链定位锁定；进入页面时的自动定位不覆盖深链定位。
+          if (manualClick) {
+            focusLockRef.current = false;
+            pendingFocusCenterRef.current = false;
+          }
           setOrigin(next);
           writeOrigin(next);
           setGeoStatus("ok");
@@ -765,9 +801,26 @@ export function MapView() {
     return m;
   }, [rows]);
   const counts = useMemo(
-    () => countByLayer(jobs, { layers, windowDays, query, duration: 0 }) as { new: number; applied: number },
+    () => countByLayer(jobs, { layers, windowDays, query, duration: 0 }) as { new: number; evaluated: number; applied: number },
     [jobs, layers, windowDays, query],
   );
+
+  // 深链定位目标：按报告号匹配已评估/已申请图层岗位（reportNum 优先，tracker n 兜底）。
+  const deepTargetJob = useMemo(
+    () => (deepReportParam ? (findJobByReportId(jobs, deepReportParam) as MapJob | null) : null),
+    [jobs, deepReportParam],
+  );
+  const deepTargetVariants = useMemo(
+    () => (deepTargetJob ? baseVariants.filter((v) => v.jobId === deepTargetJob.id) : []),
+    [baseVariants, deepTargetJob?.id],
+  );
+  const deepTargetWaiting = useMemo(() => {
+    if (!deepTargetJob || poiDisabled) return false;
+    return deepTargetVariants.some((v) => {
+      if (v.manual || v.destination || !v.location || !v.company) return false;
+      return poiLookupStatus(v.company, v.location, poiByKey) === "pending";
+    });
+  }, [deepTargetJob?.id, deepTargetVariants, poiByKey, poiDisabled]);
 
   const unlocatedJobs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -775,6 +828,8 @@ export function MapView() {
     for (const job of jobs) {
       if (job.layer === "new") {
         if (!layers.new || (Number(job.postedDays) || 0) > windowDays) continue;
+      } else if (job.layer === "evaluated") {
+        if (!layers.evaluated) continue;
       } else if (!layers.applied) continue;
       if (q) {
         const hay = [job.company, job.role, job.location, (job.locations || []).join(" "), job.source].filter(Boolean).join(" ").toLowerCase();
@@ -784,6 +839,95 @@ export function MapView() {
     }
     return out;
   }, [jobs, layers, windowDays, query, baseVariants, poiByKey]);
+
+  // 深链定位（/map?report=N）：目标岗位定位完成后才清除待处理标记，避免 POI 异步解析期间
+  // 误判为缺少地点；缺少地点时切到「缺少地点」列表并定位到对应卡片。
+  useEffect(() => {
+    deepHandledRef.current = "";
+  }, [deepReportParam]);
+
+  useEffect(() => {
+    if (!deepReportParam || loading || loadError) return;
+    if (deepHandledRef.current === deepReportParam) return;
+    if (config && (!config.configured || mapLoadError)) return;
+    if (!config) return;
+    if (!deepTargetJob) {
+      deepHandledRef.current = deepReportParam;
+      const target = normalizeReportId(deepReportParam);
+      const excludedHit = excluded.find((rec) => {
+        if (normalizeReportId(rec.reportNum) === target) return true;
+        const id = String(rec.id || "");
+        const rowId = id.startsWith("applied:") ? id.slice("applied:".length) : "";
+        return Boolean(rowId) && normalizeReportId(rowId) === target;
+      });
+      if (excludedHit) {
+        setRemovedOpen(true);
+        showToast("该岗位已移出地图，可在「已移出地图」中恢复");
+      } else {
+        showToast("未在地图中找到该报告对应的岗位（可能不在图层或已移出地图）");
+      }
+      return;
+    }
+    // 确保目标岗位所在图层开启、没有筛选条件挡住定位，再等待 POI 匹配结果。
+    const targetLayer = deepTargetJob.layer;
+    if (!layers[targetLayer] || query.trim() || duration > 0 || missingOnly) {
+      if (!layers[targetLayer]) setLayers((prev) => ({ ...prev, [targetLayer]: true }));
+      if (query.trim()) setQuery("");
+      if (duration > 0) setDuration(0);
+      if (missingOnly) setMissingOnly(false);
+      return;
+    }
+    if (deepTargetWaiting) return;
+    const placedForTarget = placedVariants.filter((v) => v.jobId === deepTargetJob.id);
+    if (!placedForTarget.some((v) => v.destination)) {
+      deepHandledRef.current = deepReportParam;
+      focusLockRef.current = true;
+      pendingFocusCenterRef.current = false;
+      pendingFocusScrollRef.current = true;
+      setDuration(0);
+      setQuery("");
+      setSelectedVariantId(null);
+      setSelectedJobId(deepTargetJob.id);
+      setMissingOnly(true);
+      showToast("该岗位缺少可定位地址，已切到「缺少地点」列表");
+      return;
+    }
+    const row = rowByJob.get(deepTargetJob.id);
+    if (!row) return;
+    deepHandledRef.current = deepReportParam;
+    focusLockRef.current = true;
+    pendingFocusCenterRef.current = true;
+    pendingFocusScrollRef.current = true;
+    setMissingOnly(false);
+    setSelectedJobId(deepTargetJob.id);
+    setSelectedVariantId(row.representative.id);
+    if (!row.representative.drivingMinutes) enqueueRoutesRef.current([row.representative.id]);
+    const label = [deepTargetJob.company, deepTargetJob.role].filter(Boolean).join(" · ") || "该岗位";
+    showToast(`已定位到 ${label} 的工作地点`);
+  }, [
+    deepReportParam, deepTargetJob, deepTargetWaiting, loading, loadError, config, mapLoadError,
+    layers, query, duration, missingOnly, placedVariants, rowByJob, excluded, showToast,
+  ]);
+
+  // 深链定位把地图放大并居中到目标点位；只执行一次，之后用户可自由拖动地图。
+  useEffect(() => {
+    if (!pendingFocusCenterRef.current || !amapReady || !selectedVariantId) return;
+    const map = mapRef.current;
+    if (!map) return;
+    const variant = placedVariants.find((v) => v.id === selectedVariantId);
+    if (!variant?.destination) return;
+    try { map.setZoomAndCenter(15, [variant.destination.lng, variant.destination.lat]); } catch { /* ignore */ }
+    pendingFocusCenterRef.current = false;
+  }, [amapReady, selectedVariantId, placedVariants]);
+
+  // 深链定位后把列表滚动到高亮卡片，避免用户还要在长列表里手动找。
+  useEffect(() => {
+    if (!pendingFocusScrollRef.current || !selectedJobId) return;
+    const card = document.querySelector(`.map-page [data-job-id="${CSS.escape(selectedJobId)}"]`);
+    if (!card) return;
+    card.scrollIntoView({ block: "center" });
+    pendingFocusScrollRef.current = false;
+  }, [selectedJobId, missingOnly, rows.length, unlocatedJobs.length]);
 
   /* ── 驾车路由队列 ───────────────────────────────────────────────────── */
   const cacheRoute = useCallback((key: string, rec: RouteRec) => {
@@ -989,10 +1133,11 @@ export function MapView() {
     return () => obs.disconnect();
   }, []);
 
-  // 位置变化时把地图中心移过去
+  // 位置变化时把地图中心移过去；深链定位锁定期间跳过，避免自动定位覆盖目标岗位位置。
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !amapReady || !origin) return;
+    if (focusLockRef.current) return;
     try { map.setCenter([origin.lng, origin.lat]); } catch { /* ignore */ }
   }, [origin?.lng, origin?.lat, amapReady]);
 
@@ -1058,7 +1203,7 @@ export function MapView() {
       const selected = selectedVariantRef.current === v.id;
       const el = document.createElement("button");
       el.type = "button";
-      el.className = `mp-marker${selected ? " is-selected" : ""}${v.layer === "applied" ? ` ${statusClass(v.status)}` : ""}`;
+      el.className = `mp-marker${selected ? " is-selected" : ""}${v.layer === "applied" || v.layer === "evaluated" ? ` ${statusClass(v.status)}` : ""}`;
       el.dataset.kind = v.layer;
       el.title = `${v.company || "未知公司"} · ${v.role} · ${v.location}`;
       el.setAttribute("aria-label", `${v.company || "未知公司"}，${v.role}，${v.location}`);
@@ -1080,6 +1225,8 @@ export function MapView() {
   /* ── 交互：选中、筛选、卡片操作 ─────────────────────────────────────── */
   const handleSelectRow = useCallback(
     (row: ListRow) => {
+      focusLockRef.current = false;
+      pendingFocusCenterRef.current = false;
       setSelectedJobId(row.jobId);
       setSelectedVariantId(row.representative.id);
       if (!row.representative.drivingMinutes) enqueueRoutesRef.current([row.representative.id]);
@@ -1088,6 +1235,8 @@ export function MapView() {
   );
   const handleSelectMarker = useCallback(
     (v: Variant) => {
+      focusLockRef.current = false;
+      pendingFocusCenterRef.current = false;
       setSelectedJobId(v.jobId);
       setSelectedVariantId(v.id);
       if (!v.drivingMinutes) enqueueRoutesRef.current([v.id]);
@@ -1141,6 +1290,7 @@ export function MapView() {
             company: job.company || "",
             role: job.role || "",
             layer: job.layer,
+            reportNum: job.reportNum || job.n || "",
           }),
         });
         const d = (await r.json().catch(() => null)) as { error?: string; excluded?: ExcludedJob } | null;
@@ -1169,7 +1319,7 @@ export function MapView() {
       void excludeJob(
         existing || {
           id: `${item.layer}:${urlKey || item.url}`,
-          layer: item.layer === "new" ? "new" : "applied",
+          layer: normalizeMapLayer(item.layer) as Layer,
           url: item.url,
           company: item.company || "",
           role: item.role || "",
@@ -1330,8 +1480,9 @@ export function MapView() {
         showToast("状态修改失败，请重试");
         return;
       }
-      if (IN_PROGRESS_STATUSES.includes(value as never)) {
-        setJobs((prevJobs) => prevJobs.map((j) => (j.id === job.id ? { ...j, status: value } : j)));
+      const valueLayer: Layer = value === "Evaluated" ? "evaluated" : "applied";
+      if (value === "Evaluated" || IN_PROGRESS_STATUSES.includes(value as never)) {
+        setJobs((prevJobs) => prevJobs.map((j) => (j.id === job.id ? { ...j, status: value, layer: valueLayer } : j)));
         showToast(`状态已改为「${label}」`);
         return;
       }
@@ -1595,11 +1746,11 @@ export function MapView() {
 
   /* ── 批量操作的派生展示 ─────────────────────────────────────────────── */
   const missingCount = unlocatedJobs.length;
-  const filtersOn = Boolean(query.trim()) || duration > 0 || !layers.new || !layers.applied || windowDays !== 7;
+  const filtersOn = Boolean(query.trim()) || duration > 0 || !layers.new || !layers.evaluated || !layers.applied || windowDays !== 7;
   const clearFilters = () => {
     setQuery("");
     setDuration(0);
-    setLayers({ new: true, applied: true });
+    setLayers({ new: true, evaluated: true, applied: true });
     setWindowDays(7);
   };
   // 进入缺少地点视图：驾车时长筛选不适用，先清空，避免残留筛选影响返回后的列表。
@@ -1810,7 +1961,7 @@ export function MapView() {
         ? "缺地点"
         : "未匹配到公司地址";
     return (
-      <div className="u-card" key={job.id} role="listitem">
+      <div className={`u-card${selectedJobId === job.id ? " is-focus" : ""}`} key={job.id} role="listitem" data-job-id={job.id}>
         <div className="u-top">
           <span className="u-co">{job.company || "公司名与地点待补抓"}</span>
           {badge}
@@ -1902,6 +2053,9 @@ export function MapView() {
         <div className="chip-row" role="group" aria-label="岗位图层">
           <button type="button" className={`chip layer-chip${layers.new ? " is-on" : ""}`} aria-pressed={layers.new} onClick={() => setLayers((s) => ({ ...s, new: !s.new }))}>
             <span className="dot dot-new" />新岗位 <span className="chip-count">{loading ? "…" : counts.new}</span>
+          </button>
+          <button type="button" className={`chip layer-chip${layers.evaluated ? " is-on" : ""}`} aria-pressed={layers.evaluated} onClick={() => setLayers((s) => ({ ...s, evaluated: !s.evaluated }))}>
+            <span className="dot dot-evaluated" />已评估 <span className="chip-count">{loading ? "…" : counts.evaluated}</span>
           </button>
           <button type="button" className={`chip layer-chip${layers.applied ? " is-on" : ""}`} aria-pressed={layers.applied} onClick={() => setLayers((s) => ({ ...s, applied: !s.applied }))}>
             <span className="dot dot-applied" />已申请 <span className="chip-count">{loading ? "…" : counts.applied}</span>
@@ -1998,20 +2152,20 @@ export function MapView() {
               <>
                 {rows.length === 0 && unlocatedJobs.length === 0 && !loadError ? (
                   <div className="empty-box">
-                    {!layers.new && !layers.applied ? <MapIcon className="ic" /> : <Search className="ic" />}
-                    <div className="empty-title">{!layers.new && !layers.applied ? "两个图层都已关闭" : filtersOn ? "没有符合条件的岗位" : excluded.length > 0 ? "当前没有在图的岗位" : "暂时没有可定位的岗位"}</div>
+                    {!layers.new && !layers.evaluated && !layers.applied ? <MapIcon className="ic" /> : <Search className="ic" />}
+                    <div className="empty-title">{!layers.new && !layers.evaluated && !layers.applied ? "三个图层都已关闭" : filtersOn ? "没有符合条件的岗位" : excluded.length > 0 ? "当前没有在图的岗位" : "暂时没有可定位的岗位"}</div>
                     <div className="empty-desc">
-                      {!layers.new && !layers.applied
+                      {!layers.new && !layers.evaluated && !layers.applied
                         ? "打开图层后，这里会显示附近的岗位。"
                         : filtersOn
                           ? "试试放宽驾车时长、切换时间窗，或清空搜索关键字。"
                           : excluded.length > 0
                             ? `已移出 ${excluded.length} 条岗位，可在下方「已移出地图」里展开恢复。`
-                            : "近 7 天没有新岗位，也没有进行中的申请。可以切换时间窗或去探索页扫描。"}
+                            : "近 7 天没有新岗位，也没有已评估或进行中的申请。可以切换时间窗或去探索页扫描。"}
                     </div>
                     <div className="empty-actions">
-                      {!layers.new && !layers.applied ? (
-                        <button type="button" className="btn btn-outline btn-sm" onClick={() => setLayers({ new: true, applied: true })}>打开全部图层</button>
+                      {!layers.new && !layers.evaluated && !layers.applied ? (
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => setLayers({ new: true, evaluated: true, applied: true })}>打开全部图层</button>
                       ) : filtersOn ? (
                         <button type="button" className="btn btn-outline btn-sm" onClick={clearFilters}>清空筛选</button>
                       ) : (
@@ -2148,7 +2302,7 @@ export function MapView() {
                           <span className="badge badge-offmap">已移出</span>
                         </div>
                         <div className="u-role">{rec.role || "—"}</div>
-                        <div className="u-meta">{rec.layer === "new" ? "新岗位" : "已申请"} · 后续补抓不再包含</div>
+                        <div className="u-meta">{layerLabel(rec.layer)} · 后续补抓不再包含</div>
                         <div className="u-actions">
                           <button type="button" className="act act-restore" onClick={() => void restoreExcluded(rec)}>
                             <RotateCcw className="ic" />恢复
@@ -2212,6 +2366,7 @@ export function MapView() {
       </div>
       <div className="map-legend" aria-hidden="true">
         <span className="lg-item"><span className="lg-dot" style={{ background: "var(--cat-new)" }} />新岗位</span>
+        <span className="lg-item"><span className="lg-dot" style={{ background: "var(--st-evaluated-dot)" }} />已评估</span>
         <span className="lg-item"><span className="lg-dot" style={{ background: "var(--st-applied-dot)" }} />已申请</span>
         <span className="lg-item"><span className="lg-dot" style={{ background: "var(--st-responded-dot)" }} />已回复</span>
         <span className="lg-item"><span className="lg-dot" style={{ background: "var(--st-interview-dot)" }} />面试中</span>
@@ -2406,7 +2561,7 @@ export function MapView() {
               {resultRows.length === 0 ? (
                 <div className="result-empty">没有匹配的岗位</div>
               ) : resultRows.map((item, idx) => {
-                const layerLabel = item.layer === "new" ? "新岗位" : "已申请";
+                const layerName = layerLabel(item.layer);
                 const removed = isResultExcluded(item.url);
                 if (item.ok) {
                   return (
@@ -2419,7 +2574,7 @@ export function MapView() {
                         </div>
                         <div className="result-role">{item.role || "—"}</div>
                         <div className="result-detail">
-                          <span className="layer-tag">{layerLabel}</span><span className="sep">·</span>地点：{item.location}
+                          <span className="layer-tag">{layerName}</span><span className="sep">·</span>地点：{item.location}
                         </div>
                       </div>
                     </div>
@@ -2435,7 +2590,7 @@ export function MapView() {
                       </div>
                       <div className="result-role">{item.role || "—"}</div>
                       <div className="result-detail is-fail">
-                        <span className="layer-tag">{layerLabel}</span><span className="sep">·</span>{item.error || "抓取失败"}
+                        <span className="layer-tag">{layerName}</span><span className="sep">·</span>{item.error || "抓取失败"}
                       </div>
                     </div>
                     <div className="result-actions">
@@ -2457,7 +2612,7 @@ export function MapView() {
                             onClick={() => {
                               const job: MapJob = jobs.find((j) => j.url === item.url) || {
                                 id: `${item.layer}:${item.url}`,
-                                layer: item.layer === "new" ? "new" : "applied",
+                                layer: normalizeMapLayer(item.layer) as Layer,
                                 url: item.url,
                                 company: item.company || "",
                                 role: item.role || "",

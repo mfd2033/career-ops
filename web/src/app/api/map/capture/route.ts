@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { captureStatus, startCapture, pauseCapture, resumeCapture, captureOne } from "@/lib/map/capture-runtime.mjs";
 import { readLastCaptureRun } from "@/lib/map/map-locations.mjs";
+import { normalizeMapLayer } from "@/lib/map/map-core.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest) {
     if (!/^https?:\/\//i.test(url)) return Response.json({ error: "valid job url required" }, { status: 400 });
     const result = await captureOne(root, {
       url,
-      layer: body.layer === "new" ? "new" : "applied",
+      layer: normalizeMapLayer(body.layer),
       company: typeof body.company === "string" ? body.company : "",
       role: typeof body.role === "string" ? body.role : "",
       location: typeof body.location === "string" ? body.location : "",

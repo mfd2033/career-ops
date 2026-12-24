@@ -140,9 +140,13 @@ test("移出地图：按归一化 URL 记录，与位置缓存互不覆盖，可
       [{ key: "https://x.test/job/1", company: "A", role: "前端" }],
     );
     // 无 URL 的岗位退回 job id
-    const byId = putExcludedJob(root, { url: "", id: "applied:42", company: "B", role: "后端" });
+    const byId = putExcludedJob(root, { url: "", id: "applied:42", layer: "evaluated", reportNum: "128", company: "B", role: "后端" });
     assert.equal(byId.key, "applied:42");
-    assert.equal(excludedJobsForClient(readMapLocations(root)).length, 2);
+    assert.equal(byId.layer, "evaluated");
+    const excludedClient = excludedJobsForClient(readMapLocations(root));
+    assert.equal(excludedClient.length, 2);
+    assert.equal(excludedClient.find((r) => r.key === "applied:42").reportNum, "128");
+    assert.equal(excludedClient.find((r) => r.key === "applied:42").layer, "evaluated");
     // 恢复只删指定项
     assert.equal(removeExcludedJob(root, { url, id: "new:https://x.test/job/1" }), true);
     assert.equal(removeExcludedJob(root, { url, id: "new:https://x.test/job/1" }), false);

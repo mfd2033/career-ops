@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { buildMapOverview } from "./map-overview.mjs";
 import { putFetchedLocation, putLastCaptureRun, readMapLocations, locationKey } from "./map-locations.mjs";
-import { expandVariants, hasDetailedAddress, isJobMissingForMap, isJobUnlocated } from "./map-core.mjs";
+import { expandVariants, hasDetailedAddress, isJobMissingForMap, isJobUnlocated, normalizeMapLayer } from "./map-core.mjs";
 import {
   createCaptureManager,
   extractPostingMeta,
@@ -172,7 +172,7 @@ export async function runCaptureTask(root, task) {
   const company = meta.company || raw.company || String(task.company || "");
   // raw.location 可能是详情页横幅城市（如 BOSS 的「郑州」），正文提取的详细地址更具体时优先。
   const location = pickCaptureLocation(raw.location, meta.location);
-  const layer = task.layer === "new" ? "new" : "applied";
+  const layer = normalizeMapLayer(task.layer);
   const missing = [];
   if (!location) missing.push("地点");
   if (layer === "new" && !company) missing.push("公司名");
@@ -191,7 +191,7 @@ export function normalizeLastCaptureRun(run) {
     const meta = ok && item?.result && typeof item.result === "object" ? item.result : {};
     return {
       url: String(item?.url || ""),
-      layer: item?.layer === "new" ? "new" : "applied",
+      layer: normalizeMapLayer(item?.layer),
       company: String(ok ? meta.company || item?.company || "" : item?.company || "").trim(),
       role: String(item?.role || "").trim(),
       ok,

@@ -275,6 +275,45 @@ test("buildCaptureTasks：BOSS 岗位只有城市级地点时按版本补抓一�
   }
 });
 
+test("buildMapOverview：Evaluated 岗位进入已评估图层，并支持补抓与移出", () => {
+  const root = makeRoot();
+  try {
+    fs.writeFileSync(path.join(root, "data/scan-history.tsv"), "");
+    fs.writeFileSync(path.join(root, "portals.yml"), "title_filter:\n  positive: [产品]\n  negative: []\n");
+    fs.writeFileSync(path.join(root, "data/pipeline.md"), "");
+    fs.writeFileSync(
+      path.join(root, "data/applications.md"),
+      HEADER +
+        "| 107 | 2026-12-01 | 宇通客车 | — | 智能座舱产品经理 | 4.1/5 | Evaluated | | ✅ | [107](../reports/107-yutong.md) | | https://x.test/apply/107 | |\n" +
+        "| 108 | 2026-12-01 | 缺地点公司 | — | AI 产品经理 | 4.0/5 | Evaluated | | ✅ | | | https://x.test/apply/108 | |\n" +
+        "| 109 | 2026-12-01 | 已拒绝公司 | — | 产品经理 | 2.0/5 | Rejected | | ❌ | | | https://x.test/apply/109 | 郑州 |\n",
+    );
+    fs.writeFileSync(path.join(root, "reports/107-yutong.md"), "# Evaluation\n\n---\n\n工作地点：郑州-管城区\n");
+
+    const { jobs } = buildMapOverview(root, { now: NOW, days: 30 });
+    const evaluated = jobs.filter((j) => j.layer === "evaluated");
+    assert.deepEqual(evaluated.map((j) => j.n).sort(), ["107", "108"]);
+    assert.equal(evaluated.find((j) => j.n === "107").status, "Evaluated");
+    assert.deepEqual(evaluated.find((j) => j.n === "107").locations, ["郑州 · 管城区"]);
+    assert.equal(evaluated.find((j) => j.n === "107").reportNum, "107");
+    assert.deepEqual(evaluated.find((j) => j.n === "108").locations, []);
+    assert.equal(jobs.some((j) => j.n === "109"), false);
+
+    // 已评估岗位缺地点时进入补抓队列
+    assert.deepEqual(buildCaptureTasks(root).map((t) => t.url), ["https://x.test/apply/108"]);
+
+    // 移出记录保留 evaluated 图层，并同时跳过总览与补抓
+    putExcludedJob(root, { url: "https://x.test/apply/107", id: "applied:107", layer: "evaluated", company: "宇通客车", role: "智能座舱产品经理" });
+    putExcludedJob(root, { url: "https://x.test/apply/108", id: "applied:108", layer: "evaluated", company: "缺地点公司", role: "AI 产品经理" });
+    const after = buildMapOverview(root, { now: NOW, days: 30 });
+    assert.deepEqual(after.jobs.filter((j) => j.layer === "evaluated"), []);
+    assert.ok(after.excluded.every((r) => r.layer === "evaluated"));
+    assert.deepEqual(buildCaptureTasks(root), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("buildMapOverview：空目录返回空列表", () => {
   const root = makeRoot();
   try {

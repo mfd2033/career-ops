@@ -20,6 +20,8 @@
   --st-interview-dot: #d97706;
   --st-offer-dot: #16a34a;
   --st-hired-dot: #15803d;
+  --st-evaluated: #6d28d9;
+  --st-evaluated-dot: #8b5cf6;
   --mp-shadow-sm: 0 1px 2px rgba(20, 18, 12, 0.08), 0 4px 12px -4px rgba(20, 18, 12, 0.16);
   --mp-shadow-md: 0 12px 32px -12px rgba(20, 18, 12, 0.35), 0 2px 6px rgba(20, 18, 12, 0.08);
   --mp-shadow-lg: 0 24px 60px -18px rgba(20, 18, 12, 0.45), 0 4px 12px rgba(20, 18, 12, 0.12);
@@ -51,6 +53,8 @@
   --st-interview-dot: #fbbf24;
   --st-offer-dot: #34d399;
   --st-hired-dot: #10b981;
+  --st-evaluated: #c4b5fd;
+  --st-evaluated-dot: #a78bfa;
   --mp-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 12px -4px rgba(0, 0, 0, 0.5);
   --mp-shadow-md: 0 12px 32px -12px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(0, 0, 0, 0.4);
   --mp-shadow-lg: 0 24px 60px -18px rgba(0, 0, 0, 0.75), 0 4px 12px rgba(0, 0, 0, 0.45);
@@ -203,6 +207,7 @@ body:has(.map-page) .page-enter { isolation: auto; }
 .map-page .chip .ic { width: 13px; height: 13px; }
 .map-page .chip-divider { width: 1px; height: 16px; background: var(--border); flex-shrink: 0; margin: 0 1px; }
 .map-page .chip .dot.dot-new { background: var(--cat-new); }
+.map-page .chip .dot.dot-evaluated { background: var(--st-evaluated-dot); }
 .map-page .chip .dot.dot-applied { background: conic-gradient(var(--st-applied-dot) 0 32%, var(--st-interview-dot) 0 66%, var(--st-offer-dot) 0); }
 .map-page .chip-count { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--faint); }
 .map-page .chip.is-on .chip-count { color: var(--brand-text); opacity: 0.85; }
@@ -281,6 +286,7 @@ body:has(.map-page) .page-enter { isolation: auto; }
 .map-page .badge-new { --badge-fg: var(--cat-new-text); --badge-bg: var(--cat-new-soft); --badge-dot: var(--cat-new); }
 .map-page .badge-offmap { --badge-fg: var(--muted); --badge-bg: var(--surface-hover); }
 .map-page .st-applied { --badge-fg: var(--st-applied); --badge-bg: color-mix(in srgb, var(--st-applied-dot) 15%, transparent); --badge-dot: var(--st-applied-dot); }
+.map-page .st-evaluated { --badge-fg: var(--st-evaluated); --badge-bg: color-mix(in srgb, var(--st-evaluated-dot) 15%, transparent); --badge-dot: var(--st-evaluated-dot); }
 .map-page .st-responded { --badge-fg: var(--st-responded); --badge-bg: color-mix(in srgb, var(--st-responded-dot) 15%, transparent); --badge-dot: var(--st-responded-dot); }
 .map-page .st-interview { --badge-fg: var(--st-interview); --badge-bg: color-mix(in srgb, var(--st-interview-dot) 16%, transparent); --badge-dot: var(--st-interview-dot); }
 .map-page .st-offer { --badge-fg: var(--st-offer); --badge-bg: color-mix(in srgb, var(--st-offer-dot) 15%, transparent); --badge-dot: var(--st-offer-dot); }
@@ -300,6 +306,7 @@ body:has(.map-page) .page-enter { isolation: auto; }
 .map-page .u-list { display: flex; flex-direction: column; gap: 2px; }
 .map-page .u-card { padding: 9px 10px 8px; border-radius: 10px; transition: background-color 0.15s; }
 .map-page .u-card:hover { background: var(--surface-hover); }
+.map-page .u-card.is-focus { background: color-mix(in srgb, var(--mp-brand-soft) 55%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mp-brand) 45%, var(--border)); }
 .map-page .u-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .map-page .u-co { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .map-page .u-role { margin-top: 1px; font-size: 13.5px; font-weight: 600; color: var(--fg); line-height: 1.4; }
@@ -385,6 +392,7 @@ body:has(.map-page) .page-enter { isolation: auto; }
 /* AMap 自定义标记内容（不在 .marker 下，由高德插入到 amap-marker 内） */
 .mp-marker { width: 30px; height: 38px; padding: 0; border: 0; background: transparent; display: flex; justify-content: center; align-items: flex-start; cursor: pointer; }
 .mp-marker[data-kind="new"] { --pin-color: var(--cat-new); --pin-fg: var(--cat-new-fg); }
+.mp-marker[data-kind="evaluated"] { --pin-color: var(--st-evaluated-dot); --pin-fg: #fff; }
 .mp-marker[data-kind="applied"] { --pin-color: var(--st-applied-dot); --pin-fg: #fff; }
 .mp-marker[data-kind="applied"].st-applied { --pin-color: var(--st-applied-dot); }
 .mp-marker[data-kind="applied"].st-responded { --pin-color: var(--st-responded-dot); }
@@ -413,6 +421,7 @@ body:has(.map-page) .page-enter { isolation: auto; }
   justify-content: center; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.26); cursor: pointer; transition: filter 0.15s ease;
 }
 .mp-cluster[data-kind="new"] { --pin-color: var(--cat-new); --pin-fg: var(--cat-new-fg); }
+.mp-cluster[data-kind="evaluated"] { --pin-color: var(--st-evaluated-dot); --pin-fg: #fff; }
 .mp-cluster[data-kind="applied"] { --pin-color: var(--st-applied-dot); --pin-fg: #fff; }
 .mp-cluster[data-kind="mixed"] { --pin-color: var(--fg); --pin-fg: var(--bg); }
 .mp-cluster:hover { filter: brightness(1.06); }

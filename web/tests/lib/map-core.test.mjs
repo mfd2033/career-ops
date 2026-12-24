@@ -35,6 +35,10 @@ import {
   poiEntryMatchesKey,
   postedDaysAgo,
   clusterPoints,
+  normalizeMapLayer,
+  mapLayerForStatus,
+  normalizeReportId,
+  findJobByReportId,
 } from "../../src/lib/map/map-core.mjs";
 
 test("normalizeLocationText 规整城市与区县分隔符", () => {
@@ -350,21 +354,50 @@ test("filterVariants / buildListRows / countByLayer", () => {
     { id: "n1#郑州", jobId: "n1", layer: "new", company: "超聚变", role: "产品经理", location: "郑州", postedDays: 2, destination: { lng: 113.8, lat: 34.8 }, straightKm: 20, drivingMinutes: 30, drivingKm: 15 },
     { id: "n1#成都", jobId: "n1", layer: "new", company: "超聚变", role: "产品经理", location: "成都", postedDays: 2, destination: { lng: 104, lat: 30.6 }, straightKm: 900, drivingMinutes: null, drivingKm: null },
     { id: "n2#郑州", jobId: "n2", layer: "new", company: "汉威", role: "物联网产品经理", location: "郑州", postedDays: 10, destination: { lng: 113.5, lat: 34.8 }, straightKm: 12, drivingMinutes: 18, drivingKm: 9 },
+    { id: "e1#郑州", jobId: "e1", layer: "evaluated", company: "宇通客车", role: "智能座舱产品经理", location: "郑州", postedDays: 0, status: "Evaluated", destination: { lng: 113.68, lat: 34.72 }, straightKm: 7, drivingMinutes: 22, drivingKm: 10 },
     { id: "a1#郑州", jobId: "a1", layer: "applied", company: "宇通", role: "产品经理", location: "郑州", postedDays: 0, destination: { lng: 113.7, lat: 34.7 }, straightKm: 8, drivingMinutes: 25, drivingKm: 11 },
   ];
-  const f = { layers: { new: true, applied: true }, windowDays: 7, duration: 0, query: "" };
-  assert.deepEqual(countByLayer([{ layer: "new", postedDays: 2, company: "超聚变" }, { layer: "new", postedDays: 10, company: "汉威" }, { layer: "applied", postedDays: 0 }], f), { new: 1, applied: 1 });
+  const f = { layers: { new: true, evaluated: true, applied: true }, windowDays: 7, duration: 0, query: "" };
+  assert.deepEqual(countByLayer([{ layer: "new", postedDays: 2, company: "超聚变" }, { layer: "new", postedDays: 10, company: "汉威" }, { layer: "evaluated", postedDays: 0, company: "宇通客车" }, { layer: "applied", postedDays: 0 }], f), { new: 1, evaluated: 1, applied: 1 });
   const visible = filterVariants(variants, f);
-  assert.equal(visible.length, 3);
+  assert.equal(visible.length, 4);
 
   const rows = buildListRows(visible);
-  assert.deepEqual(rows.map((r) => r.jobId), ["a1", "n1"]);
+  assert.deepEqual(rows.map((r) => r.jobId), ["e1", "a1", "n1"]);
   assert.equal(rows.find((r) => r.jobId === "n1").representative.id, "n1#郑州");
 
   const dur = filterVariants(variants, { ...f, windowDays: 30, duration: 20 });
   assert.deepEqual(dur.map((v) => v.id), ["n2#郑州"]);
-  assert.deepEqual(countByLayer([{ layer: "new", postedDays: 2, company: "超聚变" }, { layer: "new", postedDays: 10, company: "汉威" }], f), { new: 1, applied: 0 });
-  assert.deepEqual(buildListRows(filterVariants(variants, { ...f, layers: { new: false, applied: true } })).map((r) => r.jobId), ["a1"]);
+  assert.deepEqual(countByLayer([{ layer: "new", postedDays: 2, company: "超聚变" }, { layer: "new", postedDays: 10, company: "汉威" }], f), { new: 1, evaluated: 0, applied: 0 });
+  assert.deepEqual(buildListRows(filterVariants(variants, { ...f, layers: { new: false, evaluated: false, applied: true } })).map((r) => r.jobId), ["a1"]);
+  // 已评估图层单独开关，且不受新岗位时间窗影响
+  assert.deepEqual(filterVariants(variants, { ...f, windowDays: 1, layers: { new: false, evaluated: true, applied: false } }).map((v) => v.jobId), ["e1"]);
+  assert.deepEqual(countByLayer([{ layer: "evaluated", postedDays: 99 }], { layers: { new: false, evaluated: true, applied: false }, windowDays: 7, query: "" }), { new: 0, evaluated: 1, applied: 0 });
+});
+
+test("normalizeMapLayer / mapLayerForStatus：图层与状态口径", () => {
+  assert.equal(normalizeMapLayer("new"), "new");
+  assert.equal(normalizeMapLayer("evaluated"), "evaluated");
+  assert.equal(normalizeMapLayer("applied"), "applied");
+  assert.equal(normalizeMapLayer("unknown"), "applied");
+  assert.equal(normalizeMapLayer(undefined), "applied");
+  assert.equal(mapLayerForStatus("Evaluated"), "evaluated");
+  assert.equal(mapLayerForStatus("evaluated"), "evaluated");
+  assert.equal(mapLayerForStatus("Applied"), "applied");
+  assert.equal(mapLayerForStatus("Interview"), "applied");
+  assert.equal(mapLayerForStatus("Rejected"), "");
+  assert.equal(mapLayerForStatus(""), "");
+  // 报告深链匹配：前导零按数字比较，reportNum 与 tracker n 都能命中
+  const jobs = [
+    { id: "applied:5", n: "5", reportNum: "128", layer: "evaluated" },
+    { id: "applied:6", n: "6", reportNum: "", layer: "applied" },
+  ];
+  assert.equal(normalizeReportId("0128"), "128");
+  assert.equal(findJobByReportId(jobs, "128").id, "applied:5");
+  assert.equal(findJobByReportId(jobs, "5").id, "applied:5");
+  assert.equal(findJobByReportId(jobs, "006").id, "applied:6");
+  assert.equal(findJobByReportId(jobs, "999"), null);
+  assert.equal(findJobByReportId(jobs, ""), null);
 });
 
 test("poiKey 与 postedDaysAgo", () => {

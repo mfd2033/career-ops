@@ -1,5 +1,6 @@
 // 地图总览数据装配：新岗位沿用「本周新匹配」口径（最近 30 天，由客户端按 7/14/30 天过滤），
-// 已申请岗位取追踪表五个进行中状态；地点文本按优先级解析，并合并本地抓取/手动纠错缓存。
+// 已评估岗位取 Evaluated 状态，已申请岗位取追踪表五个进行中状态；地点文本按优先级解析，
+// 并合并本地抓取/手动纠错缓存。
 
 import fs from "node:fs";
 import path from "node:path";
@@ -13,6 +14,7 @@ import {
   IN_PROGRESS_STATUSES,
   extractLocationFromText,
   hasDetailedAddress,
+  mapLayerForStatus,
   normalizeLocationText,
   postedDaysAgo,
   splitLocations,
@@ -163,7 +165,13 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
   const scanLoc = scanHistoryLocations(scanHistoryText);
 
   const newOffers = collectNewOffers({ scanHistoryText, apps, pipelineText, portalsText, now, days });
-  const appliedRows = apps.filter((a) => IN_PROGRESS_STATUSES.includes(cleanStatus(a.status)));
+  // 已评估岗位不要求投递，单独归到 evaluated 图层；进行中的投递状态归 applied 图层。
+  const trackedRows = apps
+    .map((app) => {
+      const status = cleanStatus(app.status);
+      return { app, status, layer: mapLayerForStatus(status) };
+    })
+    .filter((row) => row.layer);
 
   const jobs = [];
 
@@ -194,7 +202,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
     });
   }
 
-  for (const app of appliedRows) {
+  for (const { app, status, layer } of trackedRows) {
     const urlKey = normalizeUrl(app.url);
     const id = `applied:${app.n}`;
     if (excluded[urlKey || id]) continue;
@@ -210,7 +218,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
     const company = String(app.company && app.company !== "?" ? app.company : fetched?.company || "").trim();
     jobs.push({
       id,
-      layer: "applied",
+      layer,
       n: app.n,
       url: app.url || "",
       company,
@@ -218,7 +226,7 @@ export function buildMapOverview(root, { now = Date.now(), days = MAP_NEW_WINDOW
       location: locations.join(" / "),
       locations,
       salary: "",
-      status: cleanStatus(app.status),
+      status,
       score: app.score || "",
       reportNum: reportNumFromApp(app),
       postedDays: 0,

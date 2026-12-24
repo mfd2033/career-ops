@@ -6,7 +6,44 @@ import { CITY_NAMES } from "../browser-search.mjs";
 /** 投递后仍在进行中的状态（与规格一致，顺序即中文展示顺序）。 */
 export const IN_PROGRESS_STATUSES = ["Applied", "Responded", "Interview", "Offer", "Hired"];
 
+/** 地图图层里展示的追踪表状态：已评估 + 进行中的投递状态。 */
+export const MAP_SCOPE_STATUSES = ["Evaluated", ...IN_PROGRESS_STATUSES];
+
+/** 地图图层枚举，顺序即界面上的展示顺序。 */
+export const MAP_LAYERS = ["new", "evaluated", "applied"];
+
+/** 规整图层值：历史缓存只有 new / applied，未知值统一归到 applied。 */
+export function normalizeMapLayer(layer) {
+  if (layer === "new") return "new";
+  if (layer === "evaluated") return "evaluated";
+  return "applied";
+}
+
+/** 追踪表状态 → 所属地图图层；不在图层口径内（如已拒绝）返回 ""。 */
+export function mapLayerForStatus(status) {
+  const raw = String(status ?? "").trim().toLowerCase();
+  const hit = MAP_SCOPE_STATUSES.find((s) => s.toLowerCase() === raw);
+  if (!hit) return "";
+  return hit === "Evaluated" ? "evaluated" : "applied";
+}
+
+/** 报告号比较：去掉前导零后按数字比较，非数字按小写字符串比较。 */
+export function normalizeReportId(value) {
+  const s = String(value ?? "").trim();
+  return /^\d+$/.test(s) ? String(Number(s)) : s.toLowerCase();
+}
+
+/** 深链定位：按报告号找到地图岗位（reportNum 优先，追踪表 n 兜底）。 */
+export function findJobByReportId(jobs, reportId) {
+  const target = normalizeReportId(reportId);
+  if (!target) return null;
+  return (Array.isArray(jobs) ? jobs : []).find(
+    (job) => job && (normalizeReportId(job.reportNum) === target || normalizeReportId(job.n) === target),
+  ) || null;
+}
+
 export const STATUS_LABELS = {
+  Evaluated: "已评估",
   Applied: "已申请",
   Responded: "已回复",
   Interview: "面试中",
@@ -19,6 +56,7 @@ export const STATUS_LABELS = {
 };
 
 export const ALL_STATUSES = [
+  "Evaluated",
   "Applied",
   "Responded",
   "Interview",
@@ -790,7 +828,7 @@ export function poiKeysToReset(prevJobs, nextJobs, poiCache) {
 
 /** 对变体按当前筛选条件过滤：图层 + 新岗位时间窗 + 关键字 + 驾车时长。 */
 export function filterVariants(variants, filters) {
-  const layers = filters.layers ?? { new: true, applied: true };
+  const layers = filters.layers ?? { new: true, evaluated: true, applied: true };
   const days = Number(filters.windowDays) || 7;
   const durationMax = Number(filters.duration) || 0;
   const q = String(filters.query ?? "").trim().toLowerCase();
@@ -798,6 +836,8 @@ export function filterVariants(variants, filters) {
     if (v.layer === "new") {
       if (!layers.new) return false;
       if (v.postedDays != null && Number(v.postedDays) > days) return false;
+    } else if (v.layer === "evaluated") {
+      if (!layers.evaluated) return false;
     } else if (!layers.applied) return false;
     if (q) {
       const hay = [v.company, v.role, v.location, v.source, v.status].filter(Boolean).join(" ").toLowerCase();
@@ -844,14 +884,16 @@ function compareVariant(a, b) {
 
 /** 图层计数：只按图层 + 时间窗 + 关键字计，不受驾车时长筛选影响。 */
 export function countByLayer(jobs, filters) {
-  const layers = filters.layers ?? { new: true, applied: true };
+  const layers = filters.layers ?? { new: true, evaluated: true, applied: true };
   const days = Number(filters.windowDays) || 7;
   const q = String(filters.query ?? "").trim().toLowerCase();
-  const counts = { new: 0, applied: 0 };
+  const counts = { new: 0, evaluated: 0, applied: 0 };
   for (const job of Array.isArray(jobs) ? jobs : []) {
     if (job.layer === "new") {
       if (!layers.new) continue;
       if (job.postedDays != null && Number(job.postedDays) > days) continue;
+    } else if (job.layer === "evaluated") {
+      if (!layers.evaluated) continue;
     } else if (!layers.applied) continue;
     if (q) {
       const hay = [job.company, job.role, job.location, (job.locations || []).join(" "), job.source].filter(Boolean).join(" ").toLowerCase();

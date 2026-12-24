@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { putExcludedJob, removeExcludedJob } from "@/lib/map/map-locations.mjs";
+import { normalizeMapLayer } from "@/lib/map/map-core.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,7 +28,8 @@ export async function POST(req: NextRequest) {
       id,
       company: typeof body.company === "string" ? body.company.slice(0, 160) : "",
       role: typeof body.role === "string" ? body.role.slice(0, 160) : "",
-      layer: body.layer === "new" ? "new" : "applied",
+      layer: normalizeMapLayer(body.layer),
+      reportNum: typeof body.reportNum === "string" ? body.reportNum.trim().slice(0, 40) : "",
     });
     if (!record) return Response.json({ error: "could not exclude job" }, { status: 400 });
     return Response.json({ ok: true, excluded: record });
