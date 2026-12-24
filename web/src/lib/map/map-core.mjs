@@ -769,12 +769,12 @@ export function isJobMissingForMap(job, variants, poiCache) {
 }
 
 /**
- * 需要丢弃的过期 POI 负缓存键：
- *  1) 岗位地点变了（补抓/人工改地点后）：旧地点查不到的负缓存不能继续挡住新地点；
- *  2) 新地点细到街道/楼宇：按公司名查不到的旧缓存不能挡住地址兜底搜索。
+ * 需要丢弃的过期 POI 负缓存键：仅当岗位地点真的变了（补抓/人工改地点后）才清，
+ * 旧地点查不到的负缓存不能继续挡住新地点。
+ * 首次加载 prevJobs 为空时不能清：否则已有详细地址的「查不到」结果会被反复丢弃，
+ * 每次刷新都重新进入匹配队列。详细地址本来就优先于公司键查询，公司负缓存不挡地址兜底。
  */
 export function poiKeysToReset(prevJobs, nextJobs, poiCache) {
-  const poi = poiCache && typeof poiCache === "object" ? poiCache : {};
   const prevById = new Map((Array.isArray(prevJobs) ? prevJobs : []).map((j) => [j && j.id, j]));
   const out = new Set();
   for (const job of Array.isArray(nextJobs) ? nextJobs : []) {
@@ -783,10 +783,6 @@ export function poiKeysToReset(prevJobs, nextJobs, poiCache) {
     if (prev && prev.location !== job.location) {
       out.add(poiKey(job.company, prev.location));
       out.add(poiKey(job.company, job.location));
-    }
-    if (hasDetailedAddress(job.location)) {
-      const key = poiKey(job.company, job.location);
-      if (Object.prototype.hasOwnProperty.call(poi, key) && poi[key] === null) out.add(key);
     }
   }
   return [...out];

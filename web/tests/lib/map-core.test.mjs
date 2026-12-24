@@ -395,7 +395,7 @@ test("isJobMissingForMap：POI 全部未命中也算缺少地点，找到 POI �
   assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: null, [addrKey]: { lng: 113.83, lat: 34.72 } }), false);
 });
 
-test("poiKeysToReset：地点变更或变为详细地址时清掉旧负缓存", () => {
+test("poiKeysToReset：地点变更时清掉旧负缓存", () => {
   const before = [
     { id: "a", company: "河南晨帆智能科技有限公司", location: "郑州" },
     { id: "b", company: "必谦科技", location: "郑州" },
@@ -415,11 +415,15 @@ test("poiKeysToReset：地点变更或变为详细地址时清掉旧负缓存", 
   assert.deepEqual(keys, [poiKey("河南晨帆智能科技有限公司", "郑州")]);
 });
 
-test("poiKeysToReset：已有详细地址时丢掉公司名负缓存以便走地址兜底", () => {
+test("poiKeysToReset：首次加载不重置已有负缓存，刷新不会反复重查", () => {
   const jobs = [{ id: "a", company: "河南晨帆智能科技有限公司", location: "郑州中原区国弘大厦B座17楼" }];
   const key = poiKey("河南晨帆智能科技有限公司", "郑州中原区国弘大厦B座17楼");
-  assert.deepEqual(poiKeysToReset([], jobs, { [key]: null }), [key]);
+  // 页面首次加载 prevJobs 为空：缓存里的查询结果必须保留，否则每次刷新都会退回待匹配
+  assert.deepEqual(poiKeysToReset([], jobs, { [key]: null }), []);
   assert.deepEqual(poiKeysToReset([], jobs, { [key]: { lng: 1, lat: 2 } }), []);
+  // 只有地点真的变了才重置该公司的旧负缓存
+  const before = [{ id: "a", company: "河南晨帆智能科技有限公司", location: "郑州" }];
+  assert.deepEqual(poiKeysToReset(before, jobs, { [key]: null }), [key]);
 });
 
 test("hasDetailedAddress 与 addressPoiKey 区分城市/区县与详细地址", () => {
