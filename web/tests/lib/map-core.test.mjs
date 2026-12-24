@@ -180,6 +180,14 @@ test("extractLocationFromText 识别标签下一行 / 行尾标签的原帖地�
     ),
     "郑州管城回族区牧原集团",
   );
+  // 智联扁平文本：同一行里「工作地点：…」后又跟着岗位字段和行尾「工作地点」标签，
+  // 行尾标签指向下一行的结构化完整地址，优先于前面被污染的城市场景
+  assert.equal(
+    extractLocationFromText(
+      "工作地点：郑州（二七区京广南路 8 号京莎广场 A 座） 汇报对象：常务总经理｜上班时间做六休一 工作地点\n郑州二七区京莎广场-A座大厦\n工作地点 公司信息 河南沃克尔人力资源服务有限公司",
+    ),
+    "郑州二七区京莎广场-A座大厦",
+  );
   // 详细地址里城市名再次出现（后跟「市」），不能被猎聘式多段折叠截成「郑州 · 金水区」
   assert.equal(
     extractLocationFromText(
@@ -263,6 +271,12 @@ test("extractLocationFromText 过滤报告正文里的薪资句与备注句", ()
   assert.equal(extractLocationFromText("工作地点：河南郑州市」；未提远程 / 坐班 / 加班。检索快照显示同岗平台标签为郑州-建中街"), "河南郑州市");
   // 同城逗号分隔只保留一段
   assert.equal(extractLocationFromText("工作地点：郑州市，二七区，华润大厦"), "郑州市");
+  // 地点后紧跟岗位字段（汇报对象 / 上班时间）时截断，不能把字段文本混进地点
+  assert.equal(
+    extractLocationFromText("工作地点：郑州（二七区京广南路 8 号京莎广场 A 座） 汇报对象：常务总经理｜上班时间做六休一"),
+    "郑州",
+  );
+  assert.equal(extractLocationFromText("工作地点：郑州 汇报对象：CEO 做六休一"), "郑州");
 });
 
 test("extractCompanyFromJd 从标签、行或标题提取公司名", () => {

@@ -391,6 +391,10 @@ const FULL_ADDRESS_INLINE_RE = /(?:地图)?完整地址\s*[:：]\s*([^\s]{2,80})
 const LOCATION_NOISE_RE =
   /(需确认|待确认|不确定|未确认|未写|未提|未说明|未注明|未提供|详见|见下|标注|估计|保守|区间|月薪|薪资|候选人|现居|工作地|出差|坐班|远程|可接受|优先|是否|意愿|安排|要求|通勤|许可|岗位|职责|面议|一致|矛盾|标记|主体|社保|签约|招聘|显示|落户|户籍|居住证|加班|检索|快照|来源|聚合|办公地(?!址))/;
 const LOCATION_SPLIT_RE = /\s*[/／|｜、,，;；]\s*/;
+// 地点文本后紧跟的岗位字段（智联等平台把「工作地点：…」与「汇报对象 / 上班时间」压在同一行），
+// 截断这些字段，避免把「汇报对象：常务总经理」之类混进地点或挡住下一行的结构化地址。
+const LOCATION_FIELD_TAIL_RE =
+  /(?:汇报对象|汇报线|汇报给|上班时间|工作时间|作息时间|出勤要求|做六休一|做五休二|大小周|双休|单休|福利待遇|薪资结构|薪酬结构|经验要求|学历要求|年龄要求|招聘人数)\s*[:：]?/;
 // 超过 40 字的候选文本必须带街道门牌或楼宇信息，才认定为完整地址。
 const ADDRESS_DETAIL_RE = /(?:路|街|大道|巷|弄|胡同|号|栋|幢|座|楼|层|室|单元|园区|大厦|广场|中心|基地|产业园|站|机场|码头)/;
 
@@ -421,25 +425,47 @@ export function extractLocationFromText(text) {
     const line = lines[i];
     // 报告里引用 config/profile.yml 的 location 字段是候选人画像描述，不是岗位地点。
     if (/config\/profile\.(?:ya?ml)|profile\.yml/i.test(line)) continue;
-    const match =
-      line.match(LOCATION_LABEL_RE) ||
-      line.match(LOCATION_LINE_END_RE) ||
-      line.match(LOCATION_INLINE_RE) ||
-      line.match(LOCATION_QUOTED_RE);
-    if (!match) continue;
-    const priority = locationLabelPriority(match[0]);
-    // 冒号后有内容但不像地点（如「工作地点：面议」）直接跳过，不能把下一行当作地点。
-    const rawValue = String(match[1] ?? "").trim();
-    let value = rawValue ? cleanLocationValue(rawValue) : "";
-    if (!value && !rawValue) {
+    const nextLineValue = () => {
       const nextLine = lines.slice(i + 1).find((l) => l.trim());
-      if (nextLine) value = cleanLocationValue(nextLine);
+      return nextLine ? cleanLocationValue(nextLine) : "";
+    };
+    const inlineMatch = line.match(LOCATION_LABEL_RE);
+    const lineEndMatch = line.match(LOCATION_LINE_END_RE);
+
+    if (inlineMatch) {
+      // 冒号后有内容但不像地点（如「工作地点：面议」）直接跳过，不能把下一行当作地点。
+      const rawValue = String(inlineMatch[1] ?? "").trim();
+      let value = rawValue ? cleanLocationValue(rawValue) : "";
+      if (!value && !rawValue) value = nextLineValue();
+      if (!value) {
+        const fullMatch = line.match(FULL_ADDRESS_INLINE_RE);
+        if (fullMatch) value = cleanLocationValue(fullMatch[1]);
+      }
+      if (value) candidates.push({ value, priority: locationLabelPriority(inlineMatch[0]) });
     }
-    if (!value) {
-      const fullMatch = line.match(FULL_ADDRESS_INLINE_RE);
-      if (fullMatch) value = cleanLocationValue(fullMatch[1]);
+
+    // 行尾独立标签：标签前可能已被压入同一行的正文/其他字段（如「… 做六休一 工作地点」），
+    // 地点在下一行。若行本身只有该标签、已被上面的 inline 分支处理，则跳过避免重复。
+    if (lineEndMatch && !(inlineMatch && inlineMatch.index === lineEndMatch.index)) {
+      let value = nextLineValue();
+      if (!value) {
+        const fullMatch = line.match(FULL_ADDRESS_INLINE_RE);
+        if (fullMatch) value = cleanLocationValue(fullMatch[1]);
+      }
+      if (value) candidates.push({ value, priority: locationLabelPriority(lineEndMatch[0]) });
     }
-    if (value) candidates.push({ value, priority });
+
+    if (!inlineMatch && !lineEndMatch) {
+      const match = line.match(LOCATION_INLINE_RE) || line.match(LOCATION_QUOTED_RE);
+      if (!match) continue;
+      const rawValue = String(match[1] ?? "").trim();
+      let value = cleanLocationValue(rawValue);
+      if (!value) {
+        const fullMatch = line.match(FULL_ADDRESS_INLINE_RE);
+        if (fullMatch) value = cleanLocationValue(fullMatch[1]);
+      }
+      if (value) candidates.push({ value, priority: locationLabelPriority(match[0]) });
+    }
   }
   if (!candidates.length) return "";
   // 同一页可能同时有置顶的「工作地点：郑州」、正文里泛泛的「目前地点：…」和结构化的「工作地址：详细地址」；
@@ -484,8 +510,9 @@ function collapseRepeatedCityPrefix(value) {
 function stripLocationNoise(value) {
   let s = String(value ?? "").trim();
   if (!s) return "";
-  // 先截掉句号 / 分号 / 竖线之后的内容，再拆成对括号与包裹的强调符号。
+  // 先截掉句号 / 分号 / 竖线之后的内容与岗位字段尾巴，再拆成对括号与包裹的强调符号。
   s = s.split(/[。；;|｜]/)[0].trim();
+  s = s.split(LOCATION_FIELD_TAIL_RE)[0].trim();
   s = s.replace(/^\*+|\*+$/g, "").trim();
   s = s.replace(/[（(][^）)]*[）)]/g, "").trim();
   // 剩下的孤立右括号意味着后面跟着备注（如「郑州），JD 无户籍…」），到此为止。
