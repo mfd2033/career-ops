@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-liepin.js")).href);
 // CJS 互操作: module.exports 对象即 default; 具名导出走 cjs-module-lexer 也能拿到。
-const { LIEPIN_SITE, isDetailPath, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates } = mod.default ?? mod;
+const { LIEPIN_SITE, isDetailPath, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates, findToImId, parseTlgExtId } = mod.default ?? mod;
 
 test("pickPosterName: 报告 1106 事故回归——「继续聊」聊天按钮不得被当成公司名", () => {
   // fixture 来自 2026-10-07 对 liepin.com/a/79396987.shtml 登录态 DOM 的真实探针：
@@ -145,6 +145,26 @@ test("LIEPIN_SITE: 聊天操作行钩子已声明（CO-69）", () => {
   assert.equal(typeof LIEPIN_SITE.chatMount, "function");
   assert.equal(typeof LIEPIN_SITE.chatKey, "function");
   assert.equal(typeof LIEPIN_SITE.resolveChatJob, "function");
+});
+
+test("LIEPIN_SITE: 消息列表行钩子已声明", () => {
+  assert.equal(LIEPIN_SITE.msgListSelector, ".im-ui-contact-list-item");
+  assert.equal(typeof LIEPIN_SITE.msgListRowKey, "function");
+  assert.equal(typeof LIEPIN_SITE.msgListMount, "function");
+  assert.equal(typeof LIEPIN_SITE.prepareMsgListRow, "function");
+  assert.equal(typeof LIEPIN_SITE.resolveMsgListJob, "function");
+});
+
+test("findToImId / parseTlgExtId: 从 data-tlg-ext JSON 取 to_imid（含嵌套与非法输入）", () => {
+  assert.equal(findToImId({ to_imid: 123 }, 0), "123");
+  assert.equal(findToImId({ data: { ext: { toImId: "abc" } } }, 0), "abc");
+  assert.equal(findToImId({ oppositeImId: "xyz" }, 0), "xyz");
+  assert.equal(findToImId({ foo: "bar" }, 0), "");
+  assert.equal(parseTlgExtId('{"to_imid":"456"}'), "456");
+  assert.equal(parseTlgExtId('{"a":{"to_imid":"789"}}'), "789");
+  assert.equal(parseTlgExtId("not json"), "");
+  assert.equal(parseTlgExtId(""), "");
+  assert.equal(parseTlgExtId(null), "");
 });
 
 test("liepinChatUrl: jobKind=1 → /a/{id}.shtml；jobKind=2 → /job/19{id}.shtml", () => {

@@ -209,6 +209,8 @@
   const BTN_EVAL_TEXT = "评估";
   const BTN_EVAL_RUNNING_TEXT = "评估中…";
   const BTN_EVAL_QUEUED_TEXT = "排队中…";
+  // 消息会话列表未评估行的「评估」按钮底色，与列表卡同一颗绿，不新增色板。
+  const MSG_EVAL_BTN_COLOR = "#00c68d";
 
   /**
    * 卡片「评估」按钮的状态派生：与状态胶囊同源（/api/active-runs 快照 + 页内在飞）。
@@ -262,11 +264,49 @@
     };
   }
 
+  // ---- 消息会话列表行（BOSS / 智联 / 猎聘）---------------------------------
+  //
+  // 列表每行只在最后一条消息 / 预览行右侧放一项内容，比聊天头部更紧凑：
+  //   • 已评估 → 只显示分数胶囊（点击开报告），列表不重复堆状态胶囊；
+  //   • 未评估 → 只显示「评估」按钮，评估中/排队中禁用并分别显示「评估中…」
+  //     「排队中…」，颜色沿用任务快照的蓝/灰，空闲用评估绿。
+  // 组合规则复用 cardChips / evalButtonState，DOM 侧只按这里的结论画一个按钮。
+  function msgRowView(p = {}) {
+    const hasFull = !!p.full;
+    const chips = hasFull ? cardChips({ score: p.score || null }) : { status: null, score: null };
+    const chip = chips.score;
+    const showEvalBtn = !hasFull;
+    let btn = null;
+    if (showEvalBtn) {
+      const evalState = evalButtonState({ run: p.run || null, inFlight: !!p.inFlight });
+      const runState = isRunState(p.run && p.run.status);
+      const active = runState || (p.inFlight ? "running" : "");
+      btn = {
+        disabled: evalState.disabled,
+        text: evalState.text,
+        color:
+          active === "queued" ? RUN_QUEUED_COLOR : active === "running" ? RUN_RUNNING_COLOR : MSG_EVAL_BTN_COLOR,
+        running: active === "running",
+      };
+    }
+    return { chip, showEvalBtn, btn };
+  }
+
+  /** 消息列表行动作的幂等指纹：内容没变就不重建按钮，避免 observer 死循环。 */
+  function msgRowFingerprint(view) {
+    const chip = view && view.chip ? chipFingerprint({ status: null, score: view.chip }) : "-";
+    const btn = view && view.btn
+      ? `${view.btn.disabled ? 1 : 0}:${view.btn.text}:${view.btn.color}:${view.btn.running ? 1 : 0}`
+      : "-";
+    return `${chip}|${btn}`;
+  }
+
   const api = {
     RUN_RUNNING_COLOR,
     RUN_QUEUED_COLOR,
     RUN_LINK_SUFFIX,
     EVAL_POLL_MAX_TRIES,
+    MSG_EVAL_BTN_COLOR,
     isRunState,
     statusChip,
     scoreChip,
@@ -276,6 +316,8 @@
     evalPollVerdict,
     evalButtonState,
     chatBarView,
+    msgRowView,
+    msgRowFingerprint,
   };
 
   // content script（页面全局）：挂 self。

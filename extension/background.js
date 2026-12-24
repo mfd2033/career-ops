@@ -1394,6 +1394,202 @@ async function sendFollowup(msg, sender) {
   };
 }
 
+// ---- 消息列表职位解析（BOSS / 智联 / 猎聘） --------------------------------
+//
+// 总原则：不动 host_permissions，也不把「职位 ID」写进会话列表。BOSS 的职位
+// 加密 ID 在页面主世界 chatStore（boss-chat-list 一次取全量精简映射）；智联的
+// jobNumber 在各会话项自身的 Vue $props.session 里（zhaopin-session-list 按
+// DOM 顺序取）；猎聘列表本身没有职位字段，只能用 job-preview 按 oppositeImId
+// 串行预取并缓存。任何一步失败都回 null，让该行保持原样、不显示无效按钮。
+
+const LIEPIN_JOB_OK_TTL_MS = 30 * 60 * 1000;
+const LIEPIN_JOB_FAIL_TTL_MS = 5 * 60 * 1000;
+const LIEPIN_JOB_MEM_LIMIT = 500;
+const liepinJobCache = new Map(); // `${imId}|${imUserType}|${oppositeImId}` → { at, ok, job }
+let liepinJobChain = Promise.resolve(); // 串行队列：一次只打一拍 job-preview，避免风控
+const liepinSelfByTab = new Map(); // tabId → { imId, imUserType }
+const liepinSelfFailedAt = new Map(); // tabId → 最近一次读取失败时间（短暂退避）
+
+function randomTraceId() {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch {
+    /* fall through */
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+/**
+ * 读猎聘「我的沟通」列表里自己一方的 imId / imUserType：会话项由 React 渲染，
+ * 主世界沿 fiber.return 找 memoizedProps.contact。多个列表项都采样一遍，优先取
+ * 「所有项都相同」的字段（本人资料在每项复用同一个对象），避免把对方 id 当自己。
+ */
+async function readLiepinSelfContact(tabId) {
+  if (liepinSelfByTab.has(tabId)) return liepinSelfByTab.get(tabId);
+  const failedAt = liepinSelfFailedAt.get(tabId);
+  if (failedAt && Date.now() - failedAt < 5000) return null;
+  let info = null;
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: () => {
+        try {
+          const items = Array.from(document.querySelectorAll(".im-ui-contact-list-item")).slice(0, 5);
+          const readContact = (item) => {
+            const fk = Object.keys(item).find(
+              (k) => k.indexOf("__reactInternalInstance$") === 0 || k.indexOf("__reactFiber$") === 0,
+            );
+            let fiber = fk ? item[fk] : null;
+            for (let i = 0; fiber && i < 24; i++, fiber = fiber.return) {
+              const p = fiber.memoizedProps;
+              if (p && typeof p === "object" && p.contact && typeof p.contact === "object") return p.contact;
+            }
+            return null;
+          };
+          const contacts = [];
+          for (const item of items) {
+            const c = readContact(item);
+            if (c) contacts.push(c);
+          }
+          if (!contacts.length) return { ok: false };
+          const constValue = (names, typeCheck) => {
+            for (const name of names) {
+              let value = null;
+              let valid = true;
+              for (const c of contacts) {
+                const v = c[name];
+                if (v == null || v === "" || typeof v === "object" || typeof v === "function") {
+                  valid = false;
+                  break;
+                }
+                if (typeCheck && !typeCheck(v)) {
+                  valid = false;
+                  break;
+                }
+                if (value == null) value = v;
+                else if (String(value) !== String(v)) {
+                  valid = false;
+                  break;
+                }
+              }
+              if (valid && value != null) return value;
+            }
+            return null;
+          };
+          const imId = constValue([
+            "myImId",
+            "selfImId",
+            "fromImId",
+            "ownerImId",
+            "imId",
+            "imid",
+            "im_id",
+            "userId",
+            "user_id",
+            "uid",
+            "id",
+          ]);
+          if (imId == null || imId === "") return { ok: false };
+          const isNumeric = (v) => typeof v === "number" || /^\d+$/.test(String(v));
+          const userType = constValue(
+            ["myImUserType", "imUserType", "im_user_type", "userType", "user_type"],
+            isNumeric,
+          );
+          return { ok: true, imId: String(imId), imUserType: Number(userType) || 0 };
+        } catch (e) {
+          return { ok: false, error: String((e && e.message) || e) };
+        }
+      },
+    });
+    const r = res && res[0] && res[0].result;
+    if (r && r.ok && r.imId) info = { imId: r.imId, imUserType: r.imUserType || 0 };
+  } catch {
+    info = null;
+  }
+  if (info) {
+    liepinSelfByTab.set(tabId, info);
+    liepinSelfFailedAt.delete(tabId);
+  } else {
+    liepinSelfFailedAt.set(tabId, Date.now());
+  }
+  return info;
+}
+
+async function fetchLiepinJobPreview(tabId, oppositeImId) {
+  const id = String(oppositeImId == null ? "" : oppositeImId).trim();
+  if (!id) return null;
+  const self = await readLiepinSelfContact(tabId);
+  if (!self) return null;
+  const cacheKey = `${self.imId}|${self.imUserType}|${id}`;
+  const hit = liepinJobCache.get(cacheKey);
+  if (hit) {
+    const ttl = hit.ok ? LIEPIN_JOB_OK_TTL_MS : LIEPIN_JOB_FAIL_TTL_MS;
+    if (Date.now() - hit.at < ttl) return hit.ok ? hit.job : null;
+  }
+  let job = null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    let r = null;
+    try {
+      r = await fetch("https://api-c.liepin.com/api/com.liepin.im.c.chat.job-preview", {
+        method: "POST",
+        credentials: "include",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Client-Type": "web",
+          "X-Requested-With": "XMLHttpRequest",
+          "X-Fscp-Version": "1.1",
+          "X-Fscp-Std-Info": JSON.stringify({ client_id: "40108" }),
+          "X-Fscp-Trace-Id": randomTraceId(),
+        },
+        body:
+          `imUserType=${encodeURIComponent(String(self.imUserType))}` +
+          `&imId=${encodeURIComponent(self.imId)}` +
+          `&imApp=1&oppositeImId=${encodeURIComponent(id)}`,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (r && r.ok) {
+      const j = await r.json().catch(() => null);
+      let d = j && j.data;
+      if (d && typeof d === "object" && d.data && typeof d.data === "object" && d.data.jobId != null) d = d.data;
+      if (d && typeof d === "object" && d.jobId != null) {
+        job = {
+          jobId: String(d.jobId),
+          jobKind: Number(d.jobKind) || 1,
+          jobTitle: typeof d.jobTitle === "string" ? d.jobTitle : "",
+          jobCompany: typeof d.jobCompany === "string" ? d.jobCompany : "",
+        };
+      }
+    }
+  } catch {
+    job = null;
+  }
+  if (liepinJobCache.size >= LIEPIN_JOB_MEM_LIMIT) {
+    const oldest = liepinJobCache.keys().next().value;
+    if (oldest !== undefined) liepinJobCache.delete(oldest);
+  }
+  liepinJobCache.set(cacheKey, { at: Date.now(), ok: !!job, job: job || undefined });
+  return job;
+}
+
+/** 串行排队取 job-preview：并发调用也按队首顺序逐个打，结果各自 resolve。 */
+function requestLiepinJobPreview(tabId, oppositeImId) {
+  const run = liepinJobChain
+    .then(() => fetchLiepinJobPreview(tabId, oppositeImId))
+    .catch(() => null);
+  liepinJobChain = run.catch(() => null);
+  return run;
+}
+
 // ---- message routing ------------------------------------------------------
 
 const selectionByTab = new Map(); // tabId → string[] (selected posting URLs)
@@ -1941,6 +2137,241 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           .catch((err) => {
             sendResponse({ ok: false, error: String((err && err.message) || err) });
           });
+        break;
+      }
+      case "boss-chat-list": {
+        // BOSS 消息列表每行的职位加密 ID：主世界 window.chatStore 全量取一遍，
+        // 回精简映射数组（联系人身份 + encryptJobId + 最后消息），由 content script
+        // 按联系人身份匹配每一行（切筛选后下标不可靠，不能只靠下标）。
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        if (!tabId) {
+          sendResponse({ ok: false, error: "no tab", list: [] });
+          break;
+        }
+        chrome.scripting
+          .executeScript({
+            target: { tabId },
+            world: "MAIN",
+            func: () => {
+              try {
+                const store = window.chatStore || {};
+                const rawInfos = store.friendInfos;
+                const infoList = [];
+                const infoMap = new Map();
+                if (rawInfos) {
+                  if (typeof rawInfos.forEach === "function" && typeof rawInfos.get === "function") {
+                    rawInfos.forEach((v, k) => {
+                      if (v && typeof v === "object") {
+                        infoList.push(v);
+                        infoMap.set(String(k), v);
+                      }
+                    });
+                  } else if (typeof rawInfos === "object") {
+                    Object.keys(rawInfos).forEach((k) => {
+                      const v = rawInfos[k];
+                      if (v && typeof v === "object") {
+                        infoList.push(v);
+                        infoMap.set(String(k), v);
+                      }
+                    });
+                  }
+                }
+                const rawFriends = Array.isArray(store.friends)
+                  ? store.friends
+                  : store.friends && typeof store.friends === "object"
+                    ? Object.values(store.friends)
+                    : [];
+                const infoForFriend = (f) => {
+                  if (!f || typeof f !== "object") return null;
+                  const keys = [f.encryptFriendId, f.encryptUserId, f.friendId, f.userId, f.uid, f.id];
+                  for (const k of keys) {
+                    if (k != null && infoMap.has(String(k))) return infoMap.get(String(k));
+                  }
+                  if (f.encryptJobId) return f;
+                  return null;
+                };
+                let entries = rawFriends.map((f) => {
+                  if (f && typeof f === "object") return Object.assign({}, f, infoForFriend(f) || {});
+                  const info = f != null ? infoMap.get(String(f)) : null;
+                  return info || {};
+                });
+                if (!entries.some((e) => e && e.encryptJobId)) entries = infoList.slice();
+                for (const info of infoList) {
+                  if (
+                    info &&
+                    info.encryptJobId &&
+                    !entries.some((e) => e && e.encryptJobId === info.encryptJobId && e.name === info.name)
+                  ) {
+                    entries.push(info);
+                  }
+                }
+                const str = (v) => (v == null ? "" : typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+                const lastTextOf = (e) => {
+                  for (const k of [
+                    "lastText",
+                    "lastMsg",
+                    "lastMessage",
+                    "lastMessageText",
+                    "lastMsgText",
+                    "lastContent",
+                    "content",
+                    "text",
+                  ]) {
+                    const v = e && e[k];
+                    if (typeof v === "string" && v.trim()) return v;
+                    if (v && typeof v === "object") {
+                      const inner = v.text || v.content || v.message;
+                      if (typeof inner === "string" && inner.trim()) return inner;
+                    }
+                  }
+                  return "";
+                };
+                const list = entries
+                  .filter((e) => e && typeof e === "object")
+                  .map((e) => ({
+                    encryptJobId: str(e.encryptJobId),
+                    name: str(e.name),
+                    brandName: str(e.brandName),
+                    jobName: str(e.jobName || e.positionName || e.jobTitle),
+                    uniqueId: str(e.uniqueId),
+                    friendId: str(e.friendId),
+                    encryptFriendId: str(e.encryptFriendId),
+                    lastText: lastTextOf(e),
+                  }));
+                return { ok: true, list };
+              } catch (e) {
+                return { ok: false, error: String((e && e.message) || e), list: [] };
+              }
+            },
+          })
+          .then((res) => {
+            const r = (res && res[0] && res[0].result) || { ok: false, error: "no result", list: [] };
+            sendResponse(r);
+          })
+          .catch((err) => {
+            sendResponse({ ok: false, error: String((err && err.message) || err), list: [] });
+          });
+        break;
+      }
+      case "zhaopin-session-list": {
+        // 智联消息页（i.zhaopin.com/im）：jobNumber 只挂在每个会话项自身的 Vue
+        // 实例 $props.session 上，isolated world 读不到；注入主世界按 DOM 顺序
+        // 逐个读（下标即列表顺序），返回精简会话数组供 content script 按行取用。
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        if (!tabId) {
+          sendResponse({ ok: false, error: "no tab", list: [] });
+          break;
+        }
+        chrome.scripting
+          .executeScript({
+            target: { tabId },
+            world: "MAIN",
+            func: () => {
+              try {
+                const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+                const readSession = (node) => {
+                  if (!node || typeof node !== "object") return null;
+                  const vmKey = Object.keys(node).find((k) => k.indexOf("__vue__") === 0);
+                  const vm = vmKey ? node[vmKey] : null;
+                  if (!vm) return null;
+                  const queue = [[vm, 0]];
+                  const seen = new Set();
+                  while (queue.length) {
+                    const [v, depth] = queue.shift();
+                    if (!v || typeof v !== "object" || seen.has(v) || depth > 4) continue;
+                    seen.add(v);
+                    const p = v.$props;
+                    if (p && typeof p === "object") {
+                      const cand =
+                        p.session && typeof p.session === "object"
+                          ? p.session
+                          : p.jobNumber || p.sessionid
+                            ? p
+                            : null;
+                      if (cand && (cand.jobNumber || cand.sessionid)) return cand;
+                    }
+                    const d = v.$data;
+                    if (d && typeof d === "object") {
+                      const cand =
+                        d.session && typeof d.session === "object"
+                          ? d.session
+                          : d.jobNumber || d.sessionid
+                            ? d
+                            : null;
+                      if (cand && (cand.jobNumber || cand.sessionid)) return cand;
+                    }
+                    const kids = v.$children || [];
+                    for (const c of kids) queue.push([c, depth + 1]);
+                  }
+                  return null;
+                };
+                const probeNodes = (item) => {
+                  const out = [item];
+                  let level = [item];
+                  for (let depth = 0; depth < 2; depth++) {
+                    const next = [];
+                    for (const el of level) {
+                      if (!el || !el.children) continue;
+                      for (const child of el.children) {
+                        next.push(child);
+                        if (out.length < 24) out.push(child);
+                      }
+                    }
+                    level = next.slice(0, 12);
+                  }
+                  return out;
+                };
+                const findSession = (item) => {
+                  for (const node of probeNodes(item)) {
+                    const s = readSession(node);
+                    if (s) return s;
+                  }
+                  let p = item.parentElement;
+                  for (let i = 0; p && i < 2; i++, p = p.parentElement) {
+                    const s = readSession(p);
+                    if (s) return s;
+                  }
+                  return null;
+                };
+                const items = Array.from(document.querySelectorAll(".im-session-item"));
+                const list = items.map((item, index) => {
+                  const s = findSession(item) || {};
+                  return {
+                    index,
+                    sessionid: norm(s.sessionid != null ? s.sessionid : s.sessionId),
+                    jobNumber: norm(s.jobNumber || s.jobNo || s.positionNumber),
+                    jobTitle: norm(s.jobTitle || s.positionName || s.jobName),
+                    companyName: norm(s.companyName || s.company),
+                    staffName: norm(s.staffName || s.name || s.hrName),
+                    formatSalary: norm(s.formatSalary || s.salary),
+                  };
+                });
+                return { ok: true, list };
+              } catch (e) {
+                return { ok: false, error: String((e && e.message) || e), list: [] };
+              }
+            },
+          })
+          .then((res) => {
+            const r = (res && res[0] && res[0].result) || { ok: false, error: "no result", list: [] };
+            sendResponse(r);
+          })
+          .catch((err) => {
+            sendResponse({ ok: false, error: String((err && err.message) || err), list: [] });
+          });
+        break;
+      }
+      case "liepin-contact-jobs": {
+        // 猎聘会话项没有职位字段，只能按 oppositeImId 打 job-preview；串行 + 缓存
+        // 都在上面 requestLiepinJobPreview 里。失败回 job:null，该行保持原样。
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        const oppositeImId = msg && msg.oppositeImId != null ? String(msg.oppositeImId).trim() : "";
+        if (!tabId || !oppositeImId) {
+          sendResponse({ ok: false, job: null, error: "missing tab or oppositeImId" });
+          break;
+        }
+        const job = await requestLiepinJobPreview(tabId, oppositeImId);
+        sendResponse({ ok: true, job: job || null });
         break;
       }
       case "liepin-chat-state": {

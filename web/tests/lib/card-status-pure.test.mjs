@@ -29,6 +29,9 @@ const {
   evalPollVerdict,
   evalButtonState,
   chatBarView,
+  msgRowView,
+  msgRowFingerprint,
+  MSG_EVAL_BTN_COLOR,
 } = mod.default ?? mod;
 
 const RUN_ID = "3f2b8c1e-9d4a-4c77-8f10-2a5b6c7d8e9f";
@@ -441,4 +444,87 @@ test("chatBarView：快评进行中 → 快评按钮禁用并显示「快评中�
   const view = chatBarView({ quickInFlight: true });
   assert.deepEqual(view.quickBtn, { visible: true, disabled: true, text: "快评中…" });
   assert.deepEqual(view.evalBtn, { visible: true, disabled: false, text: "评估" });
+});
+
+// ---- 消息列表行紧凑视图（三站会话列表共用） --------------------------------
+//
+// 原型确认口径：已评估只显示分数胶囊（点击开报告），列表不显示状态胶囊；未评估只
+// 显示绿色「评估」按钮；评估中/排队中按钮禁用并分别显示「评估中…」「排队中…」。
+
+test("msgRowView：已评估 → 只出分数胶囊、可点开报告，不显示评估按钮", () => {
+  const view = msgRowView({ full: true, score: score("4.3/5", "#00c68d", "42") });
+  assert.equal(view.chip.kind, "score");
+  assert.equal(view.chip.text, "4.3/5");
+  assert.equal(view.chip.clickable, true);
+  assert.equal(view.chip.reportNum, "42");
+  assert.equal(view.showEvalBtn, false);
+  assert.equal(view.btn, null);
+});
+
+test("msgRowView：已评估但分数缺失 → 不出胶囊也不退回评估按钮", () => {
+  const view = msgRowView({ full: true, score: null });
+  assert.equal(view.chip, null);
+  assert.equal(view.showEvalBtn, false);
+  assert.equal(view.btn, null);
+});
+
+test("msgRowView：未评估 → 只出绿色「评估」按钮，可点", () => {
+  const view = msgRowView({});
+  assert.equal(view.chip, null);
+  assert.equal(view.showEvalBtn, true);
+  assert.deepEqual(view.btn, {
+    disabled: false,
+    text: "评估",
+    color: MSG_EVAL_BTN_COLOR,
+    running: false,
+  });
+});
+
+test("msgRowView：评估中/页内在飞 → 按钮禁用、评估中…、进行中蓝", () => {
+  for (const input of [
+    { run: { status: "running", runId: RUN_ID } },
+    { inFlight: true },
+    { run: { status: "running", runId: null }, inFlight: true },
+  ]) {
+    const view = msgRowView(input);
+    assert.equal(view.showEvalBtn, true);
+    assert.equal(view.btn.disabled, true);
+    assert.equal(view.btn.text, "评估中…");
+    assert.equal(view.btn.color, RUN_RUNNING_COLOR);
+    assert.equal(view.btn.running, true);
+  }
+});
+
+test("msgRowView：排队中 → 禁用、排队中…、排队灰，且优先于页内在飞", () => {
+  const view = msgRowView({ run: { status: "queued", runId: RUN_ID }, inFlight: true });
+  assert.equal(view.btn.disabled, true);
+  assert.equal(view.btn.text, "排队中…");
+  assert.equal(view.btn.color, RUN_QUEUED_COLOR);
+  assert.equal(view.btn.running, false);
+});
+
+test("msgRowView：已评估时即使有 run/在飞也只保留分数胶囊", () => {
+  const view = msgRowView({
+    full: true,
+    score: score("3.4/5", "#f5a623", "7"),
+    run: { status: "running", runId: RUN_ID },
+    inFlight: true,
+  });
+  assert.equal(view.chip.text, "3.4/5");
+  assert.equal(view.showEvalBtn, false);
+  assert.equal(view.btn, null);
+});
+
+test("msgRowFingerprint：同输入稳定、对状态与分数变化敏感", () => {
+  const idle = msgRowView({});
+  assert.equal(msgRowFingerprint(idle), msgRowFingerprint(msgRowView({})), "同内容必须同指纹，否则 observer 反复重建");
+  assert.notEqual(msgRowFingerprint(idle), msgRowFingerprint(msgRowView({ inFlight: true })));
+  assert.notEqual(
+    msgRowFingerprint(msgRowView({ inFlight: true })),
+    msgRowFingerprint(msgRowView({ run: { status: "queued", runId: RUN_ID } })),
+  );
+  const scored = msgRowView({ full: true, score: score("4.3/5", "#00c68d", "42") });
+  const otherScore = msgRowView({ full: true, score: score("3.4/5", "#f5a623", "7") });
+  assert.notEqual(msgRowFingerprint(scored), msgRowFingerprint(otherScore));
+  assert.equal(msgRowFingerprint(scored), msgRowFingerprint(msgRowView({ full: true, score: score("4.3/5", "#00c68d", "42") })));
 });

@@ -393,6 +393,158 @@
     });
   }
 
+  // ---- 消息列表行挂钩（「我的沟通」抽屉会话列表）-----------------------------
+  //
+  // 猎聘会话项本身没有职位字段：每行只能从 data-tlg-ext 的 to_imid 经 background
+  // liepin-contact-jobs 串行预取 job-preview（请求头/串行队列/按 oppositeImId
+  // 缓存都在 background）。数据返回前该行不显示动作、不预留空槽；预取失败保持
+  // 原样、不显示无效按钮。抽屉与聊天弹窗并存时互不干扰：动作只挂进带消息容器
+  // 的会话项，找不到 .im-ui-contact-item-message 的行直接跳过。
+  const LP_MSG_LIST_SELECTOR = ".im-ui-contact-list-item";
+  const LP_MSG_BODY_SELECTOR = ".im-ui-contact-item-message";
+  const LP_MSG_RESOLVED_TTL_MS = 30 * 60 * 1000;
+  const lpMsgJobCache = new Map(); // toImId → { at, res }
+
+  function lpNormText(v) {
+    return String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  }
+
+  /** 取文本但跳过扩展注入的动作区（否则胶囊文字会混进行身份，造成 key 漂移）。 */
+  function lpMsgTextExcludingAction(el) {
+    if (!el) return "";
+    let out = "";
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) out += node.textContent || "";
+      else if (node.nodeType === 1) {
+        if (node.hasAttribute && node.hasAttribute("data-career-msg")) continue;
+        out += lpMsgTextExcludingAction(node);
+      }
+    }
+    return out;
+  }
+
+  /** 从 data-tlg-ext JSON 里递归找 to_imid（纯函数，node 单测直测）。 */
+  function findToImId(value, depth) {
+    if (!value || typeof value !== "object" || depth > 4) return "";
+    for (const key of Object.keys(value)) {
+      if (/^(to_?imid|toImId|oppositeImId)$/i.test(key)) {
+        const v = value[key];
+        if (v != null && String(v).trim()) return String(v).trim();
+      }
+    }
+    for (const key of Object.keys(value)) {
+      const v = value[key];
+      if (v && typeof v === "object") {
+        const hit = findToImId(v, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return "";
+  }
+
+  function parseTlgExtId(raw) {
+    const s = typeof raw === "string" ? raw.trim() : "";
+    if (!s) return "";
+    try {
+      return findToImId(JSON.parse(s), 0);
+    } catch {
+      return "";
+    }
+  }
+
+  function lpRowToImId(row) {
+    if (!row) return "";
+    const read = (el) => parseTlgExtId(el && el.getAttribute ? el.getAttribute("data-tlg-ext") : "");
+    let id = read(row);
+    if (!id) id = read(row.querySelector("[data-tlg-ext]"));
+    return id;
+  }
+
+  function lpMsgBody(row) {
+    return row && typeof row.querySelector === "function" ? row.querySelector(LP_MSG_BODY_SELECTOR) : null;
+  }
+
+  /** 行身份 key：有 to_imid 就用它（同联系人跨重排稳定），否则退到下标 + 文本。 */
+  function msgListRowKey(row) {
+    if (!row) return "";
+    const toImId = lpRowToImId(row);
+    if (toImId) return JSON.stringify({ toImId });
+    if (typeof document === "undefined") return "";
+    const all = Array.from(document.querySelectorAll(LP_MSG_LIST_SELECTOR));
+    const index = all.indexOf(row);
+    if (index < 0) return "";
+    const text = lpNormText(lpMsgTextExcludingAction(row)).slice(0, 80);
+    return JSON.stringify({ index, text });
+  }
+
+  function msgListMount(row) {
+    const body = lpMsgBody(row);
+    if (!body) return null;
+    return { parent: body, before: null };
+  }
+
+  function prepareMsgListRow(row) {
+    const body = lpMsgBody(row);
+    if (!body) return;
+    if (body.dataset.careerMsgHost !== "1") {
+      if (typeof getComputedStyle === "function" && getComputedStyle(body).display !== "flex") {
+        body.style.display = "flex";
+        body.style.alignItems = "center";
+      }
+      if (body.style.minWidth !== "0") body.style.minWidth = "0";
+      body.dataset.careerMsgHost = "1";
+    }
+    let textEl = null;
+    for (const child of body.children) {
+      if (child.hasAttribute && child.hasAttribute("data-career-msg")) continue;
+      if (lpNormText(lpMsgTextExcludingAction(child))) {
+        textEl = child;
+        break;
+      }
+    }
+    if (textEl && textEl.dataset && textEl.dataset.careerMsgText !== "1") {
+      if (textEl.style.flex !== "1 1 auto") textEl.style.flex = "1 1 auto";
+      if (textEl.style.minWidth !== "0") textEl.style.minWidth = "0";
+      if (textEl.style.overflow !== "hidden") textEl.style.overflow = "hidden";
+      if (textEl.style.textOverflow !== "ellipsis") textEl.style.textOverflow = "ellipsis";
+      if (textEl.style.whiteSpace !== "nowrap") textEl.style.whiteSpace = "nowrap";
+      textEl.dataset.careerMsgText = "1";
+    }
+  }
+
+  function resolveMsgListJob(key) {
+    let parsed = null;
+    try {
+      parsed = typeof key === "string" ? JSON.parse(key) : key;
+    } catch {
+      parsed = null;
+    }
+    const toImId = parsed && parsed.toImId ? String(parsed.toImId).trim() : "";
+    if (!toImId) return null;
+    const cached = lpMsgJobCache.get(toImId);
+    if (cached && Date.now() - cached.at < LP_MSG_RESOLVED_TTL_MS) return cached.res;
+    if (!C || typeof C.sendMsg !== "function") return null;
+    return new Promise((resolve) => {
+      C.sendMsg({ type: "liepin-contact-jobs", oppositeImId: toImId }, (res) => {
+        const job = res && res.ok ? res.job : null;
+        let out = null;
+        if (job && job.jobId != null) {
+          const url = liepinChatUrl(job.jobId, job.jobKind);
+          if (url) {
+            out = {
+              url,
+              keys: liepinChatCandidates(job.jobId, job.jobKind),
+              company: job.jobCompany || "",
+              title: job.jobTitle || "",
+            };
+          }
+        }
+        if (out) lpMsgJobCache.set(toImId, { at: Date.now(), res: out });
+        resolve(out);
+      });
+    });
+  }
+
   const LIEPIN_SITE = {
     hostMatch: /(^|\.)liepin\.com$/i,
     source: "liepin",
@@ -429,6 +581,13 @@
     chatMount,
     chatKey,
     resolveChatJob,
+    // 消息列表行操作区（「我的沟通」抽屉）：挂载点 / 行身份 / 按 to_imid 预取职位。
+    msgListSelector: LP_MSG_LIST_SELECTOR,
+    msgListRowKey,
+    msgListMount,
+    prepareMsgListRow,
+    msgFocusColor: "#ff6a00",
+    resolveMsgListJob,
   };
 
   // 浏览器环境: 交给 core 启动站点注入; 非浏览器(node 单元测试)只导出纯函数,
@@ -438,6 +597,7 @@
       module.exports = {
         LIEPIN_SITE, isDetailPath, cardIsList, cardUrl, cardMeta, extractDetailJd, extractPosterName,
         findNextPageBtn, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates,
+        findToImId, parseTlgExtId,
       };
     }
     return;

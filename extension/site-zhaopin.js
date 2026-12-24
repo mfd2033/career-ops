@@ -851,6 +851,168 @@
     return chatPositionFromKey(key);
   }
 
+  // ---- 消息列表行挂钩（i.zhaopin.com/im 左侧会话列表）------------------------
+  //
+  // 每行职位的 jobNumber 只在该会话项自身的 Vue 实例 $props.session 上，isolated
+  // world 读不到：background zhaopin-session-list 在主世界按 DOM 顺序读一轮，这里
+  // 按行下标取回并用 canonicalDetailUrl 转规范 URL。动作插在
+  // .im-session-item__preview-row 内、预览与时间之间（时间保持最右）。
+  const ZP_MSG_LIST_SELECTOR = ".im-session-item";
+  const ZP_MSG_PREVIEW_ROW_SELECTOR = ".im-session-item__preview-row";
+  let zpSessionCache = null; // { at, list }
+  let zpSessionPending = null;
+
+  function zpNormText(v) {
+    return String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  }
+
+  /** 取文本但跳过扩展注入的动作区（否则胶囊文字会混进行身份，造成 key 漂移）。 */
+  function zpMsgTextExcludingAction(el) {
+    if (!el) return "";
+    let out = "";
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) out += node.textContent || "";
+      else if (node.nodeType === 1) {
+        if (node.hasAttribute && node.hasAttribute("data-career-msg")) continue;
+        out += zpMsgTextExcludingAction(node);
+      }
+    }
+    return out;
+  }
+
+  /** 行身份文本：跳过预览行（已读/未读、预览与时间会变）与注入动作（胶囊文字）。 */
+  function zpMsgTitleText(el) {
+    if (!el) return "";
+    let out = "";
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) out += node.textContent || "";
+      else if (node.nodeType === 1) {
+        if (node.hasAttribute && node.hasAttribute("data-career-msg")) continue;
+        if (node.matches && node.matches(ZP_MSG_PREVIEW_ROW_SELECTOR)) continue;
+        out += zpMsgTitleText(node);
+      }
+    }
+    return out;
+  }
+
+  /** jobNumber → 规范详情 URL（纯函数，node 单测直测）。 */
+  function jobNumberDetailUrl(jobNumber) {
+    const id = String(jobNumber == null ? "" : jobNumber).trim();
+    if (!id || !/^[0-9A-Za-z]+$/.test(id)) return null;
+    return canonicalDetailUrl("https://www.zhaopin.com/jobdetail/" + id + ".htm");
+  }
+
+  function zpPreviewRow(row) {
+    return row && typeof row.querySelector === "function" ? row.querySelector(ZP_MSG_PREVIEW_ROW_SELECTOR) : null;
+  }
+
+  function msgListRowKey(row) {
+    if (!row || typeof document === "undefined") return "";
+    const all = Array.from(document.querySelectorAll(ZP_MSG_LIST_SELECTOR));
+    const index = all.indexOf(row);
+    if (index < 0) return "";
+    const text = zpNormText(zpMsgTitleText(row)).slice(0, 80);
+    return JSON.stringify({ index, text });
+  }
+
+  const ZP_TIME_TEXT_RE =
+    /^(\d{1,2}:\d{2}|今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}月\d{1,2}日|\d{4}[-/年.]\d{1,2}[-/月.]\d{1,2}日?|\d+\s*(分钟|小时|天)前)$/;
+
+  /** 预览行最右的时间节点：优先按时间文案/class 认出来，找不到就追加在末尾。 */
+  function zpTimeEl(row) {
+    const line = zpPreviewRow(row);
+    if (!line) return null;
+    let timeEl = null;
+    for (const child of line.children) {
+      if (child.hasAttribute && child.hasAttribute("data-career-msg")) continue;
+      const text = zpNormText(zpMsgTextExcludingAction(child));
+      if (!text) continue;
+      const cls = typeof child.className === "string" ? child.className : "";
+      if (ZP_TIME_TEXT_RE.test(text) || /(^|[\s_-])time([\s_-]|$)/i.test(cls)) timeEl = child;
+    }
+    return timeEl;
+  }
+
+  function msgListMount(row) {
+    const line = zpPreviewRow(row);
+    if (!line) return null;
+    const timeEl = zpTimeEl(row);
+    return { parent: line, before: timeEl && timeEl.parentNode === line ? timeEl : null };
+  }
+
+  function prepareMsgListRow(row) {
+    const line = zpPreviewRow(row);
+    if (!line) return;
+    if (line.dataset.careerMsgHost !== "1") {
+      if (typeof getComputedStyle === "function" && getComputedStyle(line).display !== "flex") {
+        line.style.display = "flex";
+        line.style.alignItems = "center";
+      }
+      if (line.style.minWidth !== "0") line.style.minWidth = "0";
+      line.dataset.careerMsgHost = "1";
+    }
+    const timeEl = zpTimeEl(row);
+    let previewEl = line.querySelector('[class*="preview"]');
+    if (!previewEl) {
+      let bestLen = 0;
+      for (const child of line.children) {
+        if (child === timeEl) continue;
+        if (child.hasAttribute && child.hasAttribute("data-career-msg")) continue;
+        const text = zpNormText(zpMsgTextExcludingAction(child));
+        if (text.length > bestLen) {
+          bestLen = text.length;
+          previewEl = child;
+        }
+      }
+    }
+    if (previewEl && previewEl.dataset && previewEl.dataset.careerMsgText !== "1") {
+      if (previewEl.style.flex !== "1 1 auto") previewEl.style.flex = "1 1 auto";
+      if (previewEl.style.minWidth !== "0") previewEl.style.minWidth = "0";
+      if (previewEl.style.overflow !== "hidden") previewEl.style.overflow = "hidden";
+      if (previewEl.style.textOverflow !== "ellipsis") previewEl.style.textOverflow = "ellipsis";
+      if (previewEl.style.whiteSpace !== "nowrap") previewEl.style.whiteSpace = "nowrap";
+      previewEl.dataset.careerMsgText = "1";
+    }
+  }
+
+  function getZpSessionList(force) {
+    if (!C || typeof C.sendMsg !== "function") return Promise.resolve([]);
+    if (!force && zpSessionCache && Date.now() - zpSessionCache.at < 800) return Promise.resolve(zpSessionCache.list);
+    if (!force && zpSessionPending) return zpSessionPending;
+    const pending = new Promise((resolve) => {
+      C.sendMsg({ type: "zhaopin-session-list" }, (res) => {
+        const list = res && res.ok && Array.isArray(res.list) ? res.list : [];
+        if (list.length) zpSessionCache = { at: Date.now(), list };
+        resolve(list);
+      });
+    });
+    zpSessionPending = pending;
+    pending.then(() => {
+      if (zpSessionPending === pending) zpSessionPending = null;
+    });
+    return pending;
+  }
+
+  async function resolveMsgListJob(key) {
+    let parsed = null;
+    try {
+      parsed = typeof key === "string" ? JSON.parse(key) : key;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed.index !== "number" || parsed.index < 0) return null;
+    let list = await getZpSessionList(false);
+    let entry = list.find((it) => it && it.index === parsed.index) || null;
+    if (!entry && !list.length) {
+      list = await getZpSessionList(true);
+      entry = list.find((it) => it && it.index === parsed.index) || null;
+    }
+    if (!entry || !entry.jobNumber) return null;
+    const url = jobNumberDetailUrl(entry.jobNumber);
+    if (!url) return null;
+    return { url, company: entry.companyName || "", title: entry.jobTitle || "" };
+  }
+
   const ZHAOPIN_SITE = {
     hostMatch: /(^|\.)zhaopin\.com$/i,
     source: "zhaopin",
@@ -888,6 +1050,13 @@
     chatMount,
     chatKey,
     resolveChatJob,
+    // 消息列表行操作区（i.zhaopin.com/im 左侧会话列表）：挂载点 / 行身份 / 职位解析。
+    msgListSelector: ZP_MSG_LIST_SELECTOR,
+    msgListRowKey,
+    msgListMount,
+    prepareMsgListRow,
+    msgFocusColor: "#2b5cf6",
+    resolveMsgListJob,
     // 详情页完整评估带 DOM 提取的 JD 全文+雇主名，绕开服务端 WebFetch
     // (智联拦截 WebFetch/Playwright，与 BOSS/猎聘同口径)。
     evaluateInlineJd: true,
@@ -903,7 +1072,7 @@
         extractWorkLocationFromText, extractDetailLocation,
         // url 缓存链路（缺缓存→补→重算），node 单测可直接驱动。
         getPositionList, refreshPositionList, ensureCardUrl, ensureUrlCache, setZpTransport,
-        chatPositionFromKey,
+        chatPositionFromKey, jobNumberDetailUrl,
       };
     }
     return;

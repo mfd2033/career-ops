@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-zhaopin.js")).href);
 // CJS 互操作: module.exports 对象即 default; 具名导出走 cjs-module-lexer 也能拿到。
-const { ZHAOPIN_SITE, isDetailPath, chatPositionFromKey, extractWorkLocationFromText, extractDetailJd } = mod.default ?? mod;
+const { ZHAOPIN_SITE, isDetailPath, chatPositionFromKey, extractWorkLocationFromText, extractDetailJd, jobNumberDetailUrl } = mod.default ?? mod;
 
 test("isDetailPath: /jobdetail/{id}.htm is a detail page", () => {
   assert.equal(isDetailPath("/jobdetail/CC445905420J40842265001.htm"), true);
@@ -138,6 +138,23 @@ test("chatPositionFromKey: 认不出职位链接 → null", () => {
   assert.equal(chatPositionFromKey(""), null);
   assert.equal(chatPositionFromKey("not json"), null);
   assert.equal(chatPositionFromKey(JSON.stringify({ href: "https://www.zhaopin.com/companydetail/x.htm" })), null);
+});
+
+test("ZHAOPIN_SITE: 消息列表行钩子已声明", () => {
+  assert.equal(ZHAOPIN_SITE.msgListSelector, ".im-session-item");
+  assert.equal(typeof ZHAOPIN_SITE.msgListRowKey, "function");
+  assert.equal(typeof ZHAOPIN_SITE.msgListMount, "function");
+  assert.equal(typeof ZHAOPIN_SITE.prepareMsgListRow, "function");
+  assert.equal(typeof ZHAOPIN_SITE.resolveMsgListJob, "function");
+});
+
+test("jobNumberDetailUrl: 会话 jobNumber 归一为 www 规范详情 URL，非法值返回 null", () => {
+  assert.equal(jobNumberDetailUrl("CCL1485465150J40827850009"), "https://www.zhaopin.com/jobdetail/CCL1485465150J40827850009.htm");
+  assert.equal(jobNumberDetailUrl(" 12345abc "), "https://www.zhaopin.com/jobdetail/12345abc.htm");
+  assert.equal(jobNumberDetailUrl(""), null);
+  assert.equal(jobNumberDetailUrl(null), null);
+  assert.equal(jobNumberDetailUrl("a/b"), null);
+  assert.equal(jobNumberDetailUrl("a b"), null);
 });
 
 test("extractWorkLocationFromText：读取「工作地点」标签后的详细地址", () => {

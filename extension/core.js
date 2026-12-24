@@ -129,7 +129,7 @@
     try {
       document
         .querySelectorAll(
-          '[data-career-actions], span[data-career-badge], input[type="checkbox"][title^="选择"], [id^="career-ext-"]',
+          '[data-career-actions], [data-career-msg], span[data-career-badge], input[type="checkbox"][title^="选择"], [id^="career-ext-"]',
         )
         .forEach((el) => el.remove());
     } catch {
@@ -1292,6 +1292,357 @@
     refreshEvaluated();
   }
 
+  // ---- 消息会话列表行操作区（BOSS / 智联 / 猎聘） --------------------------
+  //
+  // 列表每行只在最后一条消息 / 预览行右侧放一项内容：
+  //   • 已评估 → 只显示分数胶囊（点击打开报告，列表不重复堆状态胶囊）；
+  //   • 未评估 → 只显示「评估」按钮，评估中/排队中禁用并按快照换文案与底色。
+  // 组合规则在 CHIPS.msgRowView / msgRowFingerprint，这里只做 DOM 胶水。
+  // 站点只回答四件事：行容器选择器 / 行身份 key / 行内挂载点 / key → 职位解析；
+  // 可选 prepareMsgListRow(row) 收缩预览文字省略、msgFocusColor 给焦点描边色。
+  const MSG_ACTION_ATTR = "data-career-msg";
+  const MSG_ACTION_CLASS = "career-msg-action";
+  const MSG_CSS_ID = "career-ext-msg-css";
+  const MSG_RESOLVE_RETRY_MS = 2000;
+  const MSG_RESOLVE_RETRY_MAX_MS = 15000;
+  const MSG_RESOLVE_SLOW_RETRY_MS = 60000;
+  const msgResolved = new Map(); // 行 key → { url, keys, company, title }
+  const msgResolvePending = new Set();
+  const msgResolveFailed = new Map(); // 行 key → { tries, at }
+  const msgEvalInFlight = new Set(); // 消息列表派发的评估（归一 URL）
+  const msgEvalKeys = new Set(); // 由消息列表发起：cardEvalPolls 收尾按列表口径
+  let msgResolveRetryTimer = null;
+
+  function ensureMsgCss() {
+    if (typeof document === "undefined" || document.getElementById(MSG_CSS_ID)) return;
+    const focus = (site && site.msgFocusColor) || "#3370ff";
+    const style = document.createElement("style");
+    style.id = MSG_CSS_ID;
+    style.textContent =
+      `.${MSG_ACTION_CLASS}{flex:0 0 auto;display:flex;align-items:center;gap:4px;margin-left:6px;}` +
+      `.${MSG_ACTION_CLASS} .career-chip{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 8px;border:0;border-radius:999px;color:#fff;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;letter-spacing:0;}` +
+      `.${MSG_ACTION_CLASS} .career-chip.is-clickable{cursor:pointer;}` +
+      `.${MSG_ACTION_CLASS} .career-chip.is-clickable:hover{filter:brightness(.94);}` +
+      `.${MSG_ACTION_CLASS} .career-chip.is-clickable:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
+      `.${MSG_ACTION_CLASS} .career-btn{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 10px;border:0;border-radius:6px;background:#00c68d;color:#fff;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.18);}` +
+      `.${MSG_ACTION_CLASS} .career-btn:hover{filter:brightness(.95);}` +
+      `.${MSG_ACTION_CLASS} .career-btn:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
+      `.${MSG_ACTION_CLASS} .career-btn[disabled]{cursor:default;filter:none;}`;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function removeMsgAction(row) {
+    const action = row && row.__careerMsgAction;
+    if (action && action.parentNode) action.parentNode.removeChild(action);
+    if (row) {
+      row.__careerMsgAction = null;
+      row.__careerMsgKey = "";
+    }
+  }
+
+  function ensureMsgAction(row) {
+    let action = row.__careerMsgAction;
+    if (action && row.contains(action)) return action;
+    action = document.createElement("span");
+    action.className = MSG_ACTION_CLASS;
+    action.setAttribute(MSG_ACTION_ATTR, "action");
+    // 包一层拦截点击冒泡：点按钮/胶囊空白区也不切换会话。
+    action.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    row.__careerMsgAction = action;
+    return action;
+  }
+
+  /** 把动作节点放到站点指定位置（节点复用，位置幂等）。 */
+  function placeMsgAction(action, mount) {
+    const before = mount.before && mount.before.parentNode === mount.parent ? mount.before : null;
+    const placed =
+      action.parentNode === mount.parent && (before ? action.nextSibling === before : !action.nextElementSibling);
+    if (!placed) {
+      if (before) mount.parent.insertBefore(action, before);
+      else mount.parent.appendChild(action);
+    }
+  }
+
+  /** 按当前行 key 汇总评估/任务状态（多候选键：猎聘同一职位有多种 URL 形态）。 */
+  function msgStateFor(res) {
+    let full = null;
+    let fullKey = "";
+    for (const k of res.keys) {
+      if (evaluated[k]) {
+        full = evaluated[k];
+        fullKey = k;
+        break;
+      }
+    }
+    let run = null;
+    for (const k of res.keys) {
+      if (activeRunsByKey[k]) {
+        run = activeRunsByKey[k];
+        break;
+      }
+    }
+    const inFlight = res.keys.some(
+      (k) => msgEvalInFlight.has(k) || cardEvalsInFlight.has(k) || chatEvalInFlight.has(k),
+    );
+    return { full, fullKey, run, inFlight };
+  }
+
+  function paintMsgAction(action, view, key) {
+    const fingerprint = CHIPS.msgRowFingerprint(view);
+    if (action.dataset.careerMsgKey !== key) action.dataset.careerMsgKey = key;
+    if (action.dataset.careerMsgFp === fingerprint && action.firstChild) return;
+    action.dataset.careerMsgFp = fingerprint;
+    action.textContent = "";
+    if (view.chip) {
+      const chipEl = document.createElement(view.chip.clickable ? "button" : "span");
+      if (view.chip.clickable) {
+        chipEl.type = "button";
+        chipEl.className = "career-chip score is-clickable";
+      } else {
+        chipEl.className = "career-chip score";
+      }
+      chipEl.textContent = view.chip.text;
+      chipEl.title = view.chip.title || "";
+      chipEl.style.background = view.chip.color;
+      if (view.chip.clickable) {
+        chipEl.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const res = msgResolved.get(action.dataset.careerMsgKey || "");
+          if (!res) return;
+          const st = msgStateFor(res);
+          const reportNum = st.full && st.full.reportNum;
+          if (reportNum != null && reportNum !== "") openReport(reportNum);
+        });
+      }
+      action.appendChild(chipEl);
+      return;
+    }
+    if (view.btn) {
+      const btnEl = document.createElement("button");
+      btnEl.type = "button";
+      btnEl.className = "career-btn" + (view.btn.running ? " is-running" : "");
+      btnEl.textContent = view.btn.text;
+      btnEl.disabled = !!view.btn.disabled;
+      btnEl.title = view.btn.running ? "评估进行中" : "完整评估：生成报告与状态";
+      btnEl.style.background = view.btn.color;
+      btnEl.style.opacity = view.btn.disabled ? (view.btn.running ? "0.82" : "0.68") : "1";
+      btnEl.addEventListener("click", (ev) => onMsgRowEval(ev, action.dataset.careerMsgKey, btnEl));
+      action.appendChild(btnEl);
+    }
+  }
+
+  /** 消息列表行的「评估」：内联 JD 直传 + 复用卡片的多 URL 收尾轮询。 */
+  async function onMsgRowEval(ev, key, btn) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const res = msgResolved.get(key);
+    if (!res) return;
+    const primaryKey = normalizeUrl(res.url);
+    if (!primaryKey) return;
+    const gate =
+      CHIPS && CHIPS.cardEvalGate
+        ? CHIPS.cardEvalGate({
+            btnDisabled: !!(btn && btn.disabled),
+            urlInFlight:
+              msgEvalInFlight.has(primaryKey) ||
+              cardEvalsInFlight.has(primaryKey) ||
+              chatEvalInFlight.has(primaryKey),
+          })
+        : { allow: true, toast: null };
+    if (!gate.allow) {
+      if (gate.toast) showToast(gate.toast, true);
+      return;
+    }
+    msgEvalInFlight.add(primaryKey);
+    msgEvalKeys.add(primaryKey);
+    renderMsgList();
+    const fail = (errMsg) => {
+      cardEvalPolls.delete(primaryKey);
+      settleMsgEval(primaryKey, null);
+      showToast(errMsg, true);
+    };
+    try {
+      const jd = await site.fetchCardJd(res.url);
+      startCardEvalPoll(primaryKey);
+      sendSingleEvaluate(res.url, fail, {
+        jdText: jd.text,
+        company: res.company,
+        role: jd.title || res.title,
+      });
+      refreshActiveRuns();
+    } catch (err) {
+      fail(err && err.message ? err.message : String(err));
+    }
+  }
+
+  /** 消息列表评估收尾：解锁按钮；列表场景不自动切走报告页，只提示结果。 */
+  function settleMsgEval(key, toast) {
+    msgEvalInFlight.delete(key);
+    msgEvalKeys.delete(key);
+    if (toast) showToast(toast, true);
+    renderMsgList();
+  }
+
+  function finalizeMsgEval(key) {
+    cardEvalPolls.delete(key);
+    settleMsgEval(key, null);
+    refreshActiveRuns();
+    const entry = evaluated[key];
+    if (entry) {
+      showToast(`已评估 ${entry.score || ""}，报告 #${entry.reportNum}`.trim());
+      return;
+    }
+    refreshEvaluated();
+  }
+
+  function msgResolveWait(failed) {
+    if (!failed) return 0;
+    if (failed.tries >= 3) return MSG_RESOLVE_SLOW_RETRY_MS;
+    return Math.min(MSG_RESOLVE_RETRY_MS * Math.pow(2, Math.max(0, failed.tries - 1)), MSG_RESOLVE_RETRY_MAX_MS);
+  }
+
+  function scheduleMsgResolveRetry() {
+    if (msgResolveRetryTimer) return;
+    let delay = MSG_RESOLVE_RETRY_MS;
+    const now = Date.now();
+    for (const failed of msgResolveFailed.values()) {
+      const remain = msgResolveWait(failed) - (now - failed.at);
+      if (remain <= 0) {
+        delay = 0;
+        break;
+      }
+      delay = Math.min(delay, remain);
+    }
+    if (delay <= 0) {
+      renderMsgList();
+      return;
+    }
+    msgResolveRetryTimer = trackTimer(
+      setTimeout(() => {
+        msgResolveRetryTimer = null;
+        if (!invalidated) renderMsgList();
+      }, Math.max(500, delay)),
+    );
+  }
+
+  /** 解析某行的职位 URL：成功缓存；失败按退避重试（站点数据/预取可能晚到）。 */
+  function scheduleMsgResolve(key) {
+    if (!key || msgResolved.has(key) || msgResolvePending.has(key)) return;
+    if (typeof site.resolveMsgListJob !== "function") return;
+    const failed = msgResolveFailed.get(key);
+    if (failed && Date.now() - failed.at < msgResolveWait(failed)) {
+      scheduleMsgResolveRetry();
+      return;
+    }
+    msgResolvePending.add(key);
+    const fail = () => {
+      const prev = msgResolveFailed.get(key) || { tries: 0 };
+      msgResolveFailed.set(key, { tries: prev.tries + 1, at: Date.now() });
+      scheduleMsgResolveRetry();
+    };
+    Promise.resolve()
+      .then(() => site.resolveMsgListJob(key))
+      .then((pos) => {
+        msgResolvePending.delete(key);
+        if (invalidated) return;
+        const res = parseChatResolution(pos);
+        if (!res) {
+          fail();
+          return;
+        }
+        msgResolved.set(key, res);
+        msgResolveFailed.delete(key);
+        renderMsgList();
+      })
+      .catch(() => {
+        msgResolvePending.delete(key);
+        if (invalidated) return;
+        fail();
+      });
+  }
+
+  /**
+   * 消息列表唯一渲染入口：解析完成、评估地图刷新、任务快照更新、站点重渲染都会
+   * 走到这里；内部按指纹短路，解析未返回的行不显示动作、不预留空槽。
+   */
+  function renderMsgList() {
+    if (invalidated || !site) return;
+    if (
+      typeof site.msgListSelector !== "string" ||
+      typeof site.msgListMount !== "function" ||
+      typeof site.msgListRowKey !== "function"
+    ) {
+      return;
+    }
+    if (!CHIPS || typeof CHIPS.msgRowView !== "function" || typeof CHIPS.msgRowFingerprint !== "function") return;
+    let rows;
+    try {
+      rows = document.querySelectorAll(site.msgListSelector);
+    } catch {
+      return;
+    }
+    if (!rows.length) return;
+    ensureMsgCss();
+    rows.forEach((row) => {
+      let key = "";
+      try {
+        key = site.msgListRowKey(row) || "";
+      } catch {
+        key = "";
+      }
+      if (!key) {
+        removeMsgAction(row);
+        return;
+      }
+      const res = msgResolved.get(key);
+      if (!res) {
+        removeMsgAction(row);
+        scheduleMsgResolve(key);
+        return;
+      }
+      const st = msgStateFor(res);
+      // 评估刚派发、任务还没进池的窗口用乐观 running 撑起「评估中…」按钮。
+      const effectiveRun = st.run || (st.inFlight ? { status: "running", runId: null } : null);
+      const view = CHIPS.msgRowView({
+        full: !!st.full,
+        score: st.full
+          ? { text: scoreText(st.full.score), color: scoreColor(st.full.score), reportNum: st.full.reportNum }
+          : null,
+        run: effectiveRun,
+        inFlight: st.inFlight,
+      });
+      if (!view.chip && !view.btn) {
+        removeMsgAction(row);
+        return;
+      }
+      let mount = null;
+      try {
+        mount = site.msgListMount(row);
+      } catch {
+        mount = null;
+      }
+      if (!mount || !mount.parent) {
+        removeMsgAction(row);
+        return;
+      }
+      if (typeof site.prepareMsgListRow === "function") {
+        try {
+          site.prepareMsgListRow(row);
+        } catch {
+          /* 样式收敛尽力而为 */
+        }
+      }
+      const action = ensureMsgAction(row);
+      placeMsgAction(action, mount);
+      if (row.__careerMsgKey !== key) row.__careerMsgKey = key;
+      paintMsgAction(action, view, key);
+    });
+  }
+
   // ---- 服务端任务快照（评估中 / 排队中）-----------------------------------
 
   /**
@@ -1340,7 +1691,13 @@
         } catch {
           hasChat = false;
         }
-        if (document.querySelector(site.cardSelector) || hasChat) refreshActiveRuns();
+        let hasMsgList = false;
+        try {
+          hasMsgList = typeof site.msgListSelector === "string" && !!document.querySelector(site.msgListSelector);
+        } catch {
+          hasMsgList = false;
+        }
+        if (document.querySelector(site.cardSelector) || hasChat || hasMsgList) refreshActiveRuns();
       }, ACTIVE_RUNS_POLL_MS),
     );
   }
@@ -2213,7 +2570,8 @@
       await refreshEvaluated();
       for (const [url, tries] of [...cardEvalPolls]) {
         if (evaluated[url]) {
-          if (chatEvalKeys.has(url)) finalizeChatEval(url);
+          if (msgEvalKeys.has(url)) finalizeMsgEval(url);
+          else if (chatEvalKeys.has(url)) finalizeChatEval(url);
           else finalizeCardEval(url);
           continue;
         }
@@ -2221,7 +2579,8 @@
         const verdict = CHIPS && CHIPS.evalPollVerdict ? CHIPS.evalPollVerdict(n, undefined, runInPool(url)) : null;
         if (verdict && verdict.stop) {
           cardEvalPolls.delete(url);
-          if (chatEvalKeys.has(url)) settleChatEval(url, verdict.toast);
+          if (msgEvalKeys.has(url)) settleMsgEval(url, verdict.toast);
+          else if (chatEvalKeys.has(url)) settleChatEval(url, verdict.toast);
           else settleCardEval(url, verdict.toast);
         } else {
           cardEvalPolls.set(url, verdict && verdict.reset ? 0 : n);
@@ -2372,6 +2731,7 @@
     // 详情页浮窗：四行读数 + 两个动作，取代过去的四个独立固定元素。
     renderDetailPanel();
     renderChatBar();
+    renderMsgList();
     if (typeof site.ensureRightPaneButton === "function") site.ensureRightPaneButton();
     requestUrlBackfill();
   }
@@ -2719,7 +3079,8 @@
       refreshEvaluated().then(() => {
         for (const url of [...cardEvalPolls.keys()]) {
           if (!evaluated[url]) continue;
-          if (chatEvalKeys.has(url)) finalizeChatEval(url);
+          if (msgEvalKeys.has(url)) finalizeMsgEval(url);
+          else if (chatEvalKeys.has(url)) finalizeChatEval(url);
           else finalizeCardEval(url);
         }
         if (detailEvaluating) finalizeDetail();
@@ -2732,7 +3093,11 @@
       // 带 URL(本版 background)→ 只收尾那张卡,不打扰仍在飞的其他任务;不带
       // (老 background)→ 维持全量收尾,宁可多恢复不可漏恢复。
       const errKey = msg.url ? normalizeUrl(msg.url) : "";
-      if (errKey && chatEvalInFlight.has(errKey)) {
+      if (errKey && msgEvalInFlight.has(errKey)) {
+        cardEvalPolls.delete(errKey);
+        settleMsgEval(errKey, null);
+        refreshActiveRuns();
+      } else if (errKey && chatEvalInFlight.has(errKey)) {
         cardEvalPolls.delete(errKey);
         settleChatEval(errKey, null);
         refreshActiveRuns();
@@ -2964,6 +3329,7 @@
     // 入口，点了会得到「本地 web 服务未运行」的 toast，而不是整块 UI 消失。
     renderDetailPanel();
     renderChatBar();
+    renderMsgList();
 
     observer = new MutationObserver((records) => {
       let touched = 0;
@@ -2984,6 +3350,8 @@
       renderDetailPanel();
       // 聊天窗口：切会话 / 头部重渲染后按当前会话重画操作行（内部按指纹短路）。
       renderChatBar();
+      // 消息列表：重排/新消息/筛选切换后补动作区（解析未返回的行不占位）。
+      renderMsgList();
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
@@ -3000,7 +3368,14 @@
     } catch {
       initialChatKey = "";
     }
-    if (document.querySelector(site.cardSelector) || initialChatKey) refreshActiveRuns();
+    let initialHasMsgList = false;
+    try {
+      initialHasMsgList =
+        typeof site.msgListSelector === "string" && !!document.querySelector(site.msgListSelector);
+    } catch {
+      initialHasMsgList = false;
+    }
+    if (document.querySelector(site.cardSelector) || initialChatKey || initialHasMsgList) refreshActiveRuns();
     startActiveRunsPoll();
   }
 

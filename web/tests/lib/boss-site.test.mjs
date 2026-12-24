@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-boss.js")).href);
-const { BOSS_SITE, isChatPath, bossChatUrl } = mod.default ?? mod;
+const { BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry } = mod.default ?? mod;
 
 test("isChatPath: 只认 /web/geek/chat 及其子路径", () => {
   assert.equal(isChatPath("/web/geek/chat"), true);
@@ -39,4 +39,28 @@ test("BOSS_SITE: 聊天操作行钩子已声明（CO-69）", () => {
   assert.equal(typeof BOSS_SITE.chatMount, "function");
   assert.equal(typeof BOSS_SITE.chatKey, "function");
   assert.equal(typeof BOSS_SITE.resolveChatJob, "function");
+});
+
+test("BOSS_SITE: 消息列表行钩子已声明", () => {
+  assert.equal(BOSS_SITE.msgListSelector, ".friend-content");
+  assert.equal(typeof BOSS_SITE.msgListRowKey, "function");
+  assert.equal(typeof BOSS_SITE.msgListMount, "function");
+  assert.equal(typeof BOSS_SITE.prepareMsgListRow, "function");
+  assert.equal(typeof BOSS_SITE.resolveMsgListJob, "function");
+});
+
+test("matchBossListEntry: 按联系人身份匹配，lastText 区分同名行，不依赖下标", () => {
+  const list = [
+    { encryptJobId: "jobA", name: "甲", brandName: "星河智造", lastText: "方便聊一下吗" },
+    { encryptJobId: "jobB", name: "甲", brandName: "星河智造", lastText: "明天面试" },
+    { encryptJobId: "jobC", name: "乙", brandName: "云杉网络", lastText: "您好" },
+    { encryptJobId: "", name: "无职位", brandName: "无", lastText: "" },
+  ];
+  assert.equal(matchBossListEntry(list, { name: "甲", company: "星河智造", lastText: "明天面试", index: 0 }).encryptJobId, "jobB");
+  assert.equal(matchBossListEntry(list, { name: "乙", company: "云杉网络", lastText: "您好", index: 99 }).encryptJobId, "jobC");
+  // 公司对不上时退回同名联系人；无任何身份线索则 null
+  assert.equal(matchBossListEntry(list, { name: "甲", company: "别家公司", lastText: "", index: 0 }).encryptJobId, "jobA");
+  assert.equal(matchBossListEntry(list, { name: "丙", company: "不存在", lastText: "", index: 0 }), null);
+  assert.equal(matchBossListEntry([], { name: "甲", company: "星河智造" }), null);
+  assert.equal(matchBossListEntry(list, null), null);
 });

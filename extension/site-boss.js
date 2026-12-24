@@ -401,6 +401,164 @@
     });
   }
 
+  // ---- 消息列表行挂钩（BOSS 聊天页左侧会话列表）----------------------------
+  //
+  // 每行职位的 encryptJobId 藏在页面主世界 window.chatStore 里，由 background
+  // boss-chat-list 一次取回全量精简映射；切「未读 / 新招呼」等筛选后 DOM 下标与
+  // 全量 friends 不对应，所以这里按联系人身份（name + company + lastText）匹配，
+  // 下标只放进缓存 key，不参与最终匹配。动作挂在 .gray.last-msg 内、最后一条
+  // 消息右侧（.user-operation 图标区之前），预览文字收缩省略。
+  const MSG_LIST_SELECTOR = ".friend-content";
+  let bossListCache = null; // { at, list }
+  let bossListPending = null;
+
+  function normText(v) {
+    return String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  }
+
+  function bossMsgRowParts(row) {
+    if (!row || typeof row.querySelector !== "function") return null;
+    const nameEl = row.querySelector(".name-text");
+    const name = normText(nameEl ? nameEl.textContent : "");
+    let company = "";
+    const nameBox = row.querySelector(".name-box");
+    if (nameBox) {
+      for (const span of nameBox.children) {
+        if (span.classList && span.classList.contains("name-text")) continue;
+        if (span.tagName === "I") break; // vline 之后是职位/角色，不是公司
+        const t = normText(span.textContent);
+        if (t) {
+          company = t;
+          break;
+        }
+      }
+    }
+    const lastEl = row.querySelector(".last-msg .last-msg-text, .last-msg-text");
+    const lastText = normText(lastEl ? lastEl.textContent : "");
+    let index = -1;
+    if (typeof document !== "undefined") index = Array.from(document.querySelectorAll(MSG_LIST_SELECTOR)).indexOf(row);
+    if (!name && !company) return null;
+    return { name, company, lastText, index };
+  }
+
+  /** 行身份 key：联系人 + 公司 + 最后消息 + 当前下标（下标只用于区分同身份行）。 */
+  function msgListRowKey(row) {
+    const parts = bossMsgRowParts(row);
+    return parts ? JSON.stringify(parts) : "";
+  }
+
+  function msgListMount(row) {
+    if (!row || typeof row.querySelector !== "function") return null;
+    const host = row.querySelector(".gray.last-msg") || row.querySelector(".last-msg");
+    if (!host) return null;
+    const op = host.querySelector(".user-operation");
+    return { parent: host, before: op && op.parentNode === host ? op : null };
+  }
+
+  function setStyleProp(el, prop, value) {
+    if (el.style[prop] !== value) el.style[prop] = value;
+  }
+
+  /** 行内宿主收敛：.last-msg 保持单行 flex，预览文字可收缩省略，动作不换行。 */
+  function prepareMsgListRow(row) {
+    if (!row || typeof row.querySelector !== "function") return;
+    const host = row.querySelector(".gray.last-msg") || row.querySelector(".last-msg");
+    if (host && host.dataset.careerMsgHost !== "1") {
+      if (typeof getComputedStyle === "function" && getComputedStyle(host).display !== "flex") {
+        setStyleProp(host, "display", "flex");
+      }
+      setStyleProp(host, "alignItems", "center");
+      setStyleProp(host, "minWidth", "0");
+      host.dataset.careerMsgHost = "1";
+    }
+    const textEl = row.querySelector(".last-msg-text");
+    if (textEl && textEl.dataset.careerMsgText !== "1") {
+      setStyleProp(textEl, "flex", "1 1 auto");
+      setStyleProp(textEl, "minWidth", "0");
+      setStyleProp(textEl, "overflow", "hidden");
+      setStyleProp(textEl, "textOverflow", "ellipsis");
+      setStyleProp(textEl, "whiteSpace", "nowrap");
+      textEl.dataset.careerMsgText = "1";
+    }
+  }
+
+  /** 按联系人身份从全量映射里挑出对应条目（纯函数，node 单测直测）。 */
+  function matchBossListEntry(list, parts) {
+    const entries = (Array.isArray(list) ? list : []).filter((e) => e && e.encryptJobId);
+    if (!entries.length || !parts) return null;
+    const name = normText(parts.name);
+    const company = normText(parts.company);
+    const lastText = normText(parts.lastText);
+    const lastHit = (e) => {
+      const t = normText(e && e.lastText);
+      return !!(t && lastText && (t === lastText || t.includes(lastText) || lastText.includes(t)));
+    };
+    const byNameCompany = entries.filter(
+      (e) => (!name || normText(e.name) === name) && (!company || normText(e.brandName) === company),
+    );
+    if (byNameCompany.length) {
+      if (lastText) {
+        const hit = byNameCompany.find(lastHit);
+        if (hit) return hit;
+      }
+      return byNameCompany[0];
+    }
+    if (name) {
+      const byName = entries.filter((e) => normText(e.name) === name);
+      if (byName.length) {
+        if (lastText) {
+          const hit = byName.find(lastHit);
+          if (hit) return hit;
+        }
+        return byName[0];
+      }
+    }
+    if (company) {
+      const byCompany = entries.filter((e) => normText(e.brandName) === company);
+      if (byCompany.length) return byCompany[0];
+    }
+    return null;
+  }
+
+  function getBossChatList(force) {
+    if (!C || typeof C.sendMsg !== "function") return Promise.resolve([]);
+    if (!force && bossListCache && Date.now() - bossListCache.at < 1500) return Promise.resolve(bossListCache.list);
+    if (!force && bossListPending) return bossListPending;
+    const pending = new Promise((resolve) => {
+      C.sendMsg({ type: "boss-chat-list" }, (res) => {
+        const list = res && res.ok && Array.isArray(res.list) ? res.list : [];
+        if (list.length) bossListCache = { at: Date.now(), list };
+        resolve(list);
+      });
+    });
+    bossListPending = pending;
+    pending.then(() => {
+      if (bossListPending === pending) bossListPending = null;
+    });
+    return pending;
+  }
+
+  async function resolveMsgListJob(key) {
+    let parts = null;
+    try {
+      parts = typeof key === "string" ? JSON.parse(key) : key;
+    } catch {
+      parts = null;
+    }
+    if (!parts || typeof parts !== "object") return null;
+    let list = await getBossChatList(false);
+    let hit = matchBossListEntry(list, parts);
+    if (!hit) {
+      // 列表可能刚刷新（新会话 / 切筛选）：强制重取一次再匹配。
+      list = await getBossChatList(true);
+      hit = matchBossListEntry(list, parts);
+    }
+    if (!hit) return null;
+    const url = bossChatUrl(hit.encryptJobId);
+    if (!url) return null;
+    return { url, company: hit.brandName || "", title: hit.jobName || "" };
+  }
+
   const BOSS_SITE = {
     hostMatch: /(^|\.)zhipin\.com$/i,
     // scan mode 上报的 source 根:web 侧按 browser-{source} 归属平台(BROWSER_SOURCES)。
@@ -428,6 +586,13 @@
     chatMount,
     chatKey,
     resolveChatJob,
+    // 消息列表行操作区（BOSS 聊天页左侧会话列表）：挂载点 / 行身份 / 职位解析。
+    msgListSelector: MSG_LIST_SELECTOR,
+    msgListRowKey,
+    msgListMount,
+    prepareMsgListRow,
+    msgFocusColor: "#3370ff",
+    resolveMsgListJob,
     // 声明详情页评估内联 DOM 提取的 JD 全文 + 雇主名,绕开服务端 WebFetch
     // (BOSS 被风控拦截返回空,会导致 agent 落 browser-extract 卡死)。
     evaluateInlineJd: true,
@@ -439,7 +604,7 @@
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
         readJdFromDoc, parseDetailHtml, isSecurityChallenge, loadJdViaIframe, fetchCardJd,
-        BOSS_SITE, isChatPath, bossChatUrl,
+        BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry,
       };
     }
     return;
