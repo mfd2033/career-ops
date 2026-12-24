@@ -25,6 +25,13 @@ const DICT = read(join(WEB, "src", "lib", "i18n", "clusters", "config.ts"));
 const RUN_ROUTE = read(join(WEB, "src", "app", "api", "run", "route.ts"));
 const BATCH_EVAL = read(join(WEB, "src", "app", "api", "batch-evaluate", "route.ts"));
 const BATCH_CHECKUP = read(join(WEB, "src", "app", "api", "batch-checkup", "route.ts"));
+const CONFIG_ROUTE = read(join(WEB, "src", "app", "api", "config", "route.ts"));
+const JOB_STORE = read(join(WEB, "src", "components", "jobs", "job-store.tsx"));
+const APPLY = read(join(WEB, "src", "components", "apply", "apply-provider.tsx"));
+const CV_INGEST = read(join(WEB, "src", "components", "cv", "cv-ingest.tsx"));
+const ASSISTANT = read(join(WEB, "src", "components", "assistant-console.tsx"));
+const EXPLORE = read(join(WEB, "src", "components", "explore", "explore-provider.tsx"));
+const EXPLORER_VIEW = read(join(WEB, "src", "components", "explore", "explorer-view.tsx"));
 
 /** [startIdx, endIdx) 之间的片段；起点找不到就直接失败，绝不静默放行。 */
 function slice(src, startNeedle, endNeedle, label) {
@@ -114,15 +121,69 @@ test("配置页的整包写入只走 writeConfigSnapshot，不得自己重建对
 
 test("both cliId write paths reconcile the model against the engine catalogues", () => {
   assert.ok(FORM.includes("reconcileEnginePick({"), "配置页保存前不再校正模型");
-  assert.ok(SAVED.includes("reconcileEnginePick({"), "persistCliId 不再校正模型");
-  const persist = slice(SAVED, "export function persistCliId(", "/** 未知雇主策略", "persistCliId");
-  assert.ok(persist.includes('if (picked.dropped) patch.model = "";'), "判定为脏组合时没有把 model 一起 POST 掉");
-  assert.ok(persist.includes("pushServerConfig(patch)"), "服务端镜像仍在收只带 cliId 的半份配置");
-  assert.ok(SAVED.includes("persistCliId(pick, list)"), "resolveCliId 没有把模型目录交给落盘路径（拿不到证据就校正不了）");
+  assert.ok(SAVED.includes("reconcileEnginePick({"), "引擎落盘路径不再校正模型");
+  const persist = slice(SAVED, "export function persistCliId(", "function readSavedModelCliId", "persistCliId");
+  // 无论是否判定为脏组合，cliId 与 model 必须成对提交：半份 {cliId} 会让服务端
+  // 保留上一个引擎的模型（claude + deepseek-v4.1-flash 就是这么来的）。
+  assert.ok(persist.includes("pushServerConfig({ cliId, model: picked.model })"), "引擎写入仍会只 POST cliId，留下旧引擎模型");
   // 保存后下拉的在途值必须跟着持久化结果走，否则界面会同时给出两个矛盾的模型
   // （真机验收抓到的：下拉还写着 hy3，「当前使用的模型」已是引擎默认）
   assert.ok(FORM.includes("setModel(nextModel);"), "save() 没把清洗结果写回模型下拉");
   assert.ok(FORM.includes("setModelCliId(picked.modelCliId);"), "save() 没同步 modelCliId 状态");
+});
+
+// ── 2026-12 根治：服务端镜像优先，空本地配置不得覆盖已配置的服务端 ─────────────
+
+test("config page reconciles the displayed engine with the server mirror on load", () => {
+  // 2026-12-24 事故：服务端被兜底写改成 claude，页面仍显示本地 codebuddy，
+  // 扩展按服务端跑了 8 次 claude。页面必须以服务端为准并回写本地镜像。
+  assert.ok(FORM.includes("readServerEngineConfig().then((server) => {"), "配置页加载时没有回读服务端引擎");
+  assert.ok(FORM.includes("preferServerEngine({"), "配置页没有用共享优先级挑引擎");
+  assert.ok(FORM.includes("mirrorServerEngine(chosen)"), "配置页没有把服务端引擎镜像回本地");
+  assert.ok(FORM.includes('if (chosen.from !== "server") return;'), "配置页把本地值当成了服务端真值");
+});
+
+test("dispatch resolves the engine server-first and never overwrites a configured server", () => {
+  const from = SAVED.indexOf("export async function resolveEngineConfig(");
+  assert.ok(from >= 0, "resolveEngineConfig 不见了");
+  const resolve = SAVED.slice(from);
+  assert.ok(resolve.includes("preferServerEngine({ server, local })"), "派发解析不读服务端镜像");
+  assert.ok(resolve.includes('if (chosen.from === "server")'), "派发解析没有让服务端优先");
+  assert.ok(resolve.includes('if (!server.reachable) {'), "服务端不可达时没有阻断写入");
+  assert.ok(
+    resolve.includes("// 服务端可达但没有 cliId：fresh 初始化。"),
+    "只有服务端未配置时才允许初始化写入",
+  );
+  assert.ok(SAVED.includes("export function mirrorServerEngine("), "缺少服务端引擎镜像回写");
+  assert.ok(!SAVED.includes("if (picked.dropped) patch.model"), "旧的半份 patch 写路径又回来了");
+  assert.ok(!SAVED.includes("export async function resolveCliId("), "旧 resolveCliId 兜底写路径还在");
+});
+
+test("every client dispatch reads the engine through the shared server-first resolver", () => {
+  const files = [
+    ["job-store", JOB_STORE],
+    ["apply-provider", APPLY],
+    ["cv-ingest", CV_INGEST],
+    ["assistant-console", ASSISTANT],
+    ["explore-provider", EXPLORE],
+    ["explorer-view", EXPLORER_VIEW],
+  ];
+  for (const [label, src] of files) {
+    assert.ok(src.includes('from "@/lib/saved-cli"'), `${label} 没走 saved-cli 的共享引擎解析`);
+    assert.ok(src.includes("resolveEngineConfig"), `${label} 没有调用 resolveEngineConfig`);
+    assert.ok(
+      !/localStorage\.getItem\([^)]*career-ops:config[^)]*\)[^\n]*\.cliId/.test(src),
+      `${label} 仍在直接读 localStorage 的 cliId 派发`,
+    );
+  }
+  assert.ok(JOB_STORE.includes("const engine = await resolveEngineConfig();"), "job-store 派发引擎解析没换");
+  assert.ok(!JOB_STORE.includes("readSavedCliId"), "job-store 仍直接读本地 cliId");
+});
+
+test("/api/config reconciles model against cliId on write, whoever the client is", () => {
+  assert.ok(CONFIG_ROUTE.includes('import { dropCrossEngineModel } from "@/lib/clis";'), "配置路由没有引跨引擎守卫");
+  assert.ok(CONFIG_ROUTE.includes("dropCrossEngineModel(next.cliId, next.model)"), "配置路由写入前没有清洗脏模型");
+  assert.ok(CONFIG_ROUTE.includes("else delete next.model;"), "脏模型没有被删除");
 });
 
 // ── 决议 4：三条派发路由在拼 argv 前清洗模型 ─────────────────────────────────

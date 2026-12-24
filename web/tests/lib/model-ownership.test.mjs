@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dropForeignModel, modelBelongsToOtherCli, reconcileEnginePick } from "../../src/lib/model-ownership.mjs";
+import { dropForeignModel, modelBelongsToOtherCli, preferServerEngine, reconcileEnginePick } from "../../src/lib/model-ownership.mjs";
 
 // 与 clis.ts 静态表同形的最小目录：claude 目录里没有 hy3，codebuddy 里有。
 const CATALOG = {
@@ -93,4 +93,38 @@ test("reconcileEnginePick: no catalogue row for the target CLI means no evidence
   // 那时保守地不动用户模型，不拿“别家有”当证据。
   const clis = [{ id: "codebuddy", model: { options: CATALOG.codebuddy.map((id) => ({ id, label: id })) } }];
   assert.equal(reconcileEnginePick({ cliId: "claude", model: "hy3", clis }).dropped, false);
+});
+
+
+// ── preferServerEngine：服务端镜像 > 本地 localStorage（2026-12 根治） ──────────
+
+test("preferServerEngine: the server mirror wins over a stale local pick", () => {
+  // 2026-12-24 事故形状：本地 localStorage 仍存 codebuddy，服务端被兜底覆盖成 claude
+  const r = preferServerEngine({
+    server: { cliId: "claude", model: "deepseek-v4.1-flash" },
+    local: { cliId: "codebuddy", model: "deepseek-v4.1-flash" },
+  });
+  assert.deepEqual(r, { cliId: "claude", model: "deepseek-v4.1-flash", from: "server" });
+});
+
+test("preferServerEngine: an empty server falls back to the local mirror", () => {
+  const r = preferServerEngine({
+    server: { cliId: "", model: "" },
+    local: { cliId: "codebuddy", model: "deepseek-v4.1-flash" },
+  });
+  assert.deepEqual(r, { cliId: "codebuddy", model: "deepseek-v4.1-flash", from: "local" });
+});
+
+test("preferServerEngine: server model is authoritative even when empty", () => {
+  // 服务端已把脏模型删掉（model key 缺失）→ 不能把本地旧模型又捡回来
+  const r = preferServerEngine({
+    server: { cliId: "claude" },
+    local: { cliId: "codebuddy", model: "deepseek-v4.1-flash" },
+  });
+  assert.deepEqual(r, { cliId: "claude", model: "", from: "server" });
+});
+
+test("preferServerEngine: nothing configured anywhere is honest about it", () => {
+  assert.deepEqual(preferServerEngine({ server: {}, local: {} }), { cliId: "", model: "", from: "none" });
+  assert.deepEqual(preferServerEngine(), { cliId: "", model: "", from: "none" });
 });

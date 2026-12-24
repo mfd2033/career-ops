@@ -20,6 +20,7 @@ import { ResultsList, type EnrichedOffer, type TagVocab } from "./results-list";
 import { useExplore } from "./explore-provider";
 import { useI18n } from "@/lib/i18n/context";
 import { cliDisplayName } from "@/lib/cli-labels.mjs";
+import { resolveEngineConfig } from "@/lib/saved-cli";
 
 // Same shape as core normalizeTextKey(s, " ") — never [^a-z0-9] (#2666).
 const norm = (s: string) => normalizeTextKey(s, " ");
@@ -63,12 +64,15 @@ export function ExplorerView({
   const [firstRun, setFirstRun] = useState(false);
 
   useEffect(() => {
-    try {
-      const id = JSON.parse(localStorage.getItem("career-ops:config") || "{}").cliId || null;
+    let alive = true;
+    void resolveEngineConfig().then((engine) => {
+      if (!alive) return;
+      const id = engine.cliId || null;
       setCli({ id, name: id ? cliDisplayName(id) : undefined });
-    } catch {
-      setCli({ id: null });
-    }
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   // Initialize once from the URL (shareable search) or the server seed — without

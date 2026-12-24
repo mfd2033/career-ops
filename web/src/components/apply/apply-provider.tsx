@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ApplyField } from "@/lib/apply/extract";
 import type { ApplyIssue, DriveStep } from "@/lib/apply/issue";
 import { resolveLateSession } from "@/lib/apply/exit.mjs";
+import { resolveEngineConfig } from "@/lib/saved-cli";
 
 export type FillStep = { fieldId: string; label: string; ok: boolean; thumb?: string };
 type Meta = { needsConfirmation?: boolean };
@@ -48,20 +49,10 @@ function closeSession(id: string) {
   void fetch("/api/apply/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id }), keepalive: true }).catch(() => {});
 }
 
-const CONFIG_KEY = "career-ops:config";
-function cliId(): string | null {
-  try {
-    return JSON.parse(localStorage.getItem(CONFIG_KEY) || "{}").cliId || null;
-  } catch {
-    return null;
-  }
-}
-function model(): string | null {
-  try {
-    return JSON.parse(localStorage.getItem(CONFIG_KEY) || "{}").model || null;
-  } catch {
-    return null;
-  }
+/** 派发引擎一律走服务端镜像优先的共享解析，不直接读 localStorage。 */
+async function engineConfig(): Promise<{ cliId: string | null; model: string | undefined }> {
+  const { cliId, model } = await resolveEngineConfig();
+  return { cliId, model: model || undefined };
 }
 
 export function ApplyProvider({ children }: { children: React.ReactNode }) {
@@ -102,7 +93,8 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     const gen = generation.current;
     setDriveSteps([]);
     try {
-      const r = await fetch("/api/apply/drive", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id, cliId: cliId(), model: model() || undefined, goal: "reach" }) });
+      const engine = await engineConfig();
+      const r = await fetch("/api/apply/drive", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: id, ...engine, goal: "reach" }) });
       if (generation.current !== gen) return; // left mid-drive
       if (!r.body) {
         setError("The agent couldn't start.");
@@ -177,7 +169,8 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setFrom(opts?.from ?? "");
     pendingPrefill.current = false;
     try {
-      const r = await fetch("/api/apply/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: u, cliId: cliId(), model: model() || undefined }) });
+      const engine = await engineConfig();
+      const r = await fetch("/api/apply/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: u, ...engine }) });
       const d = await r.json();
       // The user can leave while this is in flight, and the request can't be
       // recalled — a session that lands after they left is closed here or its
@@ -215,7 +208,8 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
   const prefill = useCallback(async () => {
     if (!sessionId.current) return;
     const gen = generation.current;
-    if (!cliId()) {
+    const engine = await engineConfig();
+    if (!engine.cliId) {
       setError("Configure a CLI in Config first, then pre-fill from your CV.");
       return;
     }
@@ -233,7 +227,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       setMeta(m);
     };
     try {
-      const r = await fetch("/api/apply/prefill", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: sessionId.current, cliId: cliId(), model: model() || undefined }) });
+      const r = await fetch("/api/apply/prefill", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: sessionId.current, ...engine }) });
       if (generation.current !== gen) return; // left mid-prefill
       if (!r.body) {
         setError("Couldn't pre-fill — no response stream.");
@@ -334,7 +328,7 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
       const okCount = (d.steps ?? []).filter((s: FillStep) => s.ok).length;
       const total = (d.steps ?? []).length;
       const mismatch = (d.issues ?? []).some((i: ApplyIssue) => i.code === "fill-mismatch");
-      if (cliId() && total > 0 && (okCount === 0 || (mismatch && okCount < total / 2))) {
+      if ((await engineConfig()).cliId && total > 0 && (okCount === 0 || (mismatch && okCount < total / 2))) {
         await agentFillRef.current();
       }
     } catch {
@@ -357,7 +351,8 @@ export function ApplyProvider({ children }: { children: React.ReactNode }) {
     setError("");
     setStatus("filling");
     try {
-      const r = await fetch("/api/apply/drive", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: sessionId.current, cliId: cliId(), model: model() || undefined, goal: "full", answers: ans }) });
+      const engine = await engineConfig();
+      const r = await fetch("/api/apply/drive", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: sessionId.current, ...engine, goal: "full", answers: ans }) });
       if (generation.current !== gen) return; // left mid-fill
       if (!r.body) {
         setError("The agent couldn't start filling.");

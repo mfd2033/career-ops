@@ -10,25 +10,12 @@ import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
 import { useI18n } from "@/lib/i18n/context";
 import { cvReadiness, parseCvStream, type CvSeed } from "@/lib/cv/quality";
+import { resolveEngineConfig } from "@/lib/saved-cli";
 import { DEFAULT_FILTERS, filtersToParams } from "@/lib/explore";
 
 type Phase = "input" | "parsing" | "review" | "saving" | "error";
 
-function cliId(): string | null {
-  try {
-    return JSON.parse(localStorage.getItem("career-ops:config") || "{}").cliId || null;
-  } catch {
-    return null;
-  }
-}
 
-function model(): string | null {
-  try {
-    return JSON.parse(localStorage.getItem("career-ops:config") || "{}").model || null;
-  } catch {
-    return null;
-  }
-}
 
 const STYLE = `
 .co-cvdrop{position:relative;border:1.5px dashed color-mix(in srgb, var(--fg) 22%, transparent);border-radius:1rem;transition:border-color .2s,background .2s}
@@ -99,7 +86,7 @@ export function CvIngest({ onSaved }: { onSaved?: () => void }) {
     }
   }, []);
 
-  const ingestText = (text: string) => {
+  const ingestText = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed) {
       setErr(t("cv.ingest.empty"));
@@ -108,17 +95,17 @@ export function CvIngest({ onSaved }: { onSaved?: () => void }) {
     }
     // Pasted text is already readable. Same path as a .md/.txt drop — no CLI.
     // (PDF/DOCX still need a CLI below.)
-    const id = cliId();
+    const { cliId: id, model } = await resolveEngineConfig();
     if (!id) {
       setSeed(null);
       setMd(trimmed);
       setPhase("review");
       return;
     }
-    void runStream({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: trimmed, cliId: id, model: model() || undefined }) });
+    void runStream({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: trimmed, cliId: id, model: model || undefined }) });
   };
 
-  const ingestFile = (file: File) => {
+  const ingestFile = async (file: File) => {
     // .md/.txt/.markdown fast path — plain text, NO CLI needed, instant.
     if (/\.(md|markdown|txt)$/i.test(file.name)) {
       file
@@ -140,7 +127,7 @@ export function CvIngest({ onSaved }: { onSaved?: () => void }) {
       return;
     }
     // PDF/other → the user's CLI parses it. Needs a configured CLI.
-    const id = cliId();
+    const { cliId: id, model } = await resolveEngineConfig();
     if (!id) {
       setErr("needs-cli");
       setPhase("error");
@@ -149,7 +136,7 @@ export function CvIngest({ onSaved }: { onSaved?: () => void }) {
     const form = new FormData();
     form.append("file", file);
     form.append("cliId", id);
-    form.append("model", model() || "");
+    form.append("model", model || "");
     void runStream({ method: "POST", body: form });
   };
 

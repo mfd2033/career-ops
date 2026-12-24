@@ -4,7 +4,7 @@ import {
   isUnknownEmployerPolicy,
   resolveUnknownEmployer,
 } from "./unknown-employer.mjs";
-import { reconcileEnginePick } from "./model-ownership.mjs";
+import { preferServerEngine, reconcileEnginePick } from "./model-ownership.mjs";
 
 export const CONFIG_KEY = "career-ops:config";
 
@@ -46,8 +46,9 @@ export type CliCatalogRow = { id: string; model?: { options?: { id: string }[] }
  * 落盘选中的 CLI —— 同时校正 model（ADR-0073 决议 3）。
  *
  * 只 POST `{cliId}` 是那次 `claude + hy3` 事故的产地：`hy3` 是 CodeBuddy 目录里的模型，
- * 而「换了引擎没换模型」在以前这条路径上根本不会被发现。现在带上了 `clis` 目录作证据：
- * 判定为脏组合时一并 POST `model: ""`（`/api/config` 对空串就是删除该键）。
+ * 而「换了引擎没换模型」在以前这条路径上根本不会被发现。现在带上了 `clis` 目录作证据，
+ * 并且**无论是否判定为脏组合都同时提交 model**（空串 = 删除该键）：服务端绝不能留下
+ * 「新引擎 + 旧引擎的模型」这种半份配置。
  *
  * @param {string} cliId
  * @param {CliCatalogRow[]} [clis] - 本机引擎目录；不传 = 没有证据，保守地不动 model
@@ -62,8 +63,6 @@ export function persistCliId(cliId: string, clis?: CliCatalogRow[]) {
       modelCliId: typeof prev.modelCliId === "string" ? prev.modelCliId : "",
       clis: clis || [],
     });
-    const patch: Record<string, string> = { cliId };
-    if (picked.dropped) patch.model = "";
     localStorage.setItem(
       CONFIG_KEY,
       JSON.stringify({
@@ -74,9 +73,19 @@ export function persistCliId(cliId: string, clis?: CliCatalogRow[]) {
         modelCliId: picked.modelCliId,
       }),
     );
-    void pushServerConfig(patch);
+    void pushServerConfig({ cliId, model: picked.model });
   } catch {
     /* quota / private mode */
+  }
+}
+
+function readSavedModelCliId(): string {
+  try {
+    const raw = localStorage.getItem(CONFIG_KEY);
+    const id = raw ? JSON.parse(raw).modelCliId : "";
+    return typeof id === "string" ? id : "";
+  } catch {
+    return "";
   }
 }
 
@@ -235,27 +244,93 @@ export function pickDefaultInstalled(
   return pick ? pick.id : null;
 }
 
+export type ServerEngineRead =
+  | { reachable: false }
+  | { reachable: true; cliId: string; model: string };
+
 /**
- * Saved Config cliId, or the first installed CLI (and persist that pick).
- *
- * 这条落盘通道只服务派发（ADR-0073 决议 2）：点「评估」是用户的显式动作，而服务端镜像
- * 必须与派发卡片显示的引擎一致 —— 配置页打开时不再走这里（见 config-form.applyClis）。
- * 传 `list` 是为了让 persistCliId 拿到模型目录做校正，别把别家的模型带上新引擎。
+ * 读服务端引擎镜像（`/api/config`）。与 `readServerUnknownEmployer` 同一口径：
+ * 区分「服务端不可达」与「服务端就是空配置」——前者绝不能触发任何写入，后者才允许
+ * 首次初始化。
  */
-export async function resolveCliId(): Promise<string | null> {
-  const saved = readSavedCliId();
-  if (saved) return saved;
+export async function readServerEngineConfig(): Promise<ServerEngineRead> {
+  try {
+    const res = await fetch("/api/config", { cache: "no-store" });
+    if (!res.ok) return { reachable: false };
+    const data = (await res.json()) as { cliId?: unknown; model?: unknown };
+    return {
+      reachable: true,
+      cliId: typeof data.cliId === "string" ? data.cliId : "",
+      model: typeof data.model === "string" ? data.model : "",
+    };
+  } catch {
+    return { reachable: false };
+  }
+}
+
+/** 把服务端引擎镜像回写 localStorage（只镜像，不 POST，不动其它字段）。 */
+export function mirrorServerEngine(engine: { cliId: string; model?: string }) {
+  try {
+    const raw = localStorage.getItem(CONFIG_KEY);
+    const prev = raw ? JSON.parse(raw) : {};
+    const model = typeof engine.model === "string" ? engine.model : "";
+    localStorage.setItem(
+      CONFIG_KEY,
+      JSON.stringify({
+        ...prev,
+        mode: prev.mode || "cli",
+        cliId: engine.cliId,
+        model,
+        modelCliId: model ? engine.cliId : "",
+      }),
+    );
+  } catch {
+    /* quota / private mode */
+  }
+}
+
+/**
+ * 派发用的引擎解析（唯一入口）：服务端镜像 > 本地 localStorage > 本机默认 CLI。
+ *
+ * 服务端有值时直接以它为准并回写本地镜像，**不写服务端**；只有服务端可达且确实
+ * 没有存过 cliId（全新安装）时，才把选中的引擎连同校正后的 model 一起初始化进
+ * 服务端。2026-12-21 的覆盖事故就出在旧实现跳过第一步：本地空 → 取 KNOWN 第一个
+ * `claude` → 只 POST `{cliId}`，把用户已配置的 `codebuddy` 覆盖掉，还留下了
+ * `claude + deepseek-v4.1-flash`。
+ */
+export async function resolveEngineConfig(): Promise<{ cliId: string | null; model: string | null }> {
+  const server = await readServerEngineConfig();
+  if (!server.reachable) {
+    // 服务端不可达：只用本地镜像，绝不尝试写服务端（写也可能打到一个已有配置的
+    // 服务端上，或在网络恢复时把默认值落成真相）。
+    return { cliId: readSavedCliId(), model: readSavedModel() };
+  }
+  const local = { cliId: readSavedCliId() || "", model: readSavedModel() || "" };
+  const chosen = preferServerEngine({ server, local });
+  if (chosen.from === "server") {
+    mirrorServerEngine(chosen);
+    return { cliId: chosen.cliId, model: chosen.model || null };
+  }
+  // 服务端可达但没有 cliId：fresh 初始化。先取引擎目录做模型校正证据。
+  let list: (CliCatalogRow & { installed?: boolean; usable?: boolean })[] = [];
   try {
     const r = await fetch("/api/clis");
     const d = (await r.json()) as {
       clis?: (CliCatalogRow & { installed?: boolean; usable?: boolean })[];
     };
-    const list = d.clis || [];
-    const pick = pickDefaultInstalled(list);
-    if (!pick) return null;
-    persistCliId(pick, list);
-    return pick;
+    list = d.clis || [];
   } catch {
-    return null;
+    /* 没有目录证据时 reconcileEnginePick 保守保留模型 */
   }
+  const cliId = chosen.cliId || pickDefaultInstalled(list);
+  if (!cliId) return { cliId: null, model: null };
+  const picked = reconcileEnginePick({
+    cliId,
+    model: chosen.model,
+    modelCliId: chosen.from === "local" ? readSavedModelCliId() : "",
+    clis: list,
+  });
+  // 只会走到这里：服务端 cliId 为空 → 写入不会覆盖任何已配置的引擎。
+  persistCliId(cliId, list);
+  return { cliId, model: picked.model || null };
 }

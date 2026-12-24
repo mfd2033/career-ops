@@ -1,6 +1,7 @@
 import os from "node:os";
 import { readAppConfig, writeAppConfig, UNKNOWN_EMPLOYER_OPTIONS, type AppConfig, type UnknownEmployerPolicy } from "@/lib/app-config";
 import { sanitizeCliDirs } from "@/lib/cli-dirs.mjs";
+import { dropCrossEngineModel } from "@/lib/clis";
 import { logOperation } from "@/lib/op-log-server";
 
 // Config page cliId/model → server-side store. The BOSS直聘 extension reads this
@@ -57,6 +58,14 @@ export async function POST(req: Request) {
     const v = rec[key];
     if (typeof v === "string" && v) next[key] = v;
     else delete next[key];
+  }
+  // 服务端写入边界：cliId 与 model 必须属于同一引擎。旧客户端只 POST `{cliId}`
+  // 时曾把 claude 和 codebuddy 的模型拼在一起；无论写入方是谁，脏模型在这里就删掉
+  // （判定与派发守卫共用 dropCrossEngineModel；无静态目录的引擎保守不动）。
+  if (next.cliId && next.model) {
+    const kept = dropCrossEngineModel(next.cliId, next.model);
+    if (kept) next.model = kept;
+    else delete next.model;
   }
   writeAppConfig(next);
   // 操作日志：设置改动（引擎/模型/并发/安装目录…）以前不留痕。只记键名不记值——

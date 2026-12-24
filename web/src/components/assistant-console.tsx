@@ -18,6 +18,7 @@ import { scoreNum } from "@/lib/format";
 import { pendingActOpenerStart } from "@/lib/act-envelope.mjs";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n/context";
+import { resolveEngineConfig } from "@/lib/saved-cli";
 
 // ── message model: messages are PART arrays so a live worker card can render
 // inline next to text, both fed by the single JobsProvider store ──────────────
@@ -164,7 +165,8 @@ export function AssistantConsole() {
 
   // selected CLI from Config (reacts to changes in other tabs)
   useEffect(() => {
-    function read() {
+    let alive = true;
+    function readLocal() {
       try {
         const raw = localStorage.getItem(CONFIG_KEY);
         const parsed = raw ? JSON.parse(raw) : {};
@@ -175,9 +177,20 @@ export function AssistantConsole() {
         setModel(null);
       }
     }
-    read();
-    window.addEventListener("storage", read);
-    return () => window.removeEventListener("storage", read);
+    readLocal();
+    // 服务端镜像优先：扩展/headless 读的是它，助手派发也必须用同一个引擎。
+    void resolveEngineConfig().then((engine) => {
+      if (!alive) return;
+      if (engine.cliId) {
+        setCliId(engine.cliId);
+        setModel(engine.model);
+      }
+    });
+    window.addEventListener("storage", readLocal);
+    return () => {
+      alive = false;
+      window.removeEventListener("storage", readLocal);
+    };
   }, []);
 
   // restore + persist conversation

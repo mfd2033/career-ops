@@ -32,6 +32,7 @@ import { expandSearchTargets, hasMultipleKeywords } from "@/lib/browser-search.m
 import { maxSnapshotByBoard } from "@/lib/browser-progress.mjs";
 import { computeBottomHalfBounds } from "@/lib/explore-window-bounds.mjs";
 import { readScanMax } from "@/lib/scan-max.mjs";
+import { resolveEngineConfig } from "@/lib/saved-cli";
 import { useI18n } from "@/lib/i18n/context";
 import {
   readScanSources,
@@ -887,16 +888,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     if (runningRef.current) return;
     const intent = aiIntentRef.current.trim();
     if (!intent) return;
-    let cliId: string | null = null;
-    let model: string | null = null;
-    try {
-      const cfg = JSON.parse(localStorage.getItem("career-ops:config") || "{}");
-      cliId = cfg.cliId || null;
-      model = cfg.model || null;
-    } catch {
-      cliId = null;
-      model = null;
-    }
+    const engine = await resolveEngineConfig();
+    const cliId = engine.cliId;
+    const model = engine.model;
     if (!cliId) {
       setPhase("blocked");
       return;

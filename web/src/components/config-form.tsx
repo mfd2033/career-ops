@@ -25,7 +25,8 @@ import { SkillsPanel } from "@/components/skills-panel";
 import { AboutPanel } from "@/components/about-panel";
 import { JobTargetSettings } from "@/components/job-target-settings";
 import { SalaryTargetSettings } from "@/components/salary-target-settings";
-import { persistModel, pushServerConfig, readSavedCliId, readSavedModel, readSavedUnknownEmployer, persistUnknownEmployer, readServerUnknownEmployer, mirrorUnknownEmployer, pickDefaultInstalled, readSavedCliDirs, type UnknownEmployerPolicy } from "@/lib/saved-cli";
+import { persistModel, pushServerConfig, readSavedCliId, readSavedModel, readServerEngineConfig, mirrorServerEngine, readSavedUnknownEmployer, persistUnknownEmployer, readServerUnknownEmployer, mirrorUnknownEmployer, pickDefaultInstalled, readSavedCliDirs, type UnknownEmployerPolicy } from "@/lib/saved-cli";
+import { preferServerEngine } from "@/lib/model-ownership.mjs";
 import { readSavedConcurrencyPool, persistConcurrencyPool, CONCURRENCY_POOL_DEFAULT } from "@/lib/saved-cli";
 import { resolveModelPicker } from "@/lib/model-picker.mjs";
 import { reconcileEnginePick } from "@/lib/model-ownership.mjs";
@@ -268,6 +269,25 @@ export function ConfigForm() {
     setScanSource(readScanSources());
     setScanMax(readScanMax() as Record<BrowserSourceId, number>);
     setUnknownEmployer(readSavedUnknownEmployer());
+    // 引擎（cliId/model）同样以服务端镜像为准：扩展与 headless 评估只读 /api/config，
+    // 配置页却一直只画 localStorage —— 服务端被兜底写入改成 claude 后页面还显示
+    // codebuddy，评估按 claude 跑了 8 次。服务端有值时覆盖草稿与「当前使用」，
+    // 并回写本地镜像，让页面显示的引擎就是评估会用的引擎。
+    readServerEngineConfig().then((server) => {
+      if (!server.reachable) return;
+      const chosen = preferServerEngine({
+        server: { cliId: server.cliId, model: server.model },
+        local: { cliId: readSavedCliId() || "", model: readSavedModel() || "" },
+      });
+      if (chosen.from !== "server") return;
+      setCliId(chosen.cliId);
+      setSavedCliId(chosen.cliId);
+      setModel(chosen.model);
+      setSavedModel(chosen.model);
+      setModelCliId(chosen.model ? chosen.cliId : "");
+      setEngineUnsaved(false);
+      mirrorServerEngine(chosen);
+    });
     // 未知雇主策略同样「服务端持真值」：完整评估读的是 /api/config（worker 是 headless
     // CLI，读不到 localStorage —— ADR-0004 D3），本地镜像只负责首屏绘制与报告页回退显示。
     // 两侧不一致时必须显示服务端那一档，否则配置页会显示一个评估根本不会用的策略

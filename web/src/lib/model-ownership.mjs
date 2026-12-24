@@ -83,3 +83,26 @@ export function reconcileEnginePick({ cliId, model = "", modelCliId = "", clis =
   if (kept) return { model: kept, modelCliId, dropped: false };
   return { model: "", modelCliId: "", dropped: true };
 }
+
+/**
+ * 引擎配置（cliId/model）的读取优先级：服务端镜像 > 本地 localStorage。
+ *
+ * 为什么服务端赢：`~/.career-ops-web/config.json`（经 `/api/config`）是扩展与
+ * headless worker 实际读取的那一份，配置页与派发点却各读各的 localStorage。
+ * 2026-12-21 服务端被一条空 localStorage 的兜底写覆盖成 `claude` 之后，配置页
+ * 仍显示本地的 `codebuddy`，评估却按 `claude` 跑了 8 次。两边一旦漂移，必须显示
+ * 并派发「评估真正会用的那个」；本地值只在服务端从未存过引擎时兜底。
+ *
+ * @param {{ server?: unknown, local?: unknown }} stores
+ * @returns {{ cliId: string, model: string, from: "server" | "local" | "none" }}
+ */
+export function preferServerEngine({ server, local } = {}) {
+  const str = (v) => (typeof v === "string" ? v : "");
+  const serverEngine = server && typeof server === "object" ? server : null;
+  const serverCliId = serverEngine ? str(serverEngine.cliId) : "";
+  if (serverCliId) return { cliId: serverCliId, model: str(serverEngine.model), from: "server" };
+  const localEngine = local && typeof local === "object" ? local : null;
+  const localCliId = localEngine ? str(localEngine.cliId) : "";
+  if (localCliId) return { cliId: localCliId, model: str(localEngine.model), from: "local" };
+  return { cliId: "", model: "", from: "none" };
+}

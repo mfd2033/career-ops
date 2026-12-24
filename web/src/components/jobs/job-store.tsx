@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { scoreTone } from "@/lib/format";
-import { readSavedCliId, readSavedModel, resolveCliId } from "@/lib/saved-cli";
+import { resolveEngineConfig } from "@/lib/saved-cli";
 import { useI18n } from "@/lib/i18n/context";
 import { reconcileJobsWithLedger } from "@/lib/job-ledger-reconcile.mjs";
 import { canRetryJob, batchRetryPlan, nextAttempt, resetJobForRetry } from "@/lib/job-retry.mjs";
@@ -212,13 +212,13 @@ function parseVerdict(text: string): JobResult {
   return { score: null, summary: "", tone: "muted" };
 }
 
-// ADR-0043 / ADR-0061 修订 2 / ADR-0093 修订 2：派发引擎的唯一来源——配置页
-// 已保存的 cliId + model（缺失才去解析本机默认 CLI）。**新任务、整卡重试、批量
-// 失败子项重试全部走这里**，一律取派发那一刻的最新设置：失败往往就是因为那个
-// 模型不好用，重试必须能吃到用户刚改好的配置，而不是原样再失败一次。
+// ADR-0043 / ADR-0061 修订 2 / ADR-0093 修订 2：派发引擎的唯一来源——服务端
+// 镜像持有的 cliId + model（缺失才回退本地镜像 / 本机默认 CLI）。**新任务、整卡
+// 重试、批量失败子项重试全部走这里**，一律取派发那一刻的最新设置：失败往往就是
+// 因为那个模型不好用，重试必须能吃到用户刚改好的配置，而不是原样再失败一次。
 async function resolveEngineFallback(): Promise<{ cliId?: string; model?: string }> {
-  const cliId = readSavedCliId() || (await resolveCliId());
-  return { cliId: cliId || undefined, model: readSavedModel() || undefined };
+  const engine = await resolveEngineConfig();
+  return { cliId: engine.cliId || undefined, model: engine.model || undefined };
 }
 
 // Per-job accumulation for a single-run worker whose events arrive on the
