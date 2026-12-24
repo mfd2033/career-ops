@@ -113,6 +113,13 @@ test("poiMatchesAddress 校验详细地址与 POI 是否同一处", () => {
   assert.equal(poiMatchesAddress("郑州金水区绿地原盛国际1号楼A座15楼6768室", poi("绿地·原盛国际6号楼A座", "金水路49号东南方向92米")), false);
   assert.equal(poiMatchesAddress("郑州金水区绿地原盛国际1号楼A座15楼6768室", poi("绿地·原盛国际1号楼B座", "绿地原盛国际1号楼")), false);
   assert.equal(poiMatchesAddress("郑州中原西路114号宸隆商务3楼燕文物流", poi("路锦汽车产业园", "中原西路143号")), false);
+  // 地点以研究院/大学等机构名为地标时，应与候选 POI 的机构名匹配，不能被通用词剥离误杀
+  assert.equal(
+    poiMatchesAddress("郑州金水区北京理工大学郑州智能科技研究院", poi("北京理工大学郑州研究院", "龙泽西路与龙津路交叉口东南160米")),
+    true,
+  );
+  // 机构通用后缀的残余词（如「大学」）不能单独作为地标匹配无关 POI
+  assert.equal(poiMatchesAddress("郑州大学科技园", poi("郑州软件园", "科学大道")), false);
   // 候选里挑第一条对得上的
   const picked = pickAddressPoi("郑州金水区绿地原盛国际1号楼B座16楼整层", [
     { name: "绿地·原盛国际6号楼A座", address: "金水路49号东南方向92米", city: "郑州市" },

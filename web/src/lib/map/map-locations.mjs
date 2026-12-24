@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeUrl } from "../core/url-key.mjs";
-import { normalizeMapLayer, poiEntryMatchesKey } from "./map-core.mjs";
+import { normalizeMapLayer, poiEntryMatchesKey, POI_MATCH_VERSION } from "./map-core.mjs";
 
 export const MAP_LOCATIONS_REL = path.join("data", "map-locations.json");
 
@@ -110,6 +110,7 @@ export function putPoiNotFound(root, key, reason = "not_found") {
   const record = {
     notFound: true,
     reason: String(reason || "not_found"),
+    matchVersion: POI_MATCH_VERSION,
     updatedAt: new Date().toISOString(),
   };
   updateMapLocations(root, (store) => {
@@ -131,9 +132,10 @@ export function deletePoiEntry(root, key) {
   return removed;
 }
 
-/** 负缓存是否仍在有效期内；缺 updatedAt 或时间无法解析时视为过期。 */
+/** 负缓存是否仍在有效期内；匹配规则版本变化、缺 updatedAt 或时间无法解析时视为过期。 */
 export function isPoiNotFoundFresh(entry, now = Date.now()) {
   if (!entry || entry.notFound !== true) return false;
+  if (Number(entry.matchVersion) !== POI_MATCH_VERSION) return false;
   const at = Date.parse(String(entry.updatedAt || ""));
   return Number.isFinite(at) && now - at < POI_NOT_FOUND_TTL_MS;
 }

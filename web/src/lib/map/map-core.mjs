@@ -236,8 +236,17 @@ export function pickCompanyPoi(company, candidates) {
   return null;
 }
 
+// POI 匹配规则版本：改动地址/公司匹配规则后 +1，让旧规则写下的负缓存失效并重新查询。
+export const POI_MATCH_VERSION = 2;
+
 const ADDRESS_BASE_SUFFIX_RE =
-  /^(.{1,24}?)(?:\d+\s*号楼|\d+\s*[a-z]?座|[a-z]\s*座|大厦|广场|中心|科技园|软件园|产业园|工业园|创业园|园区|基地|商务楼|商务|公寓|花园|小区|写字楼|医院|酒店|号院|园|公司|集团)/;
+  /^(.{1,24}?)(?:\d+\s*号楼|\d+\s*[a-z]?座|[a-z]\s*座|大厦|广场|中心|科技园|软件园|产业园|工业园|创业园|园区|基地|商务楼|商务|公寓|花园|小区|写字楼|医院|酒店|研究院|研究所|大学|学院|学校|校区|号院|园|公司|集团)/;
+// 地址切出来的纯通用后缀词不能单独当地标（如「大学科技园」切出「大学」会匹配一切带大学的 POI）。
+const GENERIC_ADDRESS_TOKENS = new Set([
+  "大学", "学院", "研究院", "研究所", "学校", "校区", "医院", "公司", "集团", "中心",
+  "大厦", "广场", "园区", "基地", "科技园", "软件园", "产业园", "工业园", "创业园",
+  "写字楼", "公寓", "花园", "小区", "商务楼", "商务",
+]);
 const ADDRESS_GENERIC_PHRASES =
   /(?:有限责任公司|股份有限公司|有限公司|分公司|办事处|集团|公司|网络信息科技|信息技术|信息科技|网络科技|电子科技|智能科技|数字科技|科技|技术|信息|网络|软件|智能|电子|实业|产业|园区|大厦|广场|中心|产业园|科技园|工业园|创业园|基地|商务|医院|酒店|大学|学院|研究院|研究所|俱乐部|健身|篮球|银行|支行|营业厅|分行|河南|郑州|街道|社区|号楼|单元)/g;
 
@@ -272,7 +281,7 @@ function addressTokens(location) {
       if (stripAddressPunct(after).length >= 2) part = after;
     }
     const token = stripAddressPunct(part).slice(0, 12);
-    if (token.length >= 2) tokens.push(token);
+    if (token.length >= 2 && !GENERIC_ADDRESS_TOKENS.has(token)) tokens.push(token);
   }
   return tokens;
 }

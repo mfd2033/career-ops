@@ -185,6 +185,11 @@ test("poi 负缓存：写入、TTL 过期与下发给客户端的缓存视图", 
     assert.equal(isPoiNotFoundFresh(store.poi["猎聘代招|郑州"], now), true);
     assert.equal(isPoiNotFoundFresh(store.poi["过期公司|郑州"], now), false);
     assert.equal(isPoiNotFoundFresh(store.poi["超聚变|郑州"], now), false);
+    // 旧匹配规则版本写下的负缓存视为过期，规则升级后会重新查询
+    assert.equal(
+      isPoiNotFoundFresh({ notFound: true, reason: "not_found", updatedAt: new Date(now).toISOString(), matchVersion: 1 }, now),
+      false,
+    );
 
     const view = poiCacheForClient(store, now);
     assert.deepEqual(view["超聚变|郑州"], {
