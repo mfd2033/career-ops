@@ -622,6 +622,19 @@ export function poiLookupStatus(company, location, poiCache) {
   return "not_found";
 }
 
+/**
+ * 下一个真正要查的 POI 键：待查时返回第一个还没查过的键，已命中或全部查完返回 ""。
+ * 不能直接取 poiLookupKeys 的首项：详细地址键查过但没命中（负缓存 null）后，
+ * 还需退回公司键继续查，否则队列一直盯着已缓存的地址键，进度永远差最后几条。
+ */
+export function nextPoiLookupKey(company, location, poiCache) {
+  // 没有公司名时 resolve 会直接返回 no_keyword，不进入匹配队列。
+  if (!String(company ?? "").trim()) return "";
+  if (poiLookupStatus(company, location, poiCache) !== "pending") return "";
+  const cache = poiCache && typeof poiCache === "object" ? poiCache : {};
+  return poiLookupKeys(company, location).find((key) => !Object.prototype.hasOwnProperty.call(cache, key)) || "";
+}
+
 /** 两点直线距离（km）。入参 {lng, lat}；非法返回 null。 */
 export function haversineKm(a, b) {
   if (!a || !b) return null;

@@ -49,6 +49,7 @@ import {
   formatKm,
   haversineKm,
   isJobMissingForMap,
+  nextPoiLookupKey,
   poiKeysToReset,
   poiLookupKeys,
   poiLookupStatus,
@@ -589,10 +590,9 @@ export function MapView() {
       if (!keyword) continue;
       const lookup = poiLookupKeys(keyword, v.location);
       if (!lookup.length) continue;
-      // 公司主键或详细地址兜底键已查完、或命中坐标，就不再进匹配队列；
-      // 公司主键是负缓存但地址兜底还没查过时仍算待匹配。
-      if (poiLookupStatus(keyword, v.location, poiByKey) !== "pending") continue;
-      const key = lookup[0];
+      // 取真正待查的键：详细地址键负缓存后要退回公司键，不能一直盯着已查过的地址键。
+      const key = nextPoiLookupKey(keyword, v.location, poiByKey);
+      if (!key) continue;
       if (!map.has(key)) map.set(key, { key, company: keyword, location: v.location });
     }
     return [...map.values()];

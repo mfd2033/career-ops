@@ -22,6 +22,7 @@ import {
   poiKeysToReset,
   poiLookupKeys,
   poiLookupStatus,
+  nextPoiLookupKey,
   hasDetailedAddress,
   addressPoiKey,
   normalizeCityName,
@@ -460,6 +461,21 @@ test("poiLookupStatus 按键优先级区分命中、未命中与待查", () => {
   // 公司旧缓存命中也不能跳过地址：地址键未查过仍待查，地址查不到后才退回公司命中
   assert.equal(poiLookupStatus(company, addrLoc, { [companyKey]: { lng: 1, lat: 2 } }), "pending");
   assert.equal(poiLookupStatus(company, addrLoc, { [addrKey]: null, [companyKey]: { lng: 1, lat: 2 } }), "found");
+});
+
+test("nextPoiLookupKey 地址键未命中后继续返回公司兜底键，不卡在已查过的地址键", () => {
+  const company = "必谦科技";
+  const location = "郑州金水区平安保险大厦郑州市经三路68号";
+  const [addrKey, companyKey] = poiLookupKeys(company, location);
+  assert.equal(nextPoiLookupKey(company, location, {}), addrKey);
+  // 地址键已写负缓存、公司键还没查：仍需返回公司键继续匹配
+  assert.equal(nextPoiLookupKey(company, location, { [addrKey]: null }), companyKey);
+  // 两级都查完（地址未命中、公司命中）后不再有待查键
+  assert.equal(nextPoiLookupKey(company, location, { [addrKey]: null, [companyKey]: null }), "");
+  assert.equal(nextPoiLookupKey(company, location, { [addrKey]: null, [companyKey]: { lng: 1, lat: 2 } }), "");
+  // 地址键命中时不再补查公司键
+  assert.equal(nextPoiLookupKey(company, location, { [addrKey]: { lng: 1, lat: 2 } }), "");
+  assert.equal(nextPoiLookupKey("", location, {}), "");
 });
 
 test("详细地址优先：公司旧 POI 命中时仍先解析地址，不被相似店名带偏", () => {
