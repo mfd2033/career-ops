@@ -13,6 +13,7 @@ import { RemoveJobButton } from "@/components/jobs/remove-job-button";
 import { CliSessionButton } from "@/components/jobs/cli-session-button";
 import { WorkerEtaSummary } from "@/components/jobs/worker-eta";
 import { pickTrayJobs } from "@/lib/tray-jobs.mjs";
+import { isJobActive } from "@/lib/job-stop.mjs";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
 
@@ -96,11 +97,15 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
   // 进行中卡永不裁掉（activeCount 下限）。只要还有卡数据就不因“放得下几张”而卸载
   // 本区（否则 ResizeObserver 目标消失、fit 永久卡在 0，放大窗口也回不来）：头部
   // 与测量容器始终渲染，卡放不下时只是可见列表为空。
-  const activeCount = full.filter((j) => j.status === "running" || j.status === "queued").length;
+  // 进行中（运行中 + 排队中）卡永不裁掉：fitToHeight 时作为下限托底。
+  const activeCount = full.filter((j) => isJobActive(j)).length;
   const visibleCount = fitToHeight ? Math.max(activeCount, fit) : full.length;
   const tray = full.slice(0, visibleCount);
-  const running = tray.filter((j) => j.status === "running" || j.status === "queued").length;
-  const finished = tray.length - running;
+  // ADR-0103 修订 4：运行中与排队中分开报数。并发上限只限制 running，
+  // 把 queued 合并进来会报出「进行中 6」而实际并发只有 3。
+  const runningCount = tray.filter((j) => j.status === "running").length;
+  const queuedCount = tray.filter((j) => j.status === "queued").length;
+  const finished = tray.length - runningCount - queuedCount;
 
   const renderItem = (j: (typeof full)[number]) => {
     const active = pathname === `/jobs/${j.id}`;
@@ -151,7 +156,9 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
       <div className={cn("mb-2", fitToHeight && "shrink-0")}>
         <div className="flex items-center gap-2 px-1">
           <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-faint">{t("jobs.workers")}</span>
-          {running > 0 && <span className="text-[10px] tabular-nums text-brand">{t("jobs.running", { n: running })}</span>}
+          {runningCount > 0 && <span className="text-[10px] tabular-nums text-brand">{t("jobs.running", { n: runningCount })}</span>}
+          {runningCount > 0 && queuedCount > 0 && <span className="text-[10px] text-faint">·</span>}
+          {queuedCount > 0 && <span className="text-[10px] tabular-nums text-faint">{t("jobs.queuedCount", { n: queuedCount })}</span>}
           <Link href="/jobs" className="ml-auto text-faint transition-colors hover:text-foreground" title={t("jobs.historyTitle")} aria-label={t("jobs.historyAria")}>
             <History className="size-3.5" />
           </Link>

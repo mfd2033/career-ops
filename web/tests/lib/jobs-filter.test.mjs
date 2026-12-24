@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   JOB_FILTER_BUCKETS,
+  actionableJobIds,
   duplicatePostingLinkIds,
   filterDuplicatePostingLinks,
   filterJobsByBucket,
@@ -17,6 +18,7 @@ import {
   postingLinkKey,
   retryableJobIds,
   shiftRangeIds,
+  stoppableJobIds,
   supersededFailureIds,
   visibleSelectedIds,
 } from "../../src/lib/jobs-filter.mjs";
@@ -40,13 +42,13 @@ const doneThree = { id: "job-done-3", status: "done", kind: "evaluate", input: "
 
 const all = [running, queued, failedSingle, stoppedBatch, doneOne, doneTwo, doneThree];
 
-test("段清单逐字锁定 — all/active/failed/done，顺序即控件顺序", () => {
-  assert.deepEqual([...JOB_FILTER_BUCKETS], ["all", "active", "failed", "done"]);
+test("段清单逐字锁定 — all/running/queued/failed/done，顺序即控件顺序", () => {
+  assert.deepEqual([...JOB_FILTER_BUCKETS], ["all", "running", "queued", "failed", "done"]);
 });
 
-test("jobFilterBucket：running/queued 落进行中", () => {
-  assert.equal(jobFilterBucket(running), "active");
-  assert.equal(jobFilterBucket(queued), "active");
+test("jobFilterBucket：running 与 queued 各自独立成段（ADR-0103 修订 4）", () => {
+  assert.equal(jobFilterBucket(running), "running");
+  assert.equal(jobFilterBucket(queued), "queued");
 });
 
 test("jobFilterBucket：done 落已完成", () => {
@@ -61,20 +63,25 @@ test("jobFilterBucket：用户停止计入失败段 — 同为 error 终态、�
   assert.equal(jobFilterBucket(stoppedBatch), "failed");
 });
 
-test("jobFilterBucket：状态缺失按进行中处理，不谎报失败", () => {
-  assert.equal(jobFilterBucket({ id: "job-x" }), "active");
-  assert.equal(jobFilterBucket(null), "active");
+test("jobFilterBucket：状态缺失按运行中处理，不谎报失败", () => {
+  assert.equal(jobFilterBucket({ id: "job-x" }), "running");
+  assert.equal(jobFilterBucket(null), "running");
 });
 
-test("jobFilterCounts：四段互斥且完备，总和等于列表长度", () => {
+test("jobFilterCounts：五段互斥且完备，总和等于列表长度", () => {
   const counts = jobFilterCounts(all);
-  assert.deepEqual(counts, { all: 7, active: 2, failed: 2, done: 3 });
-  assert.equal(counts.active + counts.failed + counts.done, counts.all);
+  assert.deepEqual(counts, { all: 7, running: 1, queued: 1, failed: 2, done: 3 });
+  assert.equal(counts.running + counts.queued + counts.failed + counts.done, counts.all);
 });
 
 test("jobFilterCounts：空列表与非法入参给出全零", () => {
-  assert.deepEqual(jobFilterCounts([]), { all: 0, active: 0, failed: 0, done: 0 });
-  assert.deepEqual(jobFilterCounts(undefined), { all: 0, active: 0, failed: 0, done: 0 });
+  assert.deepEqual(jobFilterCounts([]), { all: 0, running: 0, queued: 0, failed: 0, done: 0 });
+  assert.deepEqual(jobFilterCounts(undefined), { all: 0, running: 0, queued: 0, failed: 0, done: 0 });
+});
+
+test("filterJobsByBucket：运行中只留 running，排队中只留 queued", () => {
+  assert.deepEqual(filterJobsByBucket(all, "running").map((j) => j.id), ["job-run"]);
+  assert.deepEqual(filterJobsByBucket(all, "queued").map((j) => j.id), ["job-queue"]);
 });
 
 test("filterJobsByBucket：失败段只留 error 卡（含已停止）", () => {
@@ -112,6 +119,24 @@ test("retryableJobIds：池源卡与 ledger-only 批量卡不可勾选", () => {
   const pool = { id: "active-pool-1", status: "error", kind: "evaluate", input: "https://x" };
   const ledgerBatch = { id: "run-9", status: "error", kind: "batch-evaluate", input: "3 urls", ledgerOnly: true };
   assert.deepEqual(retryableJobIds([pool, ledgerBatch]), []);
+});
+
+test("stoppableJobIds：进行中的本地卡可停，终态不可停", () => {
+  assert.deepEqual(stoppableJobIds(all), ["job-run", "job-queue"]);
+  assert.deepEqual(stoppableJobIds(undefined), []);
+});
+
+test("stoppableJobIds：池源投影卡只有排队中可停，运行中没有服务端句柄不可停", () => {
+  const poolQueued = { id: "active-pool-2", status: "queued", kind: "batch-evaluate", input: "https://x" };
+  const poolRunning = { id: "active-pool-3", status: "running", kind: "batch-evaluate", input: "https://y" };
+  assert.deepEqual(stoppableJobIds([poolQueued, poolRunning]), ["active-pool-2"]);
+});
+
+test("actionableJobIds：可停止与可重试的并集，按视图原序且不含终态成功卡", () => {
+  assert.deepEqual(actionableJobIds(all), ["job-run", "job-queue", "job-fail", "job-stopped"]);
+  const poolRunning = { id: "active-pool-4", status: "running", kind: "batch-evaluate", input: "https://z" };
+  assert.deepEqual(actionableJobIds([doneOne, poolRunning, running, failedSingle]), ["job-run", "job-fail"]);
+  assert.deepEqual(actionableJobIds(null), []);
 });
 
 test("visibleSelectedIds：选择集与当前视图求交，视图外选中不计入", () => {
@@ -163,6 +188,18 @@ test("shiftRangeIds：没有锚点 / 锚点不在当前视图 → null，退化�
 test("shiftRangeIds：目标本身不可重试 → null（不可重试的卡没有复选框，也接不了 Shift）", () => {
   assert.equal(shiftRangeIds(shiftView, "s1", "s-block"), null);
   assert.deepEqual(retryableJobIds(shiftView), ["s1", "s2", "s3", "s4"]);
+});
+
+test("shiftRangeIds：可操作序列包含进行中卡（修订 4），仍跳过不可操作卡", () => {
+  const mixed = [
+    { id: "m-run", status: "running", kind: "evaluate", input: "https://x/run" },
+    { id: "active-pool-9", status: "running", kind: "batch-evaluate", input: "https://x/pool" },
+    { id: "m-fail", status: "error", kind: "evaluate", input: "https://x/fail" },
+    { id: "m-queue", status: "queued", kind: "evaluate", input: "https://x/queue" },
+  ];
+  assert.deepEqual(actionableJobIds(mixed), ["m-run", "m-fail", "m-queue"]);
+  assert.deepEqual(shiftRangeIds(mixed, "m-run", "m-fail"), ["m-run", "m-fail"]);
+  assert.deepEqual(shiftRangeIds(mixed, "m-run", "m-queue"), ["m-run", "m-fail", "m-queue"]);
 });
 
 // —— ADR-0103 修订 2：失败后被重试的旧台账行不再算「失败」 ——
@@ -241,11 +278,11 @@ test("filterSupersededFailures：无过期失败时原引用返回；入参缺�
   assert.deepEqual(filterSupersededFailures(undefined), []);
 });
 
-test("剔除旧失败后四段计数仍然自洽", () => {
+test("剔除旧失败后五段计数仍然自洽", () => {
   const jobs = filterSupersededFailures([failedRun("old-fail"), doneRun("new-done"), running]);
   const counts = jobFilterCounts(jobs);
-  assert.deepEqual(counts, { all: 2, active: 1, failed: 0, done: 1 });
-  assert.equal(counts.active + counts.failed + counts.done, counts.all);
+  assert.deepEqual(counts, { all: 2, running: 1, queued: 0, failed: 0, done: 1 });
+  assert.equal(counts.running + counts.queued + counts.failed + counts.done, counts.all);
 });
 
 // —— ADR-0103 修订 3：同一职位链接只留最新一张卡 ——
@@ -311,13 +348,13 @@ test("时间并列时保留列表靠前那张；无重复时原引用返回", ()
   assert.deepEqual(filterDuplicatePostingLinks(undefined), []);
 });
 
-test("按链接去重后四段计数仍然自洽", () => {
+test("按链接去重后五段计数仍然自洽", () => {
   const jobs = filterDuplicatePostingLinks([
     doneRun("new-done"),
     doneRun("old-done", { startedAt: 1 }),
     running,
   ]);
   const counts = jobFilterCounts(jobs);
-  assert.deepEqual(counts, { all: 2, active: 1, failed: 0, done: 1 });
-  assert.equal(counts.active + counts.failed + counts.done, counts.all);
+  assert.deepEqual(counts, { all: 2, running: 1, queued: 0, failed: 0, done: 1 });
+  assert.equal(counts.running + counts.queued + counts.failed + counts.done, counts.all);
 });

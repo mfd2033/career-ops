@@ -26,19 +26,20 @@ import { CliSessionButton } from "@/components/jobs/cli-session-button";
 import { PostingLinkButton } from "@/components/jobs/posting-link-button";
 import { jobPostingUrl } from "@/lib/job-posting-url.mjs";
 import { canRetryJob } from "@/lib/job-retry.mjs";
-import { isStopped, jobStatusLabelKey } from "@/lib/job-stop.mjs";
-import { filterDuplicatePostingLinks, filterJobsByBucket, filterSupersededFailures, jobFilterCounts, retryableJobIds, shiftRangeIds } from "@/lib/jobs-filter.mjs";
+import { canStopJob, isStopped, jobStatusLabelKey } from "@/lib/job-stop.mjs";
+import { actionableJobIds, filterDuplicatePostingLinks, filterJobsByBucket, filterSupersededFailures, jobFilterCounts, shiftRangeIds } from "@/lib/jobs-filter.mjs";
 import type { Job, JobItem } from "@/components/jobs/job-store";
 
-/** ADR-0103 筛选段：顺序即分段控件顺序。 */
-type FilterBucket = "all" | "active" | "failed" | "done";
+/** ADR-0103 筛选段：顺序即分段控件顺序（修订 4：运行中 / 排队中拆开）。 */
+type FilterBucket = "all" | "running" | "queued" | "failed" | "done";
 
-const FILTER_ORDER: FilterBucket[] = ["all", "active", "failed", "done"];
+const FILTER_ORDER: FilterBucket[] = ["all", "running", "queued", "failed", "done"];
 
-/** 段名 -> i18n 键（四段各有自己的名字，不拼接）。 */
+/** 段名 -> i18n 键（五段各有自己的名字，不拼接）。 */
 const FILTER_LABEL_KEY: Record<FilterBucket, string> = {
   all: "jobs.filterAll",
-  active: "jobs.filterActive",
+  running: "jobs.filterRunning",
+  queued: "jobs.filterQueued",
   failed: "jobs.filterFailed",
   done: "jobs.filterDone",
 };
@@ -52,7 +53,7 @@ const TONE_CHIP = {
 
 
 export default function JobsHistory() {
-  const { jobs, ledgerOnlyJobs, clearFinished, retryJob } = useJobs();
+  const { jobs, ledgerOnlyJobs, clearFinished, retryJob, cancelJob } = useJobs();
   const { t } = useI18n();
   // ADR-0103：筛选与选择是页面本地状态，不写 URL——列表是实时投影，刷新后卡片
   // 集合本身就会变，写进 URL 只会让刷新后的视图与页面内容脱节。
@@ -61,8 +62,8 @@ export default function JobsHistory() {
   // Shift 连选的锚点 = 上一次点的卡（ADR-0103 修订 1）。与选择集同生共死：
   // 切筛选、清除选择、派发后都清掉，不留一个指向旧视图的锚点。
   const [anchorId, setAnchorId] = useState<string | null>(null);
-  // 上一次批量派发的条数（一次性回执）；切换筛选或手动勾选即清空。
-  const [receipt, setReceipt] = useState<number | null>(null);
+  // 上一次批量动作的条数与类型（一次性回执）；切换筛选或手动勾选即清空。
+  const [receipt, setReceipt] = useState<{ kind: "stop" | "retry"; n: number } | null>(null);
 
   // Server run ledger (ADR-0027 follow-up): terminated runs dispatched outside
   // this browser (API, script, another tab) exist only in the server ledger.
@@ -75,7 +76,7 @@ export default function JobsHistory() {
   // 成功，旧 run 的台账行仍是 error，不剔掉就会赖在失败段、还能再被批量重试派发
   // 一次。随后再按职位链接去重（修订 3）：同一职位被重复评估时只留最新一张，
   // 被覆盖的旧卡不论状态都隐藏（最新失败时保留最新完成卡，别丢报告号入口）。
-  // 计数与列表都读这一份，四段仍然互斥完备。
+  // 计数与列表都读这一份，五段仍然互斥完备。
   const merged = useMemo(
     () =>
       filterDuplicatePostingLinks(
@@ -87,7 +88,7 @@ export default function JobsHistory() {
       ) as Job[],
     [jobs, ledgerOnlyJobs],
   );
-  // 四段计数与列表共用同一份合并结果，页头总数与分段计数不会各说各话。
+  // 五段计数与列表共用同一份合并结果，页头总数与分段计数不会各说各话。
   const counts = useMemo(() => jobFilterCounts(merged), [merged]);
   const visible = useMemo(() => filterJobsByBucket(merged, bucket) as Job[], [merged, bucket]);
 
@@ -125,11 +126,12 @@ export default function JobsHistory() {
     setAnchorId(id);
   };
 
-  // 「全选可重试」不动锚点（ADR-0103 修订 1）：它是一次视图级操作，不是某张卡
+  // 「全选可操作」不动锚点（ADR-0103 修订 1 / 修订 5）：范围 = 当前视图内
+  // 可停止与可重试的并集（与行复选框同源），它是一次视图级操作，不是某张卡
   // 的点击，不该改写下一次 Shift 的起点。
-  const selectAllRetryable = (checked: boolean) => {
+  const selectAllActionable = (checked: boolean) => {
     setReceipt(null);
-    setSelected(checked ? new Set(retryableJobIds(visible)) : new Set());
+    setSelected(checked ? new Set(actionableJobIds(visible)) : new Set());
   };
 
   // 批量重试 = 逐张复用 retryJob（原卡复用、ADR-0095 scoped 计划、引擎取派发
@@ -140,7 +142,19 @@ export default function JobsHistory() {
     for (const job of targets) retryJob(job);
     setSelected(new Set());
     setAnchorId(null);
-    setReceipt(targets.length);
+    setReceipt({ kind: "retry", n: targets.length });
+  };
+
+  // 批量停止 = 逐张复用 cancelJob（修订 5）：排队中的池源卡从并发池出队，本地
+  // 卡/批量卡中止进程树或 NDJSON 流，卡片一律落「已停止」保留在列表里可重试。
+  // 父级再按当前视图核一遍 canStopJob，防止确认弹窗打开期间卡已自行终结。
+  const stopSelected = (jobsToStop: Job[]) => {
+    const byId = new Map(visible.map((job) => [job.id, job]));
+    const targets = jobsToStop.map((job) => byId.get(job.id)).filter((job): job is Job => !!job && canStopJob(job));
+    for (const job of targets) cancelJob(job.id);
+    setSelected(new Set());
+    setAnchorId(null);
+    setReceipt({ kind: "stop", n: targets.length });
   };
 
   return (
@@ -169,7 +183,7 @@ export default function JobsHistory() {
         </div>
       ) : (
         <>
-          {/* 分段筛选（ADR-0103）：单层四段、互斥且完备，每段带计数。 */}
+          {/* 分段筛选（ADR-0103 修订 4）：单层五段、互斥且完备，每段带计数。 */}
           <div
             role="group"
             aria-label={t("jobs.filterAria")}
@@ -196,17 +210,18 @@ export default function JobsHistory() {
             ))}
           </div>
 
-          {/* 批量条常显（未勾选是常态）：可勾选集合 = 当前视图内 canRetryJob 为真的卡。 */}
+          {/* 批量条常显（未勾选是常态）：可勾选集合 = 当前视图内可停止或可重试的卡。 */}
           <BatchRetryBar
             viewJobs={visible}
             selected={selected}
-            onSelectAll={selectAllRetryable}
+            onSelectAll={selectAllActionable}
             onClearSelection={() => {
               setSelected(new Set());
               setAnchorId(null);
               setReceipt(null);
             }}
             onRetry={retrySelected}
+            onStop={stopSelected}
             receipt={receipt}
             onDismissReceipt={() => setReceipt(null)}
           />
@@ -229,7 +244,7 @@ export default function JobsHistory() {
                 <JobsRow
                   key={j.id}
                   job={j}
-                  selectable={canRetryJob(j)}
+                  selectable={canRetryJob(j) || canStopJob(j)}
                   checked={selected.has(j.id)}
                   onToggleSelect={(shiftKey) => toggleRow(j.id, shiftKey)}
                 />
@@ -251,7 +266,7 @@ function JobsRow({
   onToggleSelect,
 }: {
   job: Job;
-  /** ADR-0103：只有「有失败项可重跑」的卡给复选框；其余行留空槽保持列宽对齐。 */
+  /** ADR-0103 修订 5：可停止（进行中）或可重试（失败）的卡给复选框；其余行留空槽保持列宽对齐。 */
   selectable: boolean;
   checked: boolean;
   /** shiftKey 为真时整段连选（ADR-0103 修订 1），由行内复选框的点击事件给出。 */
@@ -326,8 +341,8 @@ function JobsRow({
   return (
     <li>
       <div className="flex items-stretch">
-        {/* ADR-0103 选择列：可重试的卡才有复选框，其余行留同宽空槽——不给按不动
-            的控件画一个框。复选框是 Link 的兄弟节点，勾选不会触发导航。 */}
+        {/* ADR-0103 选择列：可停止或可重试的卡才有复选框，其余行留同宽空槽——
+            不给按不动的控件画一个框。复选框是 Link 的兄弟节点，勾选不会触发导航。 */}
         <span className="flex w-7 shrink-0 items-center justify-center">
           {selectable && (
             <input
