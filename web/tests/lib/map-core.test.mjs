@@ -7,6 +7,7 @@ import {
   extractLocationFromText,
   extractCompanyFromJd,
   haversineKm,
+  wgs84ToGcj02,
   originGridKey,
   routeCacheKey,
   prefilterNearby,
@@ -307,6 +308,19 @@ test("haversineKm 与 origin/route 缓存键", () => {
   assert.equal(originGridKey({ lng: 113.62541, lat: 34.74663 }), "113.625,34.747");
   assert.equal(routeCacheKey({ lng: 113.62541, lat: 34.74663 }, near), "113.625,34.747>113.75000,34.76000");
   assert.equal(routeCacheKey(null, near), "");
+});
+
+test("wgs84ToGcj02 把浏览器定位坐标转成高德 GCJ-02 坐标", () => {
+  const beijing = wgs84ToGcj02(116.397477, 39.908692);
+  assert.ok(beijing);
+  assert.ok(Math.abs(beijing.lng - 116.403721) < 1e-5, `lng ${beijing.lng}`);
+  assert.ok(Math.abs(beijing.lat - 39.910095) < 1e-5, `lat ${beijing.lat}`);
+  // 中国境外高德不偏移，坐标原样返回。
+  assert.deepEqual(wgs84ToGcj02(2.3522, 48.8566), { lng: 2.3522, lat: 48.8566 });
+  assert.equal(wgs84ToGcj02("x", 39.9), null);
+  assert.equal(wgs84ToGcj02(116.4, 95), null);
+  assert.equal(wgs84ToGcj02(null, 39.9), null);
+  assert.equal(wgs84ToGcj02("", 39.9), null);
 });
 
 test("prefilterNearby 按 30km / 50 条预筛并排序", () => {

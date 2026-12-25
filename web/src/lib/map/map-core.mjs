@@ -709,6 +709,51 @@ export function nextPoiLookupKey(company, location, poiCache) {
   return poiLookupKeys(company, location).find((key) => !Object.prototype.hasOwnProperty.call(cache, key)) || "";
 }
 
+// GCJ-02 偏移公式使用的克拉索夫斯基椭球参数。
+const GCJ_SEMI_MAJOR_AXIS = 6378245.0;
+const GCJ_ECCENTRICITY_SQUARED = 0.00669342162296594323;
+
+function outOfChinaBounds(lng, lat) {
+  return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271;
+}
+
+function transformLatOffset(x, y) {
+  let offset = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+  offset += ((20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2) / 3;
+  offset += ((20 * Math.sin(y * Math.PI) + 40 * Math.sin((y / 3) * Math.PI)) * 2) / 3;
+  offset += ((160 * Math.sin((y / 12) * Math.PI) + 320 * Math.sin((y * Math.PI) / 30)) * 2) / 3;
+  return offset;
+}
+
+function transformLngOffset(x, y) {
+  let offset = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+  offset += ((20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2) / 3;
+  offset += ((20 * Math.sin(x * Math.PI) + 40 * Math.sin((x / 3) * Math.PI)) * 2) / 3;
+  offset += ((150 * Math.sin((x / 12) * Math.PI) + 300 * Math.sin((x / 30) * Math.PI)) * 2) / 3;
+  return offset;
+}
+
+/**
+ * WGS-84 → GCJ-02：浏览器 Geolocation 返回 WGS-84，高德底图 / POI / 驾车规划使用 GCJ-02，
+ * 直接混用会偏移数百米。中国境外高德不偏移，原样返回；坐标非法返回 null。
+ */
+export function wgs84ToGcj02(lng, lat) {
+  if (lng === null || lng === undefined || lng === "" || lat === null || lat === undefined || lat === "") return null;
+  const x = Number(lng);
+  const y = Number(lat);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 180 || Math.abs(y) > 90) return null;
+  if (outOfChinaBounds(x, y)) return { lng: x, lat: y };
+  const deltaLat = transformLatOffset(x - 105, y - 35);
+  const deltaLng = transformLngOffset(x - 105, y - 35);
+  const radLat = (y * Math.PI) / 180;
+  let magic = Math.sin(radLat);
+  magic = 1 - GCJ_ECCENTRICITY_SQUARED * magic * magic;
+  const sqrtMagic = Math.sqrt(magic);
+  const dLat = (deltaLat * 180) / (((GCJ_SEMI_MAJOR_AXIS * (1 - GCJ_ECCENTRICITY_SQUARED)) / (magic * sqrtMagic)) * Math.PI);
+  const dLng = (deltaLng * 180) / ((GCJ_SEMI_MAJOR_AXIS / sqrtMagic) * Math.cos(radLat) * Math.PI);
+  return { lng: x + dLng, lat: y + dLat };
+}
+
 /** 两点直线距离（km）。入参 {lng, lat}；非法返回 null。 */
 export function haversineKm(a, b) {
   if (!a || !b) return null;

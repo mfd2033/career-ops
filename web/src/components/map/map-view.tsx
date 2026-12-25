@@ -54,6 +54,7 @@ import {
   poiLookupKeys,
   poiLookupStatus,
   prefilterNearby,
+  wgs84ToGcj02,
   normalizeMapLayer,
   normalizeReportId,
   findJobByReportId,
@@ -565,7 +566,14 @@ export function MapView() {
       setGeoStatus("requesting");
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          const next: Origin = { lng: pos.coords.longitude, lat: pos.coords.latitude, label: "当前位置" };
+          // Geolocation 返回 WGS-84，高德地图与路径规划用 GCJ-02；不转换会偏移数百米。
+          const gcj = wgs84ToGcj02(pos.coords.longitude, pos.coords.latitude);
+          if (!gcj) {
+            setGeoStatus(originRef.current ? "ok" : "denied");
+            if (manualClick) showToast("定位结果无效，可搜索地点或在地图上点选");
+            return;
+          }
+          const next: Origin = { lng: gcj.lng, lat: gcj.lat, label: "当前位置" };
           // 用户主动点「定位到我」时解除深链定位锁定；进入页面时的自动定位不覆盖深链定位。
           if (manualClick) {
             focusLockRef.current = false;

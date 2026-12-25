@@ -39,6 +39,14 @@ test("地图页：读取 report 深链参数并定位到目标岗位或缺少地
   assert.match(MAP_VIEW, /data-job-id=\{job\.id\}/);
 });
 
+test("地图页：浏览器定位坐标先转 GCJ-02 再写入位置，避免与高德底图偏移", () => {
+  const code = MAP_VIEW.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  assert.match(code, /wgs84ToGcj02/);
+  assert.match(code, /const gcj = wgs84ToGcj02\(pos\.coords\.longitude, pos\.coords\.latitude\)/);
+  assert.match(code, /lng: gcj\.lng, lat: gcj\.lat/);
+  assert.doesNotMatch(code, /lng: pos\.coords\.longitude, lat: pos\.coords\.latitude/);
+});
+
 test("地图页：评估完成事件触发自动重拉，并带已评估图层与图例", () => {
   assert.match(MAP_VIEW, /window\.addEventListener\("co-job-done", onDone\)/);
   assert.match(MAP_VIEW, /detail\?\.kind === "evaluate" \|\| detail\?\.kind === "batch-evaluate"\) void loadOverview\(true\)/);
