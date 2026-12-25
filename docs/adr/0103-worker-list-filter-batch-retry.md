@@ -4,7 +4,7 @@
 
 Accepted (2026-12-11)
 
-> 修订 4（五段筛选：运行中 / 排队中拆开）与修订 5（批量停止）已于 2026-12-24 落地，决策 1、4、5 的范围口径以修订为准。
+> 修订 4（五段筛选：运行中 / 排队中拆开）、修订 5（批量停止）与修订 6（全部重试 / 全部停止）已于 2026-12-24 至 2026-12-25 落地，决策 1、4、5 的范围口径以修订为准。
 
 ## 背景
 
@@ -156,6 +156,27 @@ Accepted (2026-12-11)
 - **「停止所选」用红色实底按钮**：用户在原型阶段接受红色描边，破坏性后果的强调放在确认弹窗里，条内保持轻量。
 - **把「重试所选」放左边**：用户接受停止在左、重试在右的排列。
 
+### 修订 6：全部重试与全部停止（2026-12-25）
+
+用户提出增加「全部重试」「全部停止」，并在原型确认阶段补充：侧栏的工作器托盘里也要有这两个按钮。批量条（修订 5）要求先勾选再动作，几十张排队卡逐一全选、或想在侧栏直接清空整批时仍多一步。
+
+口径：
+
+1. **两处入口，两种作用域**：
+   - `/jobs` 页内筛选行右侧：「全部停止 N 项」「全部重试 N 项」，作用域为**当前筛选视图**内全部可停止 / 可重试卡，与「全选可操作」同口径。计数为 0 时按钮常显并置灰，悬停说明当前视图没有对应目标。
+   - 侧栏托盘（`WorkerPills`）标题区（ETA 摘要下方、卡片列表上方）：「全部停止 N」「全部重试 N」，作用域为**整个合并去重后的工作器列表**（`mergeWorkerList` 结果，不受托盘显示张数截断）。只渲染有目标的那一个；两者都没有时整行不渲染。
+2. **按钮样式**：页内为描边按钮，停止用红色描边、重试用品牌描边，与批量条一致；侧栏为紧凑小按钮（`text-[11px]`），同色系。`WorkerAllActionButtons` 的 `variant` 区分 `page` / `tray`。
+3. **合并口径抽成纯函数 `mergeWorkerList(jobs, ledgerOnlyJobs)`**：倒序按 `listAnchorAt ?? startedAt` 排序 → `filterSupersededFailures`（修订 2）→ `filterDuplicatePostingLinks`（修订 3）。`/jobs` 与侧栏托盘都只调这一个函数取合并列表，筛选、计数和派发集合不会分叉（ADR-0077）。
+4. **二次确认共用组件 `WorkerBatchConfirmDialog`**：把原 `batch-retry-bar.tsx` 内嵌的停止/重试弹窗抽成独立组件，批量条（`scope: "selected"`）与全部动作（`scope: "all"`）共用。`scope: "all"` 时用「停止全部 N 个工作器？」「取消全部 N 个排队中的工作器？」「重试全部 N 个工作器？」等文案，确认按钮写「停止全部 N 项」/「重试全部 N 项」，取消按钮写「先不停止」。停止仍按运行中 / 排队中 / 混合换文案（沿用修订 5 第 5 条）。
+5. **执行路径不变**：确认后逐张复用 `cancelJob(job.id)` / `retryJob(job)`，不新增接口、不合并成新卡。页内派发后清空选择与锚点并给一次性回执（复用修订 5 第 6 条的 `{ kind, n }` 回执）。页面与侧栏在确认回调里再按当前列表核一次 `canStopJob` / `canRetryJob`，防止弹窗打开期间卡已自行终结。
+6. **计数与派发同源**：页面 `visible` 与托盘 `merged` 都直接交给 `WorkerAllActionButtons`，组件内用 `stoppableJobIds` / `retryableJobIds` 算计数与目标集合；确认弹窗的目标也取自同一集合。
+
+被拒：
+
+- **只做页内、不做侧栏**：用户补充要求侧栏也能全部重试 / 全部停止；侧栏是常驻入口，排队卡成批取消时不必先跳 `/jobs`。
+- **侧栏按钮也按托盘显示张数截断**：托盘只显示前几张，按截断后的集合派发会出现「点了全部，只停了看得到的几张」，与「全部」语义不符。
+- **页内计数为 0 时隐藏按钮**：两个按钮左右位置随视图状态跳动，与批量条「常显 + 置灰」的既定形态不一致；侧栏空间窄，才改为只渲染有目标的一项。
+
 ## References
 
 - ADR-0061（工作器任务重试：原卡复用、attempt、引擎取最新设置、ledger-only 单次卡种子新卡）
@@ -163,7 +184,7 @@ Accepted (2026-12-11)
 - ADR-0039（批量条常显与全选口径）、ADR-0045/0046（批量摘要与子项卡片）
 - ADR-0077（可测逻辑落在纯 `.mjs`，组件只接线）
 - 判定复用：`web/src/lib/job-retry.mjs`（`canRetryJob` / `batchRetryPlan` / `resetJobForRetry`）、`web/src/lib/job-stop.mjs`（`isStopped` / `jobStatusLabelKey`）
-- 新增：`web/src/lib/jobs-filter.mjs`、`web/src/components/jobs/batch-retry-bar.tsx`
+- 新增：`web/src/lib/jobs-filter.mjs`、`web/src/components/jobs/batch-retry-bar.tsx`、`web/src/components/jobs/worker-all-actions.tsx`、`web/src/components/jobs/worker-batch-confirm-dialog.tsx`
 - 页面：`web/src/app/jobs/page.tsx`；文案：`web/src/lib/i18n/clusters/jobs.ts`
 - 视觉令牌与组件契约：`web/DESIGN.md`（分段控件用 `md` 圆角，选中态 `brand-soft` 底 + `brand-text` 字）
 - 验证：`node --test web/tests/lib/jobs-filter.test.mjs`；`web` 全量 `node --test` 与 `tsc --noEmit`

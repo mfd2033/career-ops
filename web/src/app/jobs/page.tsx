@@ -18,6 +18,8 @@ import { batchSummary } from "@/lib/batch-summary.mjs";
 import { mergeBatchItems, shouldPollBatch } from "@/lib/batch-live.mjs";
 import { BatchItemList } from "@/components/jobs/batch-item-list";
 import { BatchRetryBar } from "@/components/jobs/batch-retry-bar";
+import { WorkerAllActionButtons } from "@/components/jobs/worker-all-actions";
+import { WorkerBatchConfirmDialog, type WorkerBatchConfirmRequest } from "@/components/jobs/worker-batch-confirm-dialog";
 import { WorkerEtaSummary } from "@/components/jobs/worker-eta";
 import { RetryJobButton } from "@/components/jobs/retry-job-button";
 import { StopJobButton } from "@/components/jobs/stop-job-button";
@@ -27,7 +29,7 @@ import { PostingLinkButton } from "@/components/jobs/posting-link-button";
 import { jobPostingUrl } from "@/lib/job-posting-url.mjs";
 import { canRetryJob } from "@/lib/job-retry.mjs";
 import { canStopJob, isStopped, jobStatusLabelKey } from "@/lib/job-stop.mjs";
-import { actionableJobIds, filterDuplicatePostingLinks, filterJobsByBucket, filterSupersededFailures, jobFilterCounts, shiftRangeIds } from "@/lib/jobs-filter.mjs";
+import { actionableJobIds, filterJobsByBucket, jobFilterCounts, mergeWorkerList, retryableJobIds, shiftRangeIds, stoppableJobIds } from "@/lib/jobs-filter.mjs";
 import type { Job, JobItem } from "@/components/jobs/job-store";
 
 /** ADR-0103 筛选段：顺序即分段控件顺序（修订 4：运行中 / 排队中拆开）。 */
@@ -64,6 +66,8 @@ export default function JobsHistory() {
   const [anchorId, setAnchorId] = useState<string | null>(null);
   // 上一次批量动作的条数与类型（一次性回执）；切换筛选或手动勾选即清空。
   const [receipt, setReceipt] = useState<{ kind: "stop" | "retry"; n: number } | null>(null);
+  // 筛选行右侧「全部停止 / 全部重试」的待确认类型（ADR-0103 修订 6）；null = 无弹窗。
+  const [allRequestKind, setAllRequestKind] = useState<"stop" | "retry" | null>(null);
 
   // Server run ledger (ADR-0027 follow-up): terminated runs dispatched outside
   // this browser (API, script, another tab) exist only in the server ledger.
@@ -72,20 +76,11 @@ export default function JobsHistory() {
   // 排序用 listAnchorAt（首次进入列表的时刻）而非 startedAt：重试会刷新
   // startedAt，若照它排序，点一下重试卡片就跳回列表顶部，滚动位置看着像被
   // 拉走。锚点让重试卡留在当前行，滚动条不动。
-  // 合并后先剔掉「已被后续尝试覆盖」的旧失败卡（ADR-0103 修订 2）：失败后重试
-  // 成功，旧 run 的台账行仍是 error，不剔掉就会赖在失败段、还能再被批量重试派发
-  // 一次。随后再按职位链接去重（修订 3）：同一职位被重复评估时只留最新一张，
-  // 被覆盖的旧卡不论状态都隐藏（最新失败时保留最新完成卡，别丢报告号入口）。
-  // 计数与列表都读这一份，五段仍然互斥完备。
+  // 合并排序后先剔掉「已被后续尝试覆盖」的旧失败卡（ADR-0103 修订 2），再按职位
+  // 链接去重（修订 3）；两步与侧栏托盘共用 `mergeWorkerList`，页内计数、筛选视图
+  // 与侧栏「全部」按钮读同一份结果。计数与列表都读这一份，五段仍然互斥完备。
   const merged = useMemo(
-    () =>
-      filterDuplicatePostingLinks(
-        filterSupersededFailures(
-          [...jobs, ...ledgerOnlyJobs].sort(
-            (a, b) => (b.listAnchorAt ?? b.startedAt) - (a.listAnchorAt ?? a.startedAt),
-          ),
-        ),
-      ) as Job[],
+    () => mergeWorkerList(jobs, ledgerOnlyJobs) as Job[],
     [jobs, ledgerOnlyJobs],
   );
   // 五段计数与列表共用同一份合并结果，页头总数与分段计数不会各说各话。
@@ -101,6 +96,7 @@ export default function JobsHistory() {
     setSelected(new Set());
     setAnchorId(null);
     setReceipt(null);
+    setAllRequestKind(null);
   };
 
   const toggleRow = (id: string, shiftKey: boolean) => {
@@ -157,6 +153,32 @@ export default function JobsHistory() {
     setReceipt({ kind: "stop", n: targets.length });
   };
 
+  // 筛选行右侧「全部停止 / 全部重试」（ADR-0103 修订 6）：作用域 = 当前筛选视图，
+  // 与「全选可操作」同口径。确认时再按当前 visible 取一次目标（与所选动作同口径，
+  // 防止弹窗打开期间卡片自行终结），逐张复用既定派发 / 停止路径。
+  const stopAllVisible = () => {
+    const byId = new Map(visible.map((job) => [job.id, job]));
+    stopSelected(
+      stoppableJobIds(visible)
+        .map((id) => byId.get(id))
+        .filter((job): job is Job => !!job),
+    );
+  };
+  const retryAllVisible = () => retrySelected(retryableJobIds(visible));
+  const confirmAll = () => {
+    const kind = allRequestKind;
+    setAllRequestKind(null);
+    if (kind === "stop") stopAllVisible();
+    else if (kind === "retry") retryAllVisible();
+  };
+  const allConfirmRequest: WorkerBatchConfirmRequest | null = allRequestKind
+    ? {
+        kind: allRequestKind,
+        scope: "all",
+        targets: allRequestKind === "stop" ? visible.filter(canStopJob) : visible.filter(canRetryJob),
+      }
+    : null;
+
   return (
     <div className="mx-auto max-w-4xl px-6 py-10">
       <div className="flex items-end justify-between">
@@ -183,31 +205,39 @@ export default function JobsHistory() {
         </div>
       ) : (
         <>
-          {/* 分段筛选（ADR-0103 修订 4）：单层五段、互斥且完备，每段带计数。 */}
-          <div
-            role="group"
-            aria-label={t("jobs.filterAria")}
-            className="mt-6 inline-flex flex-wrap gap-1 rounded-lg border border-border bg-surface p-1"
-          >
-            {FILTER_ORDER.map((b) => (
-              <button
-                key={b}
-                type="button"
-                onClick={() => switchBucket(b)}
-                aria-pressed={bucket === b}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors",
-                  bucket === b
-                    ? "bg-brand-soft font-semibold text-brand-text"
-                    : "text-muted hover:bg-surface-hover hover:text-foreground",
-                )}
-              >
-                {t(FILTER_LABEL_KEY[b])}
-                <span className={cn("font-medium tabular-nums", bucket === b ? "text-brand-text" : "text-faint")}>
-                  {counts[b]}
-                </span>
-              </button>
-            ))}
+          {/* 分段筛选（ADR-0103 修订 4）：单层五段、互斥且完备，每段带计数。
+              修订 6：右侧放当前视图的「全部停止 / 全部重试」，与下方所选动作分开。 */}
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="group"
+              aria-label={t("jobs.filterAria")}
+              className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-surface p-1"
+            >
+              {FILTER_ORDER.map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => switchBucket(b)}
+                  aria-pressed={bucket === b}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors",
+                    bucket === b
+                      ? "bg-brand-soft font-semibold text-brand-text"
+                      : "text-muted hover:bg-surface-hover hover:text-foreground",
+                  )}
+                >
+                  {t(FILTER_LABEL_KEY[b])}
+                  <span className={cn("font-medium tabular-nums", bucket === b ? "text-brand-text" : "text-faint")}>
+                    {counts[b]}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <WorkerAllActionButtons
+              jobs={visible}
+              variant="page"
+              onRequest={(request) => setAllRequestKind(request.kind)}
+            />
           </div>
 
           {/* 批量条常显（未勾选是常态）：可勾选集合 = 当前视图内可停止或可重试的卡。 */}
@@ -253,6 +283,12 @@ export default function JobsHistory() {
           )}
         </>
       )}
+
+      <WorkerBatchConfirmDialog
+        request={allConfirmRequest}
+        onCancel={() => setAllRequestKind(null)}
+        onConfirm={confirmAll}
+      />
     </div>
   );
 }

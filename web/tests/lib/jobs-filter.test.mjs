@@ -15,6 +15,7 @@ import {
   jobFilterBucket,
   jobFilterCounts,
   jobIdentityKey,
+  mergeWorkerList,
   postingLinkKey,
   retryableJobIds,
   shiftRangeIds,
@@ -357,4 +358,28 @@ test("按链接去重后五段计数仍然自洽", () => {
   const counts = jobFilterCounts(jobs);
   assert.deepEqual(counts, { all: 2, running: 1, queued: 0, failed: 0, done: 1 });
   assert.equal(counts.running + counts.queued + counts.failed + counts.done, counts.all);
+});
+
+// —— ADR-0103 修订 6：/jobs 与侧栏共用的合并入口 ——
+
+test("mergeWorkerList：合并本地卡与台账卡，按 listAnchorAt ?? startedAt 倒序", () => {
+  const local = { id: "local", status: "running", kind: "evaluate", input: "https://x/local", startedAt: 100 };
+  const ledgerNew = { id: "ledger-new", status: "done", kind: "evaluate", input: "https://x/new", startedAt: 300 };
+  const ledgerOld = { id: "ledger-old", status: "done", kind: "evaluate", input: "https://x/old", startedAt: 50 };
+  assert.deepEqual(mergeWorkerList([local], [ledgerNew, ledgerOld]).map((j) => j.id), ["ledger-new", "local", "ledger-old"]);
+  // listAnchorAt 优先于 startedAt（重试不改变列表位置）。
+  const anchored = { id: "anchored", status: "done", kind: "pdf", input: "1", startedAt: 999, listAnchorAt: 10 };
+  assert.deepEqual(mergeWorkerList([anchored], [ledgerOld]).map((j) => j.id), ["ledger-old", "anchored"]);
+});
+
+test("mergeWorkerList：沿用旧失败剔除与职位链接去重，结果与页面口径一致", () => {
+  const jobs = mergeWorkerList([failedRun("old-fail")], [doneRun("new-done")]);
+  assert.deepEqual(jobs.map((j) => j.id), ["new-done"]);
+  const duplicated = mergeWorkerList([doneRun("newest", { startedAt: 300 }), doneRun("older", { startedAt: 100 })], []);
+  assert.deepEqual(duplicated.map((j) => j.id), ["newest"]);
+});
+
+test("mergeWorkerList：入参缺失退化为空数组", () => {
+  assert.deepEqual(mergeWorkerList(undefined, undefined), []);
+  assert.deepEqual(mergeWorkerList(null, null), []);
 });

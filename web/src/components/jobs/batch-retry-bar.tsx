@@ -14,6 +14,7 @@ import {
 import { canRetryJob } from "@/lib/job-retry.mjs";
 import { canStopJob } from "@/lib/job-stop.mjs";
 import { cn } from "@/lib/cn";
+import { WorkerBatchConfirmDialog } from "@/components/jobs/worker-batch-confirm-dialog";
 
 // ADR-0103：工作器列表的批量操作条（修订 5 起同时提供批量停止与批量重试）。
 //
@@ -59,7 +60,8 @@ export function BatchRetryBar({
   const pickedJobs = picked.map((id) => viewById.get(id)).filter((job): job is Job => !!job);
   // 停止与重试各按自己的可操作子集计数：混合勾选时两个按钮各报各的 N。
   const pickedStop = pickedJobs.filter((job) => canStopJob(job));
-  const pickedRetry = pickedJobs.filter((job) => canRetryJob(job)).map((job) => String(job.id));
+  const pickedRetryJobs = pickedJobs.filter((job) => canRetryJob(job));
+  const pickedRetry = pickedRetryJobs.map((job) => String(job.id));
   const needSelection = picked.length === 0;
   const allPicked = actionable.length > 0 && actionable.every((id) => selected.has(id));
 
@@ -89,10 +91,6 @@ export function BatchRetryBar({
           : t("jobs.batchNoActionableHint");
 
   // 停止确认按选中集合里的运行中 / 排队中分别报数，后果不同文案也不同。
-  const runningCount = pickedStop.filter((job) => job.status === "running").length;
-  const queuedCount = pickedStop.filter((job) => job.status === "queued").length;
-  const queuedOnly = runningCount === 0;
-
   const confirmStop = () => {
     setConfirmKind(null);
     onStop(pickedStop);
@@ -102,6 +100,14 @@ export function BatchRetryBar({
     setConfirmKind(null);
     onRetry(pickedRetry);
   };
+
+  // 确认弹窗抽到共用组件（ADR-0103 修订 6）：所选与全部共用一份文案与结构。
+  const confirmRequest =
+    confirmKind === "stop"
+      ? ({ kind: "stop", scope: "selected", targets: pickedStop } as const)
+      : confirmKind === "retry"
+        ? ({ kind: "retry", scope: "selected", targets: pickedRetryJobs } as const)
+        : null;
 
   return (
     <>
@@ -192,69 +198,11 @@ export function BatchRetryBar({
         </span>
       </div>
 
-      {confirmKind === "stop" && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4" role="dialog" aria-modal="true">
-          <div className="w-full max-w-sm rounded-2xl border border-border bg-surface p-5 shadow-xl">
-            <h3 className="font-display text-base">
-              {queuedOnly
-                ? t("jobs.batchStopQueuedConfirmTitle", { n: pickedStop.length })
-                : t("jobs.batchStopConfirmTitle", { n: pickedStop.length })}
-            </h3>
-            <p className="mt-2 text-sm text-muted">
-              {queuedOnly
-                ? t("jobs.batchStopQueuedConfirmBody")
-                : runningCount > 0 && queuedCount > 0
-                  ? t("jobs.batchStopMixedConfirmBody", { running: runningCount, queued: queuedCount })
-                  : t("jobs.stopConfirmBody")}
-            </p>
-            <p className="mt-1 text-xs text-faint">{t("jobs.stopConfirmAfter")}</p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmKind(null)}
-                className="cursor-pointer rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted hover:text-foreground"
-              >
-                {t("jobs.batchStopConfirmCancel")}
-              </button>
-              <button
-                type="button"
-                onClick={confirmStop}
-                className="cursor-pointer rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-700"
-              >
-                {queuedOnly
-                  ? t("jobs.batchStopQueuedConfirmConfirm", { n: pickedStop.length })
-                  : t("jobs.batchStopConfirmConfirm", { n: pickedStop.length })}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {confirmKind === "retry" && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4" role="dialog" aria-modal="true">
-          <div className="w-full max-w-sm rounded-2xl border border-border bg-surface p-5 shadow-xl">
-            <h3 className="font-display text-base">{t("jobs.batchRetryConfirmTitle", { n: pickedRetry.length })}</h3>
-            <p className="mt-2 text-sm text-muted">{t("jobs.batchRetryConfirmBody")}</p>
-            <p className="mt-1 text-xs text-faint">{t("jobs.batchRetryConfirmAfter")}</p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmKind(null)}
-                className="cursor-pointer rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted hover:text-foreground"
-              >
-                {t("jobs.retryConfirmCancel")}
-              </button>
-              <button
-                type="button"
-                onClick={confirmRetry}
-                className="cursor-pointer rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
-              >
-                {t("jobs.batchRetryConfirmConfirm", { n: pickedRetry.length })}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <WorkerBatchConfirmDialog
+        request={confirmRequest}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={confirmKind === "stop" ? confirmStop : confirmRetry}
+      />
     </>
   );
 }

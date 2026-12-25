@@ -21,9 +21,9 @@ test("/jobs 页头渲染 WorkerEtaSummary（page 变体，传入合并后的全�
   assert.match(PAGE, /<WorkerEtaSummary jobs=\{merged\} variant="page" \/>/);
 });
 
-test("侧栏托盘渲染 WorkerEtaSummary（tray 变体，传入 jobs）", () => {
+test("侧栏托盘渲染 WorkerEtaSummary（tray 变体，传入合并后的全量列表）", () => {
   assert.match(PILLS, /import \{ WorkerEtaSummary \} from "@\/components\/jobs\/worker-eta"/);
-  assert.match(PILLS, /<WorkerEtaSummary jobs=\{jobs\} variant="tray" \/>/);
+  assert.match(PILLS, /<WorkerEtaSummary jobs=\{merged\} variant="tray" \/>/);
 });
 
 test("估算组件：纯函数 + 每秒刷新 + 两套文案 + 无数据隐藏", () => {

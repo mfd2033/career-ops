@@ -17,6 +17,7 @@ import { readFileSync } from "node:fs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const PAGE = read("../../src/app/jobs/page.tsx");
+const FILTER = read("../../src/lib/jobs-filter.mjs");
 const STORE = read("../../src/components/jobs/job-store.tsx");
 const RETRY = read("../../src/lib/job-retry.mjs");
 
@@ -29,6 +30,8 @@ test("重试重置写入锚点：沿用原值，缺省退化为本次时刻", ()
 });
 
 test("/jobs 主列表按锚点排序，而不是按会被重试刷新的 startedAt", () => {
-  assert.match(PAGE, /sort\(\s*\(a, b\) => \(b\.listAnchorAt \?\? b\.startedAt\) - \(a\.listAnchorAt \?\? a\.startedAt\),?\s*\)/);
-  assert.equal(/sort\(\(a, b\) => b\.startedAt - a\.startedAt\)/.test(PAGE), false, "不应退回按 startedAt 排序");
+  // 排序已随 ADR-0103 修订 6 抽进共用合并入口 mergeWorkerList（/jobs 与侧栏共用）。
+  assert.match(PAGE, /mergeWorkerList\(jobs, ledgerOnlyJobs\)/);
+  assert.match(FILTER, /sort\(\s*\(a, b\) => \(b\?\.listAnchorAt \?\? b\?\.startedAt \?\? 0\) - \(a\?\.listAnchorAt \?\? a\?\.startedAt \?\? 0\),?\s*\)/);
+  assert.equal(/sort\(\(a, b\) => b\.startedAt - a\.startedAt\)/.test(PAGE + FILTER), false, "不应退回按 startedAt 排序");
 });

@@ -17,6 +17,8 @@ const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PAGE = readFileSync(join(WEB, "src", "app", "jobs", "page.tsx"), "utf8");
 const BAR = readFileSync(join(WEB, "src", "components", "jobs", "batch-retry-bar.tsx"), "utf8");
 const PILLS = readFileSync(join(WEB, "src", "components", "jobs", "worker-pills.tsx"), "utf8");
+const DIALOG = readFileSync(join(WEB, "src", "components", "jobs", "worker-batch-confirm-dialog.tsx"), "utf8");
+const ALL_ACTIONS = readFileSync(join(WEB, "src", "components", "jobs", "worker-all-actions.tsx"), "utf8");
 const DICT = readFileSync(join(WEB, "src", "lib", "i18n", "clusters", "jobs.ts"), "utf8");
 
 /** 剥掉注释，只留代码——量结构不量散文（注释里的字面量会造成假红）。 */
@@ -27,6 +29,8 @@ function stripComments(src) {
 const PAGE_CODE = stripComments(PAGE);
 const BAR_CODE = stripComments(BAR);
 const PILLS_CODE = stripComments(PILLS);
+const DIALOG_CODE = stripComments(DIALOG);
+const ALL_ACTIONS_CODE = stripComments(ALL_ACTIONS);
 
 test("筛选：五段（运行中与排队中拆开）来自纯函数模块，选中态走 aria-pressed，状态留在页面本地", () => {
   assert.match(PAGE_CODE, /from "@\/lib\/jobs-filter\.mjs"/);
@@ -42,23 +46,14 @@ test("筛选：五段（运行中与排队中拆开）来自纯函数模块，�
   assert.doesNotMatch(PAGE_CODE, /useSearchParams|router\.replace/);
 });
 
-test("旧失败剔除：合并排序后先过 filterSupersededFailures，计数与列表同读这一份", () => {
-  // 失败后重试成功的旧台账行仍是 error，不剔掉会赖在失败段并被重复派发。
-  assert.match(PAGE_CODE, /filterSupersededFailures\(\s*\[\.\.\.jobs, \.\.\.ledgerOnlyJobs\]/);
-  // 剔除必须在 jobFilterCounts / filterJobsByBucket 之前，否则四段计数与列表各说各话。
-  const drop = PAGE_CODE.indexOf("filterSupersededFailures(");
+test("列表合并：/jobs 与侧栏共用 mergeWorkerList（旧失败剔除 + 职位链接去重），合并早于计数与分段过滤", () => {
+  // 纯函数内部顺序与口径由 jobs-filter.test.mjs 锁定；这里守两处页面读同一份结果。
+  assert.match(PAGE_CODE, /mergeWorkerList\(jobs, ledgerOnlyJobs\)/);
+  assert.match(PILLS_CODE, /mergeWorkerList\(jobs, ledgerOnlyJobs\)/);
+  const merge = PAGE_CODE.indexOf("mergeWorkerList(");
   const count = PAGE_CODE.indexOf("jobFilterCounts(merged)");
   const buckets = PAGE_CODE.indexOf("filterJobsByBucket(merged, bucket)");
-  assert.ok(drop > 0 && count > drop && buckets > drop, "剔除顺序必须早于计数与分段过滤");
-});
-
-test("职位链接去重：同一链接只留最新一张，去重同样早于计数与分段过滤", () => {
-  assert.match(PAGE_CODE, /from "@\/lib\/jobs-filter\.mjs"/);
-  assert.match(PAGE_CODE, /filterDuplicatePostingLinks\(/);
-  const dedupe = PAGE_CODE.indexOf("filterDuplicatePostingLinks(");
-  const drop = PAGE_CODE.indexOf("filterSupersededFailures(");
-  const count = PAGE_CODE.indexOf("jobFilterCounts(merged)");
-  assert.ok(dedupe > 0 && dedupe < drop && count > drop, "去重必须包住旧失败剔除，并早于计数");
+  assert.ok(merge > 0 && count > merge && buckets > merge, "合并必须早于计数与分段过滤");
 });
 
 test("批量条：常显挂载，可勾选集合复用 retryableJobIds / stoppableJobIds / actionableJobIds", () => {
@@ -106,20 +101,52 @@ test("派发后：清空选择与锚点，并给一次性回执（停止 / 重�
   assert.match(BAR_CODE, /t\(receipt\.kind === "stop" \? "jobs\.batchStopReceipt" : "jobs\.batchRetryReceipt", \{ n: receipt\.n \}\)/);
 });
 
-test("二次确认：内嵌弹窗，不用 window.confirm，文案不承诺「全部从头重跑」", () => {
-  assert.match(BAR_CODE, /t\("jobs\.batchRetryConfirmTitle", \{ n: pickedRetry\.length \}\)/);
+test("二次确认：共用内嵌弹窗，不用 window.confirm，文案不承诺「全部从头重跑」", () => {
+  assert.match(BAR_CODE, /<WorkerBatchConfirmDialog/);
+  assert.match(BAR_CODE, /scope: "selected"/);
+  assert.match(DIALOG_CODE, /<div className="fixed inset-0 z-50/);
+  assert.match(DIALOG_CODE, /t\(all \? "jobs\.batchRetryAllConfirmTitle" : "jobs\.batchRetryConfirmTitle", \{ n \}\)/);
   assert.doesNotMatch(BAR_CODE, /window\.confirm/);
-  assert.doesNotMatch(BAR_CODE, /jobs\.retryConfirmBody/, "整批重跑是 ADR-0095 之前的旧语义，不能用作批量重试文案");
+  assert.doesNotMatch(DIALOG_CODE, /window\.confirm/);
+  assert.doesNotMatch(DIALOG_CODE, /jobs\.retryConfirmBody/, "整批重跑是 ADR-0095 之前的旧语义，不能用作批量重试文案");
 });
 
-test("批量停止：二次确认按运行中 / 排队中分别说明后果，确认后逐张停", () => {
-  assert.match(BAR_CODE, /t\("jobs\.batchStopConfirmTitle", \{ n: pickedStop\.length \}\)/);
-  assert.match(BAR_CODE, /t\("jobs\.batchStopQueuedConfirmTitle", \{ n: pickedStop\.length \}\)/);
-  assert.match(BAR_CODE, /t\("jobs\.batchStopMixedConfirmBody", \{ running: runningCount, queued: queuedCount \}\)/);
-  assert.match(BAR_CODE, /t\("jobs\.batchStopQueuedConfirmBody"\)/);
-  assert.match(BAR_CODE, /t\("jobs\.batchStopConfirmConfirm", \{ n: pickedStop\.length \}\)/);
-  assert.match(BAR_CODE, /t\("jobs\.batchStopQueuedConfirmConfirm", \{ n: pickedStop\.length \}\)/);
+test("批量停止：二次确认按运行中 / 排队中分别说明后果，所选与全部共用一套", () => {
+  assert.match(DIALOG_CODE, /jobs\.batchStopConfirmTitle/);
+  assert.match(DIALOG_CODE, /jobs\.batchStopQueuedConfirmTitle/);
+  assert.match(DIALOG_CODE, /jobs\.batchStopAllConfirmTitle/);
+  assert.match(DIALOG_CODE, /jobs\.batchStopAllQueuedConfirmTitle/);
+  assert.match(DIALOG_CODE, /jobs\.batchStopMixedConfirmBody", \{ running, queued \}/);
+  assert.match(DIALOG_CODE, /jobs\.batchStopQueuedConfirmBody/);
+  assert.match(DIALOG_CODE, /jobs\.batchStopConfirmConfirm", \{ n \}/);
+  assert.match(DIALOG_CODE, /jobs\.batchStopQueuedConfirmConfirm", \{ n \}/);
   assert.match(BAR_CODE, /onStop\(pickedStop\)/);
+});
+
+test("页内全部动作：筛选行右侧挂 WorkerAllActionButtons，作用于当前视图并走共用确认弹窗", () => {
+  assert.match(PAGE_CODE, /<WorkerAllActionButtons[\s\S]{0,160}jobs=\{visible\}[\s\S]{0,120}variant="page"/);
+  assert.match(PAGE_CODE, /<WorkerBatchConfirmDialog[\s\S]{0,160}request=\{allConfirmRequest\}/);
+  assert.match(PAGE_CODE, /scope: "all"/);
+  // 确认时按当前可见视图重新取目标，复用既有逐张派发 / 停止路径。
+  assert.match(PAGE_CODE, /stoppableJobIds\(visible\)/);
+  assert.match(PAGE_CODE, /retrySelected\(retryableJobIds\(visible\)\)/);
+  // 按钮计数与目标集合复用纯函数的唯一判定。
+  assert.match(ALL_ACTIONS_CODE, /stoppableJobIds\(jobs\)/);
+  assert.match(ALL_ACTIONS_CODE, /retryableJobIds\(jobs\)/);
+  assert.match(ALL_ACTIONS_CODE, /jobs\.batchStopAll", \{ n: stoppable\.length \}/);
+  assert.match(ALL_ACTIONS_CODE, /jobs\.batchRetryAll", \{ n: retryable\.length \}/);
+});
+
+test("侧栏全部动作：托盘按合并后的全列表计数与派发，确认后逐张复用 retryJob / cancelJob", () => {
+  assert.match(PILLS_CODE, /pickTrayJobs\(merged, \[\]/);
+  assert.match(PILLS_CODE, /<WorkerAllActionButtons[\s\S]{0,160}jobs=\{merged\}[\s\S]{0,120}variant="tray"/);
+  assert.match(PILLS_CODE, /<WorkerBatchConfirmDialog/);
+  assert.match(PILLS_CODE, /scope: "all"/);
+  assert.match(PILLS_CODE, /for \(const job of targets\) \{[\s\S]{0,160}cancelJob\(job\.id\)[\s\S]{0,80}retryJob\(job\)/);
+  // 侧栏空间紧：无对应可操作卡时该按钮不渲染，两者都无时整行不渲染。
+  assert.match(ALL_ACTIONS_CODE, /if \(variant === "tray"\) \{[\s\S]{0,120}if \(stoppable\.length === 0 && retryable\.length === 0\) return null;/);
+  assert.match(ALL_ACTIONS_CODE, /jobs\.trayStopAll", \{ n: stoppable\.length \}/);
+  assert.match(ALL_ACTIONS_CODE, /jobs\.trayRetryAll", \{ n: retryable\.length \}/);
 });
 
 test("Shift 连选：区间交给纯函数算，Shift 分支只加不减", () => {
@@ -195,6 +222,22 @@ test("i18n：ADR-0103 修订 4 新增键在 en/zh 两份字典各有一处", () 
     "jobs.batchStopConfirmConfirm",
     "jobs.batchStopQueuedConfirmConfirm",
     "jobs.batchStopReceipt",
+    // ADR-0103 修订 6：页内与侧栏的「全部停止 / 全部重试」。
+    "jobs.batchStopAll",
+    "jobs.batchRetryAll",
+    "jobs.batchStopAllTitle",
+    "jobs.batchStopAllNone",
+    "jobs.batchRetryAllTitle",
+    "jobs.batchRetryAllNone",
+    "jobs.batchStopAllConfirmTitle",
+    "jobs.batchStopAllQueuedConfirmTitle",
+    "jobs.batchStopAllConfirmCancel",
+    "jobs.batchRetryAllConfirmTitle",
+    "jobs.batchRetryAllConfirmConfirm",
+    "jobs.trayStopAll",
+    "jobs.trayRetryAll",
+    "jobs.trayStopAllTitle",
+    "jobs.trayRetryAllTitle",
   ]) {
     const hits = DICT.match(new RegExp(`"${key}":`, "g")) ?? [];
     assert.equal(hits.length, 2, `${key} 必须在 en/zh 两份字典各有一处`);

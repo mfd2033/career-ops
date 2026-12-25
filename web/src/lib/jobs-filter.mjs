@@ -340,3 +340,24 @@ export function filterDuplicatePostingLinks(jobs) {
   if (stale.size === 0) return list;
   return list.filter((job) => !stale.has(String(job?.id)));
 }
+
+/**
+ * 工作器列表的合并入口（/jobs 页与侧栏托盘共用）：本地卡 + 台账卡按
+ * `listAnchorAt ?? startedAt` 倒序排列，再剔除被后续尝试覆盖的旧失败
+ * （修订 2），最后按职位链接去重（修订 3）。两处读同一份结果，页头计数、
+ * 筛选视图与侧栏「全部重试 / 全部停止」的计数和目标集合不会各算一份。
+ * @param {Array<Record<string, unknown>>} jobs 本地卡 + 池源投影
+ * @param {Array<Record<string, unknown>>} ledgerOnlyJobs 纯台账卡
+ * @returns {Array<Record<string, unknown>>}
+ */
+export function mergeWorkerList(jobs, ledgerOnlyJobs) {
+  const local = Array.isArray(jobs) ? jobs : [];
+  const ledger = Array.isArray(ledgerOnlyJobs) ? ledgerOnlyJobs : [];
+  return filterDuplicatePostingLinks(
+    filterSupersededFailures(
+      [...local, ...ledger].sort(
+        (a, b) => (b?.listAnchorAt ?? b?.startedAt ?? 0) - (a?.listAnchorAt ?? a?.startedAt ?? 0),
+      ),
+    ),
+  );
+}

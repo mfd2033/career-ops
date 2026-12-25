@@ -5,15 +5,19 @@ import { usePathname } from "next/navigation";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { History } from "lucide-react";
-import { useJobs } from "@/components/jobs/job-store";
+import { useJobs, type Job } from "@/components/jobs/job-store";
 import { WorkerCard, pillTone, TONE } from "@/components/jobs/worker-card";
 import { RetryJobButton } from "@/components/jobs/retry-job-button";
 import { StopJobButton } from "@/components/jobs/stop-job-button";
 import { RemoveJobButton } from "@/components/jobs/remove-job-button";
 import { CliSessionButton } from "@/components/jobs/cli-session-button";
 import { WorkerEtaSummary } from "@/components/jobs/worker-eta";
+import { WorkerAllActionButtons } from "@/components/jobs/worker-all-actions";
+import { WorkerBatchConfirmDialog, type WorkerBatchConfirmRequest } from "@/components/jobs/worker-batch-confirm-dialog";
 import { pickTrayJobs } from "@/lib/tray-jobs.mjs";
-import { isJobActive } from "@/lib/job-stop.mjs";
+import { mergeWorkerList } from "@/lib/jobs-filter.mjs";
+import { canRetryJob } from "@/lib/job-retry.mjs";
+import { canStopJob, isJobActive } from "@/lib/job-stop.mjs";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
 
@@ -29,9 +33,17 @@ const TRAY_LIMIT = 6;
 const LIST_GAP = 6;
 
 export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) {
-  const { jobs, ledgerOnlyJobs, clearFinished } = useJobs();
+  const { jobs, ledgerOnlyJobs, clearFinished, retryJob, cancelJob } = useJobs();
   const pathname = usePathname();
   const { t } = useI18n();
+
+  // 托盘与 /jobs「全部」读同一份合并去重结果（`mergeWorkerList`，ADR-0103 修订 2/3/6）：
+  // 旧失败被后续尝试覆盖、同一职位链接只留最新。展示、计数与侧栏「全部」动作
+  // 共用这一份，避免「托盘里看得到一张、全部重试却不包含它」的错位。
+  const merged = useMemo(
+    () => mergeWorkerList(jobs, ledgerOnlyJobs) as Job[],
+    [jobs, ledgerOnlyJobs],
+  );
 
   // 托盘合并纯台账卡：跨页签/扩展发起的终态任务以前只活在 /jobs 主列表，
   // 托盘彻底看不见。名额分配（进行中永不截断，终态新者优先填）在
@@ -39,13 +51,15 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
   // fitToHeight 时先取全量（limit 传 Infinity），再由高度测量裁到能放下的张数；
   // 裁切只动终态卡，进行中卡永远保留（pickTrayJobs 规则 + 下方 activeCount 下限）。
   const full = useMemo(
-    () => pickTrayJobs(jobs, ledgerOnlyJobs, fitToHeight ? Number.MAX_SAFE_INTEGER : TRAY_LIMIT),
-    [jobs, ledgerOnlyJobs, fitToHeight],
+    () => pickTrayJobs(merged, [], fitToHeight ? Number.MAX_SAFE_INTEGER : TRAY_LIMIT),
+    [merged, fitToHeight],
   );
 
   const listRef = useRef<HTMLUListElement>(null);
   const ghostRef = useRef<HTMLUListElement>(null);
   const [fit, setFit] = useState(TRAY_LIMIT);
+  // 侧栏「全部停止 / 全部重试」的待确认类型（ADR-0103 修订 6）；null = 无弹窗。
+  const [confirmKind, setConfirmKind] = useState<"stop" | "retry" | null>(null);
 
   // 按可用高度重算可完整显示的张数：量 ghost 里每张真实高度累加，
   // 直到超出可见列表 clientHeight。是否保留进行中卡的下限在渲染处（visibleCount）处理。
@@ -94,6 +108,25 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
   }, [fitToHeight, recompute]);
 
   if (full.length === 0) return null;
+  // 侧栏「全部」按整个合并后列表取目标（不是托盘当前可见的几张）；确认弹窗
+  // 打开期间卡片可能自行终结，渲染与确认时都按最新 merged 重新求交集。
+  const confirmTargets = confirmKind
+    ? merged.filter(confirmKind === "stop" ? canStopJob : canRetryJob)
+    : [];
+  const confirmRequest: WorkerBatchConfirmRequest | null =
+    confirmKind && confirmTargets.length > 0
+      ? { kind: confirmKind, scope: "all", targets: confirmTargets }
+      : null;
+  const confirmAll = () => {
+    if (!confirmKind) return;
+    const kind = confirmKind;
+    setConfirmKind(null);
+    const targets = merged.filter(kind === "stop" ? canStopJob : canRetryJob);
+    for (const job of targets) {
+      if (kind === "stop") cancelJob(job.id);
+      else retryJob(job);
+    }
+  };
   // 进行中卡永不裁掉（activeCount 下限）。只要还有卡数据就不因“放得下几张”而卸载
   // 本区（否则 ResizeObserver 目标消失、fit 永久卡在 0，放大窗口也回不来）：头部
   // 与测量容器始终渲染，卡放不下时只是可见列表为空。
@@ -154,8 +187,8 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
       )}
     >
       <div className={cn("mb-2", fitToHeight && "shrink-0")}>
-        <div className="flex items-center gap-2 px-1">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-faint">{t("jobs.workers")}</span>
+        <div className="flex items-center gap-1.5 px-1">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-faint">{t("jobs.workers")}</span>
           {runningCount > 0 && <span className="text-[10px] tabular-nums text-brand">{t("jobs.running", { n: runningCount })}</span>}
           {runningCount > 0 && queuedCount > 0 && <span className="text-[10px] text-faint">·</span>}
           {queuedCount > 0 && <span className="text-[10px] tabular-nums text-faint">{t("jobs.queuedCount", { n: queuedCount })}</span>}
@@ -168,7 +201,12 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
             </button>
           )}
         </div>
-        <WorkerEtaSummary jobs={jobs} variant="tray" />
+        <WorkerEtaSummary jobs={merged} variant="tray" />
+        <WorkerAllActionButtons
+          jobs={merged}
+          variant="tray"
+          onRequest={(request) => setConfirmKind(request.kind)}
+        />
       </div>
       {fitToHeight ? (
         // 相对容器里：可见列表 flex-1 min-h-0 拿到确切可用高度。
@@ -205,6 +243,11 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
       ) : (
         <ul className="space-y-1.5">{tray.map(renderItem)}</ul>
       )}
+      <WorkerBatchConfirmDialog
+        request={confirmRequest}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={confirmAll}
+      />
     </div>
   );
 }
