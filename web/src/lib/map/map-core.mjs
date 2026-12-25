@@ -989,9 +989,14 @@ export function countByLayer(jobs, filters) {
  * 低缩放级别的简单网格聚合：同一网格内的点位合并成一个聚合点，放大后自动散开。
  * 入参点位形如 { id, layer, destination:{lng,lat}, ... }；返回 single / cluster 混合数组。
  */
-export function clusterPoints(items, zoom) {
+/** 聚合网格边长（度）。缩放只在跨档时改变网格，同一档内不需要重建点位。 */
+export function clusterGrid(zoom) {
   const z = Number(zoom) || 0;
-  const grid = z >= 15 ? 0 : z >= 13 ? 0.02 : z >= 12 ? 0.06 : z >= 11 ? 0.15 : z >= 10 ? 0.4 : 1.2;
+  return z >= 15 ? 0 : z >= 13 ? 0.02 : z >= 12 ? 0.06 : z >= 11 ? 0.15 : z >= 10 ? 0.4 : 1.2;
+}
+
+export function clusterPoints(items, zoom) {
+  const grid = clusterGrid(zoom);
   const list = (Array.isArray(items) ? items : []).filter((p) => p && p.destination);
   if (!grid) {
     return list.map((p) => ({

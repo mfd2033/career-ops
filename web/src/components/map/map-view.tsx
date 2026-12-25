@@ -41,6 +41,7 @@ import {
   WINDOW_DAYS,
   buildListRows,
   cityFromLocation,
+  clusterGrid,
   clusterPoints,
   countByLayer,
   expandVariants,
@@ -231,6 +232,9 @@ const DEFAULT_CENTER: [number, number] = [113.6254, 34.7466];
 // 命中并发/QPS 限制（10019/10021/CUQPS）时退避重试，不直接打断批次。
 const AMAP_MIN_GAP_MS = 400;
 const AMAP_QPS_RETRIES = 4;
+// 缩放停稳后重建聚合点的延迟：覆盖高德 wheel 事件到 zoomend 的动画延迟，
+// 连续滚轮期间不重建，停手约 250ms 后一次性更新聚合。
+const MARKER_RESYNC_DELAY_MS = 250;
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -401,7 +405,6 @@ export function MapView() {
   const [mapLoadError, setMapLoadError] = useState("");
   const [sdkRetryTick, setSdkRetryTick] = useState(0);
   const [amapReady, setAmapReady] = useState(false);
-  const [zoomTick, setZoomTick] = useState(12);
 
   const [layers, setLayers] = useState({ new: true, evaluated: true, applied: true });
   const [duration, setDuration] = useState(0);
@@ -453,6 +456,10 @@ export function MapView() {
   const mapElRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<any>(null);
   const markersRef = useRef<any[]>([]);
+  const markerZoomRef = useRef(12);
+  const markerZoomBucketRef = useRef(clusterGrid(12));
+  const markerResyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncMarkersRef = useRef<() => void>(() => {});
   const userMarkerRef = useRef<any>(null);
   const selectedVariantRef = useRef<string | null>(null);
   selectedVariantRef.current = selectedVariantId;
@@ -1074,6 +1081,20 @@ export function MapView() {
   useEffect(() => {
     if (!config?.configured || mapLoadError) return;
     let cancelled = false;
+    let onMapWheel: ((ev: WheelEvent) => void) | null = null;
+    const cancelMarkerResync = () => {
+      if (markerResyncTimerRef.current) {
+        clearTimeout(markerResyncTimerRef.current);
+        markerResyncTimerRef.current = null;
+      }
+    };
+    const scheduleMarkerResync = () => {
+      cancelMarkerResync();
+      markerResyncTimerRef.current = setTimeout(() => {
+        markerResyncTimerRef.current = null;
+        syncMarkersRef.current();
+      }, MARKER_RESYNC_DELAY_MS);
+    };
     setAmapReady(false);
     loadAmapSdk(config.jsKey, config.securityCode)
       .then((AMap) => {
@@ -1088,6 +1109,9 @@ export function MapView() {
         }
         markersRef.current = [];
         userMarkerRef.current = null;
+        markerZoomRef.current = 12;
+        markerZoomBucketRef.current = clusterGrid(12);
+        cancelMarkerResync();
         const o = originRef.current;
         const map = new AMap.Map(mapElRef.current, {
           zoom: 12,
@@ -1098,8 +1122,23 @@ export function MapView() {
         });
         mapRef.current = map;
         map.on("zoomend", () => {
-          try { setZoomTick(map.getZoom()); } catch { /* ignore */ }
+          try {
+            const zoom = Number(map.getZoom()) || 12;
+            markerZoomRef.current = zoom;
+            const bucket = clusterGrid(zoom);
+            if (bucket === markerZoomBucketRef.current) return;
+            markerZoomBucketRef.current = bucket;
+            // 等缩放停稳后只重建一次聚合点，避免滚轮连续缩放时每帧拆装标记。
+            scheduleMarkerResync();
+          } catch { /* ignore */ }
         });
+        // 滚轮还在持续输入时继续后推聚合重建，保证缩放过程不掉帧。
+        // 高德会在内层截断 wheel 冒泡，改在 window 捕获阶段按地图范围过滤。
+        const mapEl = mapElRef.current;
+        onMapWheel = (ev: WheelEvent) => {
+          if (markerResyncTimerRef.current && mapEl.contains(ev.target as Node)) scheduleMarkerResync();
+        };
+        window.addEventListener("wheel", onMapWheel, { passive: true, capture: true });
         map.on("click", (e: any) => {
           const lng = Number(e?.lnglat?.getLng?.());
           const lat = Number(e?.lnglat?.getLat?.());
@@ -1120,6 +1159,8 @@ export function MapView() {
     return () => {
       cancelled = true;
       setAmapReady(false);
+      cancelMarkerResync();
+      if (onMapWheel) window.removeEventListener("wheel", onMapWheel, { capture: true });
       if (mapRef.current) {
         try { mapRef.current.destroy(); } catch { /* ignore */ }
         mapRef.current = null;
@@ -1167,7 +1208,7 @@ export function MapView() {
     userMarkerRef.current = marker;
   }, [amapReady, origin?.lng, origin?.lat]);
 
-  // 岗位标记与聚合：只在点位集合 / 选中项 / 缩放变化时重建；驾车时长逐条返回不触发重建，
+  // 岗位标记与聚合：只在点位集合 / 选中项 / 缩放跨档后重建；驾车时长逐条返回不触发重建，
   // 避免几十次全量拆装标记。
   const markerItemsRef = useRef<Variant[]>([]);
   markerItemsRef.current = mapVariants;
@@ -1178,57 +1219,6 @@ export function MapView() {
         .join("|"),
     [mapVariants],
   );
-  useEffect(() => {
-    const map = mapRef.current;
-    const AMap = (window as unknown as { AMap?: any }).AMap;
-    if (!map || !amapReady || !AMap) return;
-    for (const m of markersRef.current) {
-      try { map.remove(m); } catch { /* ignore */ }
-    }
-    markersRef.current = [];
-    const clusters = clusterPoints(markerItemsRef.current, zoomTick) as any[];
-    for (const c of clusters) {
-      if (c.type === "cluster") {
-        const el = document.createElement("button");
-        el.type = "button";
-        el.className = "mp-cluster";
-        el.dataset.kind = c.layer;
-        el.textContent = String(c.count);
-        el.setAttribute("aria-label", `该区域有 ${c.count} 个岗位，点击放大`);
-        el.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          try {
-            const nextZoom = Math.min(16, (map.getZoom() || 12) + 2);
-            map.setZoomAndCenter(nextZoom, [c.lng, c.lat]);
-          } catch { /* ignore */ }
-        });
-        const marker = new AMap.Marker({ position: [c.lng, c.lat], content: el, anchor: "center", zIndex: 120 });
-        try { map.add(marker); } catch { /* ignore */ }
-        markersRef.current.push(marker);
-        continue;
-      }
-      const v = c.item as Variant;
-      const selected = selectedVariantRef.current === v.id;
-      const el = document.createElement("button");
-      el.type = "button";
-      el.className = `mp-marker${selected ? " is-selected" : ""}${v.layer === "applied" || v.layer === "evaluated" ? ` ${statusClass(v.status)}` : ""}`;
-      el.dataset.kind = v.layer;
-      el.title = `${v.company || "未知公司"} · ${v.role} · ${v.location}`;
-      el.setAttribute("aria-label", `${v.company || "未知公司"}，${v.role}，${v.location}`);
-      const tip = selected
-        ? `<span class="mp-pin-tip">${escapeHtml(v.company || v.role)} · ${escapeHtml(v.location)}</span>`
-        : "";
-      el.innerHTML = `<span class="mp-pin"></span>${tip}`;
-      el.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        handleSelectMarkerRef.current(v);
-      });
-      const marker = new AMap.Marker({ position: [c.lng, c.lat], content: el, anchor: "bottom-center", zIndex: selected ? 140 : 100 });
-      try { map.add(marker); } catch { /* ignore */ }
-      markersRef.current.push(marker);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [amapReady, markerSig, selectedVariantId, zoomTick]);
 
   /* ── 交互：选中、筛选、卡片操作 ─────────────────────────────────────── */
   const handleSelectRow = useCallback(
@@ -1255,6 +1245,78 @@ export function MapView() {
   );
   const handleSelectMarkerRef = useRef(handleSelectMarker);
   handleSelectMarkerRef.current = handleSelectMarker;
+
+  // 聚合点位直接走命令式重建，既不触发整页 React 重渲染，也能在缩放跨档后批量替换标记。
+  const syncMarkers = useCallback(() => {
+    const map = mapRef.current;
+    const AMap = (window as unknown as { AMap?: any }).AMap;
+    if (!map || !AMap) return;
+    const oldMarkers = markersRef.current;
+    markersRef.current = [];
+    if (oldMarkers.length) {
+      try {
+        map.remove(oldMarkers);
+      } catch {
+        for (const m of oldMarkers) {
+          try { map.remove(m); } catch { /* ignore */ }
+        }
+      }
+    }
+    const clusters = clusterPoints(markerItemsRef.current, markerZoomRef.current) as any[];
+    const nextMarkers: any[] = [];
+    for (const c of clusters) {
+      if (c.type === "cluster") {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = "mp-cluster";
+        el.dataset.kind = c.layer;
+        el.textContent = String(c.count);
+        el.setAttribute("aria-label", `该区域有 ${c.count} 个岗位，点击放大`);
+        el.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          try {
+            const nextZoom = Math.min(16, (map.getZoom() || 12) + 2);
+            map.setZoomAndCenter(nextZoom, [c.lng, c.lat]);
+          } catch { /* ignore */ }
+        });
+        nextMarkers.push(new AMap.Marker({ position: [c.lng, c.lat], content: el, anchor: "center", zIndex: 120 }));
+        continue;
+      }
+      const v = c.item as Variant;
+      const selected = selectedVariantRef.current === v.id;
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = `mp-marker${selected ? " is-selected" : ""}${v.layer === "applied" || v.layer === "evaluated" ? ` ${statusClass(v.status)}` : ""}`;
+      el.dataset.kind = v.layer;
+      el.title = `${v.company || "未知公司"} · ${v.role} · ${v.location}`;
+      el.setAttribute("aria-label", `${v.company || "未知公司"}，${v.role}，${v.location}`);
+      const tip = selected
+        ? `<span class="mp-pin-tip">${escapeHtml(v.company || v.role)} · ${escapeHtml(v.location)}</span>`
+        : "";
+      el.innerHTML = `<span class="mp-pin"></span>${tip}`;
+      el.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        handleSelectMarkerRef.current(v);
+      });
+      nextMarkers.push(new AMap.Marker({ position: [c.lng, c.lat], content: el, anchor: "bottom-center", zIndex: selected ? 140 : 100 }));
+    }
+    if (nextMarkers.length) {
+      try {
+        map.add(nextMarkers);
+      } catch {
+        for (const m of nextMarkers) {
+          try { map.add(m); } catch { /* ignore */ }
+        }
+      }
+    }
+    markersRef.current = nextMarkers;
+  }, []);
+  syncMarkersRef.current = syncMarkers;
+
+  useEffect(() => {
+    if (!amapReady) return;
+    syncMarkersRef.current();
+  }, [amapReady, markerSig, selectedVariantId]);
 
   const removeJobLocally = useCallback((job: MapJob) => {
     setJobs((prev) => prev.filter((j) => j.id !== job.id));

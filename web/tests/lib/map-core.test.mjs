@@ -36,6 +36,7 @@ import {
   poiEntryMatchesKey,
   postedDaysAgo,
   clusterPoints,
+  clusterGrid,
   normalizeMapLayer,
   mapLayerForStatus,
   normalizeReportId,
@@ -565,6 +566,16 @@ test("详细地址优先：公司旧 POI 命中时仍先解析地址，不被相
     }),
     "found",
   );
+});
+
+test("clusterGrid 同一档内缩放网格不变，跨档才变化", () => {
+  assert.equal(clusterGrid(12), clusterGrid(12.4));
+  assert.equal(clusterGrid(12.6), clusterGrid(12.9));
+  assert.equal(clusterGrid(13.1), clusterGrid(14.9));
+  assert.notEqual(clusterGrid(12.9), clusterGrid(13.1));
+  assert.notEqual(clusterGrid(14.9), clusterGrid(15));
+  assert.equal(clusterGrid(15), 0);
+  assert.equal(clusterGrid(9), clusterGrid(5));
 });
 
 test("clusterPoints 低缩放聚合、放大后散开", () => {
