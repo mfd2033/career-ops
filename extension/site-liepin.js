@@ -618,6 +618,70 @@
     });
   }
 
+  /** 猎聘 job-preview 若带职位状态：优先识别；识别不到返回 null 走详情页兜底。 */
+  function liepinOfflineFromJob(job) {
+    if (!job || typeof job !== "object") return null;
+    const text = [job.jobStatusDesc, job.positionStatusDesc, job.jobStateDesc]
+      .filter((v) => v != null && v !== "")
+      .join(" ");
+    if (text) {
+      if (/下线|关闭|暂停|停止招聘|失效|过期/.test(text)) return true;
+      if (/在线|招聘中|发布中|正常/.test(text)) return false;
+    }
+    if (job.offline === true || job.isOffline === true || job.jobOffline === true) return true;
+    if (job.offline === false || job.isOffline === false || job.jobOffline === false) return false;
+    if (job.jobLimit != null && job.jobLimit !== "") {
+      if (Number(job.jobLimit) === 1) return true;
+      if (Number(job.jobLimit) === 0) return false;
+    }
+    for (const k of ["jobStatus", "positionStatus", "jobState"]) {
+      const raw = job[k];
+      if (raw == null || raw === "") continue;
+      const s = String(raw);
+      if (/下线|关闭|暂停|停止招聘|失效|过期/.test(s)) return true;
+      if (/在线|招聘中|发布中|正常/.test(s)) return false;
+    }
+    return null;
+  }
+
+  function checkJobOfflineByUrl(url) {
+    if (!C || typeof C.sendMsg !== "function" || !url) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      C.sendMsg({ type: "check-job-offline", url }, (res) => {
+        resolve(!!(res && res.ok && res.offline === true));
+      });
+    });
+  }
+
+  async function checkMsgJobOffline(key, res) {
+    let parsed = null;
+    try {
+      parsed = typeof key === "string" ? JSON.parse(key) : key;
+    } catch {
+      parsed = null;
+    }
+    const toImId = parsed && parsed.toImId ? String(parsed.toImId).trim() : "";
+    if (toImId && C && typeof C.sendMsg === "function") {
+      const job = await new Promise((resolve) => {
+        C.sendMsg({ type: "liepin-contact-jobs", oppositeImId: toImId }, (r) => {
+          resolve(r && r.ok ? r.job : null);
+        });
+      });
+      const hint = liepinOfflineFromJob(job);
+      if (hint != null) return hint;
+    }
+    return checkJobOfflineByUrl(res && res.url);
+  }
+
+  function msgListBulkMount() {
+    if (typeof document === "undefined") return null;
+    const row = document.querySelector(LP_MSG_LIST_SELECTOR);
+    if (!row || !row.parentNode) return null;
+    const list = row.parentNode;
+    if (list.parentNode) return { parent: list.parentNode, before: list };
+    return { parent: list, before: row };
+  }
+
   const LIEPIN_SITE = {
     hostMatch: /(^|\.)liepin\.com$/i,
     source: "liepin",
@@ -659,8 +723,10 @@
     msgListRowKey,
     msgListMount,
     prepareMsgListRow,
+    msgListBulkMount,
     msgFocusColor: "#ff6a00",
     resolveMsgListJob,
+    checkMsgJobOffline,
   };
 
   // 浏览器环境: 交给 core 启动站点注入; 非浏览器(node 单元测试)只导出纯函数,
@@ -671,7 +737,7 @@
         LIEPIN_SITE, isDetailPath, cardIsList, cardUrl, cardMeta, extractDetailJd, extractPosterName, parseDetailHtml,
         extractWorkLocationFromText, extractLocationFromRoot,
         findNextPageBtn, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates,
-        findToImId, parseTlgExtId, msgListRowKey,
+        findToImId, parseTlgExtId, msgListRowKey, liepinOfflineFromJob,
       };
     }
     return;

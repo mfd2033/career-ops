@@ -1020,6 +1020,71 @@
     return { url, company: entry.companyName || "", title: entry.jobTitle || "" };
   }
 
+  /** 智联会话对象上的职位状态：详情页实测 jobStatus/positionStatus 3=在线、4=下线。 */
+  function zhaopinOfflineFromSession(entry) {
+    if (!entry || typeof entry !== "object") return null;
+    const text = [entry.jobStatusDesc, entry.positionStatusDesc, entry.jobStateDesc]
+      .filter((v) => v != null && v !== "")
+      .join(" ");
+    if (text) {
+      if (/下线|关闭|暂停|停止招聘|失效|过期/.test(text)) return true;
+      if (/在线|招聘中|发布中|正常/.test(text)) return false;
+    }
+    if (entry.offline === true || entry.isOffline === true) return true;
+    if (entry.offline === false || entry.isOffline === false) return false;
+    for (const k of ["jobStatus", "positionStatus", "jobState"]) {
+      const raw = entry[k];
+      if (raw == null || raw === "") continue;
+      const n = Number(raw);
+      if (n === 4) return true;
+      if (n === 3) return false;
+      const s = String(raw);
+      if (/下线|关闭|暂停|停止招聘|失效|过期/.test(s)) return true;
+      if (/在线|招聘中|发布中|正常/.test(s)) return false;
+    }
+    return null;
+  }
+
+  function checkJobOfflineByUrl(url) {
+    if (!C || typeof C.sendMsg !== "function" || !url) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      C.sendMsg({ type: "check-job-offline", url }, (res) => {
+        resolve(!!(res && res.ok && res.offline === true));
+      });
+    });
+  }
+
+  async function checkMsgJobOffline(key, res) {
+    let parsed = null;
+    try {
+      parsed = typeof key === "string" ? JSON.parse(key) : key;
+    } catch {
+      parsed = null;
+    }
+    if (parsed && typeof parsed.index === "number" && parsed.index >= 0) {
+      let list = await getZpSessionList(false);
+      let entry = list.find((it) => it && it.index === parsed.index) || null;
+      if (!entry && !list.length) {
+        list = await getZpSessionList(true);
+        entry = list.find((it) => it && it.index === parsed.index) || null;
+      }
+      if (entry) {
+        const hint = zhaopinOfflineFromSession(entry);
+        if (hint != null) return hint;
+      }
+    }
+    return checkJobOfflineByUrl(res && res.url);
+  }
+
+  function msgListBulkMount() {
+    if (typeof document === "undefined") return null;
+    const list = document.querySelector(".im-session-list__virtual");
+    if (list && list.parentNode) return { parent: list.parentNode, before: list };
+    const row = document.querySelector(ZP_MSG_LIST_SELECTOR);
+    if (row && row.parentNode) return { parent: row.parentNode, before: row };
+    return null;
+  }
+
   const ZHAOPIN_SITE = {
     hostMatch: /(^|\.)zhaopin\.com$/i,
     source: "zhaopin",
@@ -1062,8 +1127,10 @@
     msgListRowKey,
     msgListMount,
     prepareMsgListRow,
+    msgListBulkMount,
     msgFocusColor: "#2b5cf6",
     resolveMsgListJob,
+    checkMsgJobOffline,
     // 详情页完整评估带 DOM 提取的 JD 全文+雇主名，绕开服务端 WebFetch
     // (智联拦截 WebFetch/Playwright，与 BOSS/猎聘同口径)。
     evaluateInlineJd: true,
@@ -1079,7 +1146,7 @@
         extractWorkLocationFromText, extractDetailLocation, extractLocationFromRoot,
         // url 缓存链路（缺缓存→补→重算），node 单测可直接驱动。
         getPositionList, refreshPositionList, ensureCardUrl, ensureUrlCache, setZpTransport,
-        chatPositionFromKey, jobNumberDetailUrl,
+        chatPositionFromKey, jobNumberDetailUrl, zhaopinOfflineFromSession,
       };
     }
     return;

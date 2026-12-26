@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-liepin.js")).href);
 // CJS 互操作: module.exports 对象即 default; 具名导出走 cjs-module-lexer 也能拿到。
-const { LIEPIN_SITE, isDetailPath, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates, findToImId, parseTlgExtId, msgListRowKey } = mod.default ?? mod;
+const { LIEPIN_SITE, isDetailPath, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates, findToImId, parseTlgExtId, msgListRowKey, liepinOfflineFromJob } = mod.default ?? mod;
 
 test("pickPosterName: 报告 1106 事故回归——「继续聊」聊天按钮不得被当成公司名", () => {
   // fixture 来自 2026-10-07 对 liepin.com/a/79396987.shtml 登录态 DOM 的真实探针：
@@ -207,4 +207,19 @@ test("liepinChatCandidates: 规范 URL 居首，并覆盖 /a /job/19 /job 候选
     "https://www.liepin.com/job/1979396987.shtml",
     "https://www.liepin.com/job/79396987.shtml",
   ]);
+});
+
+test("LIEPIN_SITE: 下线判定与全部评估挂载钩子已声明", () => {
+  assert.equal(typeof LIEPIN_SITE.checkMsgJobOffline, "function");
+  assert.equal(typeof LIEPIN_SITE.msgListBulkMount, "function");
+});
+
+test("liepinOfflineFromJob: jobLimit=1 / 状态文案判下线，未知返回 null", () => {
+  assert.equal(liepinOfflineFromJob({ jobLimit: 1 }), true);
+  assert.equal(liepinOfflineFromJob({ jobLimit: 0 }), false);
+  assert.equal(liepinOfflineFromJob({ jobStatusDesc: "该职位已暂停招聘" }), true);
+  assert.equal(liepinOfflineFromJob({ jobStatusDesc: "招聘中" }), false);
+  assert.equal(liepinOfflineFromJob({ offline: true }), true);
+  assert.equal(liepinOfflineFromJob({ jobStatus: 3 }), null);
+  assert.equal(liepinOfflineFromJob(null), null);
 });

@@ -211,6 +211,12 @@
   const BTN_EVAL_QUEUED_TEXT = "排队中…";
   // 消息会话列表未评估行的「评估」按钮底色，与列表卡同一颗绿，不新增色板。
   const MSG_EVAL_BTN_COLOR = "#00c68d";
+  // 已下线且未评估的行不显示「评估」，改为只读灰色胶囊。
+  const MSG_OFFLINE_TEXT = "职位已下线";
+  const MSG_OFFLINE_TITLE = "职位已下线，无法评估";
+  // 列表顶部「全部评估」按钮文案。
+  const MSG_BULK_TEXT = "全部评估";
+  const MSG_BULK_TITLE = "评估所有未下线且未评估的职位";
 
   /**
    * 卡片「评估」按钮的状态派生：与状态胶囊同源（/api/active-runs 快照 + 页内在飞）。
@@ -268,14 +274,16 @@
   //
   // 列表每行只在最后一条消息 / 预览行右侧放一项内容，比聊天头部更紧凑：
   //   • 已评估 → 只显示分数胶囊（点击开报告），列表不重复堆状态胶囊；
-  //   • 未评估 → 只显示「评估」按钮，评估中/排队中禁用并分别显示「评估中…」
-  //     「排队中…」，颜色沿用任务快照的蓝/灰，空闲用评估绿。
+  //   • 未评估 + 职位已下线 → 不显示「评估」按钮，改为只读「职位已下线」；
+  //   • 未评估 + 在线 → 只显示「评估」按钮，评估中/排队中禁用并分别显示
+  //     「评估中…」「排队中…」，颜色沿用任务快照的蓝/灰，空闲用评估绿。
   // 组合规则复用 cardChips / evalButtonState，DOM 侧只按这里的结论画一个按钮。
   function msgRowView(p = {}) {
     const hasFull = !!p.full;
     const chips = hasFull ? cardChips({ score: p.score || null }) : { status: null, score: null };
     const chip = chips.score;
-    const showEvalBtn = !hasFull;
+    const offline = !hasFull && !!p.offline;
+    const showEvalBtn = !hasFull && !offline;
     let btn = null;
     if (showEvalBtn) {
       const evalState = evalButtonState({ run: p.run || null, inFlight: !!p.inFlight });
@@ -289,7 +297,12 @@
         running: active === "running",
       };
     }
-    return { chip, showEvalBtn, btn };
+    return {
+      chip,
+      showEvalBtn,
+      btn,
+      offline: offline ? { text: MSG_OFFLINE_TEXT, title: MSG_OFFLINE_TITLE } : null,
+    };
   }
 
   /** 消息列表行动作的幂等指纹：内容没变就不重建按钮，避免 observer 死循环。 */
@@ -298,7 +311,31 @@
     const btn = view && view.btn
       ? `${view.btn.disabled ? 1 : 0}:${view.btn.text}:${view.btn.color}:${view.btn.running ? 1 : 0}`
       : "-";
-    return `${chip}|${btn}`;
+    const offline = view && view.offline ? `offline:${view.offline.text}` : "-";
+    return `${chip}|${btn}|${offline}`;
+  }
+
+  /**
+   * 消息列表顶部「全部评估」操作栏视图。
+   * 只要列表里还有「未下线且未评估」的行就显示；批量派发期间显示进度并禁用，
+   * 派发结束后若无剩余可评估行则隐藏。
+   * @param {{pending?: number, active?: boolean, total?: number, done?: number, preparing?: boolean}} [p]
+   */
+  function msgBulkView(p = {}) {
+    const pending = Number.isFinite(Number(p.pending)) ? Math.max(0, Math.floor(Number(p.pending))) : 0;
+    const active = !!p.active || !!p.preparing;
+    const total = Number.isFinite(Number(p.total)) ? Math.max(0, Math.floor(Number(p.total))) : 0;
+    const doneRaw = Number.isFinite(Number(p.done)) ? Math.max(0, Math.floor(Number(p.done))) : 0;
+    const done = total > 0 ? Math.min(doneRaw, total) : doneRaw;
+    const visible = active || pending > 0;
+    let text = MSG_BULK_TEXT;
+    if (active) text = total > 0 ? `评估中 ${done}/${total}…` : "评估中…";
+    return {
+      visible,
+      disabled: active,
+      text,
+      title: active ? "正在批量评估" : MSG_BULK_TITLE,
+    };
   }
 
   const api = {
@@ -307,6 +344,10 @@
     RUN_LINK_SUFFIX,
     EVAL_POLL_MAX_TRIES,
     MSG_EVAL_BTN_COLOR,
+    MSG_OFFLINE_TEXT,
+    MSG_OFFLINE_TITLE,
+    MSG_BULK_TEXT,
+    MSG_BULK_TITLE,
     isRunState,
     statusChip,
     scoreChip,
@@ -318,6 +359,7 @@
     chatBarView,
     msgRowView,
     msgRowFingerprint,
+    msgBulkView,
   };
 
   // content script（页面全局）：挂 self。

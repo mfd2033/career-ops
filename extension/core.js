@@ -1302,15 +1302,26 @@
   // 可选 prepareMsgListRow(row) 收缩预览文字省略、msgFocusColor 给焦点描边色。
   const MSG_ACTION_ATTR = "data-career-msg";
   const MSG_ACTION_CLASS = "career-msg-action";
+  const MSG_BULK_ATTR = "data-career-msg-bulk";
+  const MSG_BULK_CLASS = "career-msg-bulk";
   const MSG_CSS_ID = "career-ext-msg-css";
   const MSG_RESOLVE_RETRY_MS = 2000;
   const MSG_RESOLVE_RETRY_MAX_MS = 15000;
   const MSG_RESOLVE_SLOW_RETRY_MS = 60000;
+  const MSG_LIVENESS_TTL_MS = 10 * 60 * 1000;
+  const MSG_LIVENESS_CONCURRENCY = 4;
   const msgResolved = new Map(); // 行 key → { url, keys, company, title }
   const msgResolvePending = new Set();
   const msgResolveFailed = new Map(); // 行 key → { tries, at }
   const msgEvalInFlight = new Set(); // 消息列表派发的评估（归一 URL）
   const msgEvalKeys = new Set(); // 由消息列表发起：cardEvalPolls 收尾按列表口径
+  const msgLiveness = new Map(); // 归一 URL → { at, offline }
+  const msgLivenessPending = new Map(); // 归一 URL → Promise<boolean>
+  const msgLivenessQueue = [];
+  let msgLivenessActive = 0;
+  let msgBulkRun = null; // { keys:Set<归一 URL>, total, done }
+  let msgBulkPreparing = false;
+  let msgBulkEl = null;
   let msgResolveRetryTimer = null;
 
   function ensureMsgCss() {
@@ -1327,7 +1338,14 @@
       `.${MSG_ACTION_CLASS} .career-btn{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 10px;border:0;border-radius:6px;background:#00c68d;color:#fff;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.18);}` +
       `.${MSG_ACTION_CLASS} .career-btn:hover{filter:brightness(.95);}` +
       `.${MSG_ACTION_CLASS} .career-btn:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
-      `.${MSG_ACTION_CLASS} .career-btn[disabled]{cursor:default;filter:none;}`;
+      `.${MSG_ACTION_CLASS} .career-btn[disabled]{cursor:default;filter:none;}` +
+      `.${MSG_ACTION_CLASS} .career-offline{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 8px;border-radius:999px;background:#f2f3f5;color:#9aa1ab;font-family:system-ui,sans-serif;font-size:12px;line-height:1;white-space:nowrap;}` +
+      `.${MSG_BULK_CLASS}{flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:6px 12px;border-bottom:1px solid #f2f3f5;background:#fff;}` +
+      `.${MSG_BULK_CLASS}[hidden]{display:none;}` +
+      `.${MSG_BULK_CLASS} .career-bulk-btn{display:inline-flex;align-items:center;justify-content:center;height:24px;padding:0 12px;border:0;border-radius:6px;background:#00c68d;color:#fff;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.18);}` +
+      `.${MSG_BULK_CLASS} .career-bulk-btn:hover{filter:brightness(.95);}` +
+      `.${MSG_BULK_CLASS} .career-bulk-btn:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
+      `.${MSG_BULK_CLASS} .career-bulk-btn[disabled]{opacity:.68;cursor:default;filter:none;}`;
     (document.head || document.documentElement).appendChild(style);
   }
 
@@ -1421,6 +1439,14 @@
       action.appendChild(chipEl);
       return;
     }
+    if (view.offline) {
+      const offlineEl = document.createElement("span");
+      offlineEl.className = "career-offline";
+      offlineEl.textContent = view.offline.text;
+      offlineEl.title = view.offline.title || "";
+      action.appendChild(offlineEl);
+      return;
+    }
     if (view.btn) {
       const btnEl = document.createElement("button");
       btnEl.type = "button";
@@ -1435,7 +1461,7 @@
     }
   }
 
-  /** 消息列表行的「评估」：内联 JD 直传 + 复用卡片的多 URL 收尾轮询。 */
+  /** 消息列表行的「评估」点击：过同 URL 单飞闸门后派发。 */
   async function onMsgRowEval(ev, key, btn) {
     ev.preventDefault();
     ev.stopPropagation();
@@ -1457,6 +1483,29 @@
       if (gate.toast) showToast(gate.toast, true);
       return;
     }
+    await startMsgRowEval(key);
+  }
+
+  /** 实际派发一条消息列表评估：内联 JD 直传 + 复用卡片的多 URL 收尾轮询。 */
+  async function startMsgRowEval(key) {
+    const res = msgResolved.get(key);
+    if (!res) {
+      markMsgBulkDispatched(key);
+      return false;
+    }
+    const primaryKey = normalizeUrl(res.url);
+    if (!primaryKey) {
+      markMsgBulkDispatched(key);
+      return false;
+    }
+    if (
+      msgEvalInFlight.has(primaryKey) ||
+      cardEvalsInFlight.has(primaryKey) ||
+      chatEvalInFlight.has(primaryKey)
+    ) {
+      markMsgBulkDispatched(primaryKey);
+      return false;
+    }
     msgEvalInFlight.add(primaryKey);
     msgEvalKeys.add(primaryKey);
     renderMsgList();
@@ -1474,9 +1523,22 @@
         role: jd.title || res.title,
       });
       refreshActiveRuns();
+      return true;
     } catch (err) {
       fail(err && err.message ? err.message : String(err));
+      return false;
+    } finally {
+      markMsgBulkDispatched(primaryKey);
     }
+  }
+
+  /** 批量派发进度：按主键移除目标；全部派发完后收起进度态。 */
+  function markMsgBulkDispatched(key) {
+    if (!msgBulkRun || !key || !msgBulkRun.keys.has(key)) return;
+    msgBulkRun.keys.delete(key);
+    msgBulkRun.done = msgBulkRun.total - msgBulkRun.keys.size;
+    if (msgBulkRun.keys.size === 0) msgBulkRun = null;
+    if (!invalidated) renderMsgList();
   }
 
   /** 消息列表评估收尾：解锁按钮；列表场景不自动切走报告页，只提示结果。 */
@@ -1562,6 +1624,218 @@
       });
   }
 
+  // ---- 消息列表职位下线判定与「全部评估」------------------------------------
+
+  function msgLivenessKey(res) {
+    if (res && Array.isArray(res.keys) && res.keys.length) return res.keys[0];
+    return res && res.url ? normalizeUrl(res.url) : "";
+  }
+
+  function msgLivenessOffline(res) {
+    const key = msgLivenessKey(res);
+    if (!key) return false;
+    const hit = msgLiveness.get(key);
+    if (hit && Date.now() - hit.at < MSG_LIVENESS_TTL_MS) return hit.offline === true;
+    return false;
+  }
+
+  function pumpMsgLiveness() {
+    while (msgLivenessActive < MSG_LIVENESS_CONCURRENCY && msgLivenessQueue.length) {
+      const task = msgLivenessQueue.shift();
+      msgLivenessActive++;
+      Promise.resolve()
+        .then(() => site.checkMsgJobOffline(task.rowKey, task.res))
+        .then(
+          (v) => v === true,
+          () => false,
+        )
+        .then((offline) => {
+          msgLiveness.set(task.urlKey, { at: Date.now(), offline });
+          msgLivenessPending.delete(task.urlKey);
+          task.resolve(offline);
+          msgLivenessActive--;
+          pumpMsgLiveness();
+          if (!invalidated) renderMsgList();
+        });
+    }
+  }
+
+  function ensureMsgLiveness(rowKey, res) {
+    const urlKey = msgLivenessKey(res);
+    if (!urlKey) return Promise.resolve(false);
+    const hit = msgLiveness.get(urlKey);
+    if (hit && Date.now() - hit.at < MSG_LIVENESS_TTL_MS) return Promise.resolve(hit.offline === true);
+    const pending = msgLivenessPending.get(urlKey);
+    if (pending) return pending;
+    if (typeof site.checkMsgJobOffline !== "function") {
+      msgLiveness.set(urlKey, { at: Date.now(), offline: false });
+      return Promise.resolve(false);
+    }
+    let resolveOuter;
+    const promise = new Promise((resolve) => {
+      resolveOuter = resolve;
+    });
+    msgLivenessPending.set(urlKey, promise);
+    msgLivenessQueue.push({ urlKey, rowKey, res, resolve: resolveOuter });
+    pumpMsgLiveness();
+    return promise;
+  }
+
+  function ensureMsgBulkEl() {
+    if (msgBulkEl && msgBulkEl.parentNode) return msgBulkEl;
+    const el = document.createElement("div");
+    el.className = MSG_BULK_CLASS;
+    el.setAttribute(MSG_BULK_ATTR, "1");
+    el.addEventListener("click", (ev) => ev.stopPropagation());
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "career-bulk-btn";
+    btn.addEventListener("click", onMsgBulkEval);
+    el.appendChild(btn);
+    msgBulkEl = el;
+    return el;
+  }
+
+  function removeMsgBulk() {
+    if (msgBulkEl && msgBulkEl.parentNode) msgBulkEl.parentNode.removeChild(msgBulkEl);
+    msgBulkEl = null;
+  }
+
+  function placeMsgBulk(el, mount) {
+    const before = mount.before && mount.before.parentNode === mount.parent ? mount.before : null;
+    if (before) {
+      if (el.parentNode !== mount.parent || el.nextSibling !== before) {
+        mount.parent.insertBefore(el, before);
+      }
+      return;
+    }
+    const after = mount.after && mount.after.parentNode === mount.parent ? mount.after : null;
+    if (after) {
+      if (el.parentNode !== mount.parent || el.previousSibling !== after) {
+        mount.parent.insertBefore(el, after.nextSibling);
+      }
+      return;
+    }
+    if (el.parentNode !== mount.parent || mount.parent.firstChild !== el) {
+      mount.parent.insertBefore(el, mount.parent.firstChild);
+    }
+  }
+
+  function paintMsgBulk(el, view) {
+    const fp = `${view.visible ? 1 : 0}:${view.disabled ? 1 : 0}:${view.text}:${view.title}`;
+    if (el.dataset.careerMsgBulkFp === fp) return;
+    el.dataset.careerMsgBulkFp = fp;
+    el.hidden = !view.visible;
+    const btn = el.querySelector(".career-bulk-btn");
+    if (!btn) return;
+    btn.disabled = !!view.disabled;
+    btn.textContent = view.text;
+    btn.title = view.title || "";
+  }
+
+  function renderMsgBulk(pending) {
+    if (
+      typeof site.msgListBulkMount !== "function" ||
+      !CHIPS ||
+      typeof CHIPS.msgBulkView !== "function"
+    ) {
+      removeMsgBulk();
+      return;
+    }
+    const view = CHIPS.msgBulkView({
+      pending,
+      active: !!msgBulkRun,
+      preparing: msgBulkPreparing,
+      total: msgBulkRun ? msgBulkRun.total : 0,
+      done: msgBulkRun ? msgBulkRun.done : 0,
+    });
+    if (!view.visible) {
+      removeMsgBulk();
+      return;
+    }
+    let mount = null;
+    try {
+      mount = site.msgListBulkMount();
+    } catch {
+      mount = null;
+    }
+    if (!mount || !mount.parent) {
+      removeMsgBulk();
+      return;
+    }
+    const el = ensureMsgBulkEl();
+    placeMsgBulk(el, mount);
+    paintMsgBulk(el, view);
+  }
+
+  function collectMsgBulkCandidates() {
+    const out = [];
+    if (!site || typeof site.msgListSelector !== "string" || typeof site.msgListRowKey !== "function") return out;
+    let rows;
+    try {
+      rows = document.querySelectorAll(site.msgListSelector);
+    } catch {
+      return out;
+    }
+    const seen = new Set();
+    rows.forEach((row) => {
+      let key = "";
+      try {
+        key = site.msgListRowKey(row) || "";
+      } catch {
+        key = "";
+      }
+      if (!key || seen.has(key)) return;
+      const res = msgResolved.get(key);
+      if (!res) return;
+      const st = msgStateFor(res);
+      if (st.full || st.run || st.inFlight) return;
+      const primaryKey = msgLivenessKey(res);
+      if (!primaryKey) return;
+      seen.add(key);
+      out.push({ key, res, primaryKey });
+    });
+    return out;
+  }
+
+  /** 「全部评估」：先等未完成的下线判定，再对未下线且未评估的行逐个派发。 */
+  async function onMsgBulkEval(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (msgBulkRun || msgBulkPreparing) return;
+    msgBulkPreparing = true;
+    renderMsgList();
+    try {
+      const candidates = collectMsgBulkCandidates();
+      if (!candidates.length) {
+        showToast("没有未下线且未评估的职位", true);
+        return;
+      }
+      await Promise.all(candidates.map((c) => ensureMsgLiveness(c.key, c.res).catch(() => false)));
+      const seenTargets = new Set();
+      const targets = collectMsgBulkCandidates().filter((c) => {
+        if (seenTargets.has(c.primaryKey)) return false;
+        const hit = msgLiveness.get(c.primaryKey);
+        if (hit && hit.offline === true) return false;
+        seenTargets.add(c.primaryKey);
+        return true;
+      });
+      if (!targets.length) {
+        showToast("没有未下线且未评估的职位", true);
+        return;
+      }
+      msgBulkRun = { keys: new Set(targets.map((t) => t.primaryKey)), total: targets.length, done: 0 };
+      msgBulkPreparing = false;
+      renderMsgList();
+      targets.forEach((t) => {
+        startMsgRowEval(t.key);
+      });
+    } finally {
+      if (msgBulkPreparing) msgBulkPreparing = false;
+      renderMsgList();
+    }
+  }
+
   /**
    * 消息列表唯一渲染入口：解析完成、评估地图刷新、任务快照更新、站点重渲染都会
    * 走到这里；内部按指纹短路，解析未返回的行不显示动作、不预留空槽。
@@ -1582,8 +1856,12 @@
     } catch {
       return;
     }
-    if (!rows.length) return;
+    if (!rows.length) {
+      removeMsgBulk();
+      return;
+    }
     ensureMsgCss();
+    let bulkPending = 0;
     rows.forEach((row) => {
       let key = "";
       try {
@@ -1602,6 +1880,8 @@
         return;
       }
       const st = msgStateFor(res);
+      if (!st.full) ensureMsgLiveness(key, res).catch(() => false);
+      const offline = !st.full && msgLivenessOffline(res);
       // 评估刚派发、任务还没进池的窗口用乐观 running 撑起「评估中…」按钮。
       const effectiveRun = st.run || (st.inFlight ? { status: "running", runId: null } : null);
       const view = CHIPS.msgRowView({
@@ -1611,8 +1891,10 @@
           : null,
         run: effectiveRun,
         inFlight: st.inFlight,
+        offline,
       });
-      if (!view.chip && !view.btn) {
+      if (!st.full && !st.run && !st.inFlight && !offline) bulkPending += 1;
+      if (!view.chip && !view.btn && !view.offline) {
         removeMsgAction(row);
         return;
       }
@@ -1638,6 +1920,7 @@
       if (row.__careerMsgKey !== key) row.__careerMsgKey = key;
       paintMsgAction(action, view, key);
     });
+    renderMsgBulk(bulkPending);
   }
 
   // ---- 服务端任务快照（评估中 / 排队中）-----------------------------------

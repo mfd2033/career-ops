@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-boss.js")).href);
-const { BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry } = mod.default ?? mod;
+const { BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossJobOfflineHint } = mod.default ?? mod;
 
 test("isChatPath: 只认 /web/geek/chat 及其子路径", () => {
   assert.equal(isChatPath("/web/geek/chat"), true);
@@ -63,4 +63,20 @@ test("matchBossListEntry: 按联系人身份匹配，lastText 区分同名行，
   assert.equal(matchBossListEntry(list, { name: "丙", company: "不存在", lastText: "", index: 0 }), null);
   assert.equal(matchBossListEntry([], { name: "甲", company: "星河智造" }), null);
   assert.equal(matchBossListEntry(list, null), null);
+});
+
+test("BOSS_SITE: 下线判定与全部评估挂载钩子已声明", () => {
+  assert.equal(typeof BOSS_SITE.checkMsgJobOffline, "function");
+  assert.equal(typeof BOSS_SITE.msgListBulkMount, "function");
+});
+
+test("bossJobOfflineHint: jobLimit=1 / jobValidStatus=2 / 文案判下线，未知返回 null", () => {
+  assert.equal(bossJobOfflineHint({ jobLimit: 1 }), true);
+  assert.equal(bossJobOfflineHint({ jobLimit: "0" }), false);
+  assert.equal(bossJobOfflineHint({ job: { jobValidStatus: 2 } }), true);
+  assert.equal(bossJobOfflineHint({ jobStatusDesc: "职位已关闭" }), true);
+  assert.equal(bossJobOfflineHint({ jobStatusDesc: "招聘中" }), false);
+  assert.equal(bossJobOfflineHint({ offline: true }), true);
+  assert.equal(bossJobOfflineHint({}), null);
+  assert.equal(bossJobOfflineHint(null), null);
 });

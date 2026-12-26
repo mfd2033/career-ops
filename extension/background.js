@@ -1237,6 +1237,67 @@ async function fetchDetailHtml(rawUrl) {
   }
 }
 
+/** 抓原始详情 HTML（不剥离 script/style）：职位下线状态可能藏在页面 JSON 里。 */
+async function fetchRawHtml(rawUrl) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || ""));
+  } catch {
+    return { ok: false, error: "详情页地址无效" };
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return { ok: false, error: "详情页地址无效" };
+  if (!FETCH_HTML_HOSTS.some((re) => re.test(u.hostname))) return { ok: false, error: "详情页地址不在支持的站点内" };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_HTML_TIMEOUT_MS);
+  try {
+    const res = await fetch(u.toString(), { credentials: "include", signal: ctrl.signal });
+    const html = await res.text();
+    if (!res.ok) return { ok: false, error: `详情页抓取失败：HTTP ${res.status}` };
+    return { ok: true, html, url: res.url && res.url !== u.toString() ? res.url : "" };
+  } catch (err) {
+    const aborted = err && (err.name === "AbortError" || err.code === 20);
+    return { ok: false, error: aborted ? "详情页抓取超时" : `详情页抓取失败：${(err && err.message) || err}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 从详情页 HTML 判定职位是否已下线：true=下线、false=在线、null=无法判断。 */
+function detectJobOfflineFromHtml(rawUrl, html) {
+  const text = String(html || "");
+  if (!text) return null;
+  let host = "";
+  try {
+    host = new URL(String(rawUrl || "")).hostname;
+  } catch {
+    host = "";
+  }
+  if (/(^|\.)liepin\.com$/i.test(host)) {
+    if (/stop-apply-header|apply-stop-title|该职位已暂停招聘|该职位已下线|职位已下线/.test(text)) return true;
+    if (/job-intro|职位描述|job-detail/.test(text)) return false;
+    return null;
+  }
+  if (/(^|\.)zhaopin\.com$/i.test(host)) {
+    const m = text.match(/"jobStatus"\s*:\s*(\d+)/) || text.match(/"positionStatus"\s*:\s*(\d+)/);
+    if (m) {
+      const n = Number(m[1]);
+      if (n === 4) return true;
+      if (n === 3) return false;
+    }
+    return null;
+  }
+  if (/(^|\.)zhipin\.com$/i.test(host)) {
+    const slim = text
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+    if (/职位已关闭|该职位已关闭|职位已下线|该职位已下线|停止招聘/.test(slim)) return true;
+    if (/"jobStatusDesc"\s*:\s*"[^"]*(?:关闭|下线|停止招聘)/.test(text)) return true;
+    if (/class="[^"]*job-sec-text|class="[^"]*job-detail/.test(text)) return false;
+    return null;
+  }
+  return null;
+}
+
 // ---- 自动跟进：把用户已确认的一条消息交给招聘站页面的 followup-send.js ----
 //
 // 边界：一次点击只发一条。这里的重试只针对「消息送不到内容脚本」（刚开的 tab /
@@ -1565,6 +1626,17 @@ async function fetchLiepinJobPreview(tabId, oppositeImId) {
           let d = j && j.data;
           if (d && typeof d === "object" && d.data && typeof d.data === "object" && d.data.jobId != null) d = d.data;
           if (d && typeof d === "object" && d.jobId != null) {
+            const pick = (keys) => {
+              for (const k of keys) {
+                if (d[k] != null && d[k] !== "") return d[k];
+              }
+              return null;
+            };
+            const flag = d.offline === true || d.isOffline === true || d.jobOffline === true
+              ? true
+              : d.offline === false || d.isOffline === false || d.jobOffline === false
+                ? false
+                : null;
             return {
               status: r.status,
               ok: true,
@@ -1574,6 +1646,10 @@ async function fetchLiepinJobPreview(tabId, oppositeImId) {
                 jobKind: Number(d.jobKind) || 1,
                 jobTitle: typeof d.jobTitle === "string" ? d.jobTitle : "",
                 jobCompany: typeof d.jobCompany === "string" ? d.jobCompany : "",
+                jobStatus: pick(["jobStatus", "positionStatus", "jobState"]),
+                jobStatusDesc: pick(["jobStatusDesc", "positionStatusDesc", "jobStateDesc"]),
+                jobLimit: pick(["jobLimit"]),
+                offline: flag,
               },
             };
           }
@@ -1812,6 +1888,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "fetch-detail-html": {
         // 站点侧被 CORS 挡住的详情页由 SW 代抓（智联跨子域），解析仍在 content script。
         sendResponse(await fetchDetailHtml(msg && msg.url));
+        break;
+      }
+      case "check-job-offline": {
+        // 消息列表行下线判定兜底：按详情页原始 HTML 判断（猎聘/智联），BOSS 优先走页内会话接口。
+        const rawUrl = msg && msg.url ? String(msg.url) : "";
+        const r = await fetchRawHtml(rawUrl);
+        if (!r.ok) {
+          sendResponse({ ok: false, offline: null, error: r.error });
+          break;
+        }
+        sendResponse({ ok: true, offline: detectJobOfflineFromHtml(rawUrl, r.html) });
         break;
       }
       case "fetch-report-content": {
@@ -2245,16 +2332,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 };
                 const list = entries
                   .filter((e) => e && typeof e === "object")
-                  .map((e) => ({
-                    encryptJobId: str(e.encryptJobId),
-                    name: str(e.name),
-                    brandName: str(e.brandName),
-                    jobName: str(e.jobName || e.positionName || e.jobTitle),
-                    uniqueId: str(e.uniqueId),
-                    friendId: str(e.friendId),
-                    encryptFriendId: str(e.encryptFriendId),
-                    lastText: lastTextOf(e),
-                  }));
+                  .map((e) => {
+                    const job = e.job && typeof e.job === "object" ? e.job : {};
+                    const offline =
+                      e.offline === true ||
+                      e.isOffline === true ||
+                      job.offline === true ||
+                      job.isOffline === true
+                        ? true
+                        : e.offline === false || e.isOffline === false || job.offline === false || job.isOffline === false
+                          ? false
+                          : undefined;
+                    return {
+                      encryptJobId: str(e.encryptJobId),
+                      name: str(e.name),
+                      brandName: str(e.brandName),
+                      jobName: str(e.jobName || e.positionName || e.jobTitle),
+                      uniqueId: str(e.uniqueId),
+                      friendId: str(e.friendId),
+                      encryptFriendId: str(e.encryptFriendId),
+                      lastText: lastTextOf(e),
+                      encryptBossId: str(e.encryptBossId || e.bossId),
+                      friendSource: str(e.friendSource != null ? e.friendSource : e.jobSource),
+                      jobSource: str(e.jobSource != null ? e.jobSource : e.friendSource),
+                      securityId: str(e.securityId),
+                      jobLimit: str(e.jobLimit != null ? e.jobLimit : job.jobLimit),
+                      jobStatus: str(e.jobStatus != null ? e.jobStatus : job.jobStatus),
+                      jobStatusDesc: str(
+                        e.jobStatusDesc || job.jobStatusDesc || job.statusDesc || e.statusDesc,
+                      ),
+                      jobValidStatus: str(e.jobValidStatus != null ? e.jobValidStatus : job.jobValidStatus),
+                      offline,
+                    };
+                  });
                 return { ok: true, list };
               } catch (e) {
                 return { ok: false, error: String((e && e.message) || e), list: [] };
@@ -2353,6 +2463,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 const items = Array.from(document.querySelectorAll(".im-session-item"));
                 const list = items.map((item, index) => {
                   const s = findSession(item) || {};
+                  const srcs = [s, s.job, s.position, s.jobInfo, s.positionInfo].filter(
+                    (o) => o && typeof o === "object",
+                  );
+                  const pick = (keys) => {
+                    for (const src of srcs) {
+                      for (const k of keys) {
+                        if (src[k] != null && src[k] !== "") return src[k];
+                      }
+                    }
+                    return "";
+                  };
+                  const offlineFlag = (() => {
+                    for (const src of srcs) {
+                      if (src.offline === true || src.isOffline === true) return true;
+                      if (src.offline === false || src.isOffline === false) return false;
+                    }
+                    return undefined;
+                  })();
                   return {
                     index,
                     sessionid: norm(s.sessionid != null ? s.sessionid : s.sessionId),
@@ -2361,6 +2489,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                     companyName: norm(s.companyName || s.company),
                     staffName: norm(s.staffName || s.name || s.hrName),
                     formatSalary: norm(s.formatSalary || s.salary),
+                    jobStatus: norm(pick(["jobStatus", "positionStatus", "jobState"])),
+                    jobStatusDesc: norm(
+                      pick(["jobStatusDesc", "positionStatusDesc", "jobStateDesc"]),
+                    ),
+                    offline: offlineFlag,
                   };
                 });
                 return { ok: true, list };

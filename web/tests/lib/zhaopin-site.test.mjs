@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-zhaopin.js")).href);
 // CJS 互操作: module.exports 对象即 default; 具名导出走 cjs-module-lexer 也能拿到。
-const { ZHAOPIN_SITE, isDetailPath, chatPositionFromKey, extractWorkLocationFromText, extractDetailJd, jobNumberDetailUrl } = mod.default ?? mod;
+const { ZHAOPIN_SITE, isDetailPath, chatPositionFromKey, extractWorkLocationFromText, extractDetailJd, jobNumberDetailUrl, zhaopinOfflineFromSession } = mod.default ?? mod;
 
 test("isDetailPath: /jobdetail/{id}.htm is a detail page", () => {
   assert.equal(isDetailPath("/jobdetail/CC445905420J40842265001.htm"), true);
@@ -197,4 +197,19 @@ test("extractDetailJd：详情页带「工作地点」卡片时 JD 文本包含�
     globalThis.document = prevDocument;
     globalThis.location = prevLocation;
   }
+});
+
+test("ZHAOPIN_SITE: 下线判定与全部评估挂载钩子已声明", () => {
+  assert.equal(typeof ZHAOPIN_SITE.checkMsgJobOffline, "function");
+  assert.equal(typeof ZHAOPIN_SITE.msgListBulkMount, "function");
+});
+
+test("zhaopinOfflineFromSession: jobStatus/positionStatus 4=下线、3=在线，未知返回 null", () => {
+  assert.equal(zhaopinOfflineFromSession({ jobStatus: "4" }), true);
+  assert.equal(zhaopinOfflineFromSession({ positionStatus: 4 }), true);
+  assert.equal(zhaopinOfflineFromSession({ jobStatus: 3 }), false);
+  assert.equal(zhaopinOfflineFromSession({ jobStatusDesc: "职位已下线" }), true);
+  assert.equal(zhaopinOfflineFromSession({ offline: true }), true);
+  assert.equal(zhaopinOfflineFromSession({ jobStatus: "1" }), null);
+  assert.equal(zhaopinOfflineFromSession(null), null);
 });

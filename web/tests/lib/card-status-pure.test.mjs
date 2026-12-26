@@ -31,7 +31,11 @@ const {
   chatBarView,
   msgRowView,
   msgRowFingerprint,
+  msgBulkView,
   MSG_EVAL_BTN_COLOR,
+  MSG_OFFLINE_TEXT,
+  MSG_OFFLINE_TITLE,
+  MSG_BULK_TEXT,
 } = mod.default ?? mod;
 
 const RUN_ID = "3f2b8c1e-9d4a-4c77-8f10-2a5b6c7d8e9f";
@@ -527,4 +531,46 @@ test("msgRowFingerprint：同输入稳定、对状态与分数变化敏感", () 
   const otherScore = msgRowView({ full: true, score: score("3.4/5", "#f5a623", "7") });
   assert.notEqual(msgRowFingerprint(scored), msgRowFingerprint(otherScore));
   assert.equal(msgRowFingerprint(scored), msgRowFingerprint(msgRowView({ full: true, score: score("4.3/5", "#00c68d", "42") })));
+});
+
+test("msgRowView：未评估且已下线 → 不出评估按钮，改为只读「职位已下线」", () => {
+  const view = msgRowView({ offline: true });
+  assert.equal(view.chip, null);
+  assert.equal(view.showEvalBtn, false);
+  assert.equal(view.btn, null);
+  assert.deepEqual(view.offline, { text: MSG_OFFLINE_TEXT, title: MSG_OFFLINE_TITLE });
+});
+
+test("msgRowView：已评估时即使职位已下线也只保留分数胶囊", () => {
+  const view = msgRowView({ full: true, offline: true, score: score("4.3/5", "#00c68d", "42") });
+  assert.equal(view.chip.text, "4.3/5");
+  assert.equal(view.showEvalBtn, false);
+  assert.equal(view.offline, null);
+});
+
+test("msgRowFingerprint：在线/下线切换会改变指纹", () => {
+  assert.notEqual(msgRowFingerprint(msgRowView({})), msgRowFingerprint(msgRowView({ offline: true })));
+});
+
+test("msgBulkView：无待评估行且未在批量时隐藏；有待评估行时显示「全部评估」", () => {
+  const hidden = msgBulkView({ pending: 0 });
+  assert.equal(hidden.visible, false);
+  assert.equal(hidden.disabled, false);
+  const idle = msgBulkView({ pending: 2 });
+  assert.equal(idle.visible, true);
+  assert.equal(idle.disabled, false);
+  assert.equal(idle.text, MSG_BULK_TEXT);
+});
+
+test("msgBulkView：批量准备/派发期间显示进度并禁用，派发完隐藏", () => {
+  const preparing = msgBulkView({ pending: 2, preparing: true });
+  assert.equal(preparing.visible, true);
+  assert.equal(preparing.disabled, true);
+  assert.equal(preparing.text, "评估中…");
+  const running = msgBulkView({ pending: 0, active: true, total: 3, done: 1 });
+  assert.equal(running.visible, true);
+  assert.equal(running.disabled, true);
+  assert.equal(running.text, "评估中 1/3…");
+  const done = msgBulkView({ pending: 0, active: false, total: 3, done: 3 });
+  assert.equal(done.visible, false);
 });

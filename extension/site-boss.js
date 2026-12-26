@@ -585,6 +585,152 @@
     return { url, company: hit.brandName || "", title: hit.jobName || "" };
   }
 
+  /** 从 BOSS 会话/职位数据里识别「职位已下线」：jobLimit=1 / jobValidStatus=2 / 文案。 */
+  function bossJobOfflineHint(entry) {
+    if (!entry || typeof entry !== "object") return null;
+    const sources = [entry, entry.job, entry.data].filter((o) => o && typeof o === "object");
+    const read = (keys) => {
+      for (const src of sources) {
+        for (const k of keys) {
+          if (src[k] != null && src[k] !== "") return src[k];
+        }
+      }
+      return undefined;
+    };
+    const limit = read(["jobLimit"]);
+    if (limit != null) {
+      if (Number(limit) === 1 || String(limit) === "1") return true;
+      if (Number(limit) === 0 || String(limit) === "0") return false;
+    }
+    const valid = read(["jobValidStatus", "validStatus"]);
+    if (valid != null) {
+      if (Number(valid) === 2 || String(valid) === "2") return true;
+      if (Number(valid) === 1 || String(valid) === "1") return false;
+    }
+    const offline = read(["offline", "isOffline", "jobOffline", "closed", "isClosed", "jobClosed"]);
+    if (offline === true || offline === "true" || offline === 1) return true;
+    if (offline === false || offline === "false" || offline === 0) return false;
+    const desc = read(["jobStatusDesc", "jobStateDesc", "jobStatusName", "statusDesc"]);
+    if (desc != null) {
+      const t = String(desc);
+      if (/下线|关闭|暂停|停止招聘|失效|过期/.test(t)) return true;
+      if (/在线|招聘中|发布中|正常/.test(t)) return false;
+    }
+    const status = read(["jobStatus", "jobState"]);
+    if (typeof status === "string") {
+      if (/下线|关闭|暂停|停止招聘|失效|过期/.test(status)) return true;
+      if (/在线|招聘中|发布中|正常/.test(status)) return false;
+    }
+    return null;
+  }
+
+  /** 调 BOSS 会话职位数据接口，取 jobLimit 等状态字段；失败返回 null 交给详情页兜底。 */
+  async function fetchBossJobData(hit) {
+    if (!hit || typeof hit !== "object" || typeof fetch !== "function") return null;
+    const bossId = normText(hit.encryptBossId || hit.bossId || hit.encryptUserId);
+    const bossSource = normText(hit.friendSource != null ? hit.friendSource : hit.jobSource);
+    const securityId = normText(hit.securityId);
+    if (!bossId || !bossSource || !securityId) return null;
+    try {
+      const body = new URLSearchParams({ bossId, bossSource, securityId }).toString();
+      const r = await fetch("/wapi/zpchat/geek/getBossData", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body,
+      });
+      if (!r || !r.ok) return null;
+      const j = await r.json().catch(() => null);
+      if (!j || j.code !== 0 || !j.zpData) return null;
+      return Object.assign({}, j.zpData.data || {}, j.zpData.job || {});
+    } catch {
+      return null;
+    }
+  }
+
+  /** BOSS 进入会话接口：jobLimit=1 即对方职位已下线（页面自己的提示口径）。 */
+  async function fetchBossEnterInfo(securityId, jobSource) {
+    if (!securityId || typeof fetch !== "function") return null;
+    try {
+      const body = new URLSearchParams({
+        jobSource: normText(jobSource),
+        k810: "0",
+        securityId: normText(securityId),
+      }).toString();
+      const r = await fetch("/wapi/zpchat/session/geekEnter", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body,
+      });
+      if (!r || !r.ok) return null;
+      const j = await r.json().catch(() => null);
+      if (!j || j.code !== 0 || !j.zpData) return null;
+      return j.zpData;
+    } catch {
+      return null;
+    }
+  }
+
+  function checkJobOfflineByUrl(url) {
+    if (!C || typeof C.sendMsg !== "function" || !url) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      C.sendMsg({ type: "check-job-offline", url }, (res) => {
+        resolve(!!(res && res.ok && res.offline === true));
+      });
+    });
+  }
+
+  async function checkMsgJobOffline(key, res) {
+    let parts = null;
+    try {
+      parts = typeof key === "string" ? JSON.parse(key) : key;
+    } catch {
+      parts = null;
+    }
+    if (parts && typeof parts === "object") {
+      let list = await getBossChatList(false);
+      let hit = matchBossListEntry(list, parts);
+      if (!hit) {
+        list = await getBossChatList(true);
+        hit = matchBossListEntry(list, parts);
+      }
+      if (hit) {
+        const hint = bossJobOfflineHint(hit);
+        if (hint != null) return hint;
+        const data = await fetchBossJobData(hit);
+        if (data) {
+          const apiHint = bossJobOfflineHint(data);
+          if (apiHint != null) return apiHint;
+          const jobSource = data.jobSource != null ? data.jobSource : hit.jobSource != null ? hit.jobSource : hit.friendSource;
+          const enter = await fetchBossEnterInfo(hit.securityId, jobSource);
+          const enterHint = bossJobOfflineHint(enter);
+          if (enterHint != null) return enterHint;
+        }
+      }
+    }
+    return checkJobOfflineByUrl(res && res.url);
+  }
+
+  function msgListBulkMount() {
+    if (typeof document === "undefined") return null;
+    const tabs = document.querySelector(".chat-user .label-list") || document.querySelector(".label-list");
+    if (tabs && tabs.parentNode) {
+      const content = tabs.parentNode.querySelector(".chat-content");
+      if (content && content.parentNode === tabs.parentNode) return { parent: tabs.parentNode, before: content };
+      return { parent: tabs.parentNode, after: tabs };
+    }
+    const list = document.querySelector(".user-list");
+    if (list && list.parentNode) return { parent: list.parentNode, before: list };
+    return null;
+  }
+
   const BOSS_SITE = {
     hostMatch: /(^|\.)zhipin\.com$/i,
     // scan mode 上报的 source 根:web 侧按 browser-{source} 归属平台(BROWSER_SOURCES)。
@@ -617,8 +763,10 @@
     msgListRowKey,
     msgListMount,
     prepareMsgListRow,
+    msgListBulkMount,
     msgFocusColor: "#3370ff",
     resolveMsgListJob,
+    checkMsgJobOffline,
     // 声明详情页评估内联 DOM 提取的 JD 全文 + 雇主名,绕开服务端 WebFetch
     // (BOSS 被风控拦截返回空,会导致 agent 落 browser-extract 卡死)。
     evaluateInlineJd: true,
@@ -630,7 +778,7 @@
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
         readJdFromDoc, parseDetailHtml, isSecurityChallenge, loadJdViaIframe, fetchCardJd,
-        BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry,
+        BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossJobOfflineHint,
       };
     }
     return;
