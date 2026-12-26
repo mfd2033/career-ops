@@ -1533,43 +1533,60 @@ async function fetchLiepinJobPreview(tabId, oppositeImId) {
   }
   let job = null;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
-    let r = null;
-    try {
-      r = await fetch("https://api-c.liepin.com/api/com.liepin.im.c.chat.job-preview", {
-        method: "POST",
-        credentials: "include",
-        signal: controller.signal,
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-          "X-Client-Type": "web",
-          "X-Requested-With": "XMLHttpRequest",
-          "X-Fscp-Version": "1.1",
-          "X-Fscp-Std-Info": JSON.stringify({ client_id: "40108" }),
-          "X-Fscp-Trace-Id": randomTraceId(),
-        },
-        body:
-          `imUserType=${encodeURIComponent(String(self.imUserType))}` +
-          `&imId=${encodeURIComponent(self.imId)}` +
-          `&imApp=1&oppositeImId=${encodeURIComponent(id)}`,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (r && r.ok) {
-      const j = await r.json().catch(() => null);
-      let d = j && j.data;
-      if (d && typeof d === "object" && d.data && typeof d.data === "object" && d.data.jobId != null) d = d.data;
-      if (d && typeof d === "object" && d.jobId != null) {
-        job = {
-          jobId: String(d.jobId),
-          jobKind: Number(d.jobKind) || 1,
-          jobTitle: typeof d.jobTitle === "string" ? d.jobTitle : "",
-          jobCompany: typeof d.jobCompany === "string" ? d.jobCompany : "",
-        };
-      }
-    }
+    // job-preview 会校验请求来源：service worker 直连（Origin: chrome-extension://…）
+    // 返回 403；放进页面 MAIN world 发，Origin/Referer/cookie 与站点自身请求一致。
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      args: [self.imId, self.imUserType, id, randomTraceId()],
+      func: async (imId, imUserType, oppositeImId, traceId) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const r = await fetch("https://api-c.liepin.com/api/com.liepin.im.c.chat.job-preview", {
+            method: "POST",
+            credentials: "include",
+            signal: controller.signal,
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+              "X-Client-Type": "web",
+              "X-Requested-With": "XMLHttpRequest",
+              "X-Fscp-Version": "1.1",
+              "X-Fscp-Std-Info": JSON.stringify({ client_id: "40108" }),
+              "X-Fscp-Trace-Id": traceId,
+            },
+            body:
+              `imUserType=${encodeURIComponent(String(imUserType))}` +
+              `&imId=${encodeURIComponent(imId)}` +
+              `&imApp=1&oppositeImId=${encodeURIComponent(oppositeImId)}`,
+          });
+          if (!r || !r.ok) return { status: r && r.status, ok: false };
+          const j = await r.json().catch(() => null);
+          let d = j && j.data;
+          if (d && typeof d === "object" && d.data && typeof d.data === "object" && d.data.jobId != null) d = d.data;
+          if (d && typeof d === "object" && d.jobId != null) {
+            return {
+              status: r.status,
+              ok: true,
+              flag: j && j.flag,
+              job: {
+                jobId: String(d.jobId),
+                jobKind: Number(d.jobKind) || 1,
+                jobTitle: typeof d.jobTitle === "string" ? d.jobTitle : "",
+                jobCompany: typeof d.jobCompany === "string" ? d.jobCompany : "",
+              },
+            };
+          }
+          return { status: r.status, ok: true, flag: j && j.flag, msg: j && (j.msg || j.message), job: null };
+        } catch (e) {
+          return { ok: false, error: String((e && e.message) || e) };
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    });
+    const r = res && res[0] && res[0].result;
+    if (r && r.ok && r.job) job = r.job;
   } catch {
     job = null;
   }
