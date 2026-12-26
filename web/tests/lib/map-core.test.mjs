@@ -122,6 +122,11 @@ test("poiMatchesAddress 校验详细地址与 POI 是否同一处", () => {
   );
   // 机构通用后缀的残余词（如「大学」）不能单独作为地标匹配无关 POI
   assert.equal(poiMatchesAddress("郑州大学科技园", poi("郑州软件园", "科学大道")), false);
+  // 路名里的「园」（花园路）不能被当成楼宇后缀切断，否则只取出「花」而误判不匹配
+  assert.equal(
+    poiMatchesAddress("郑州世玺中心郑州市花园路世玺中心2102", poi("世玺中心", "东风路科新路交叉口西南角")),
+    true,
+  );
   // 候选里挑第一条对得上的
   const picked = pickAddressPoi("郑州金水区绿地原盛国际1号楼B座16楼整层", [
     { name: "绿地·原盛国际6号楼A座", address: "金水路49号东南方向92米", city: "郑州市" },
