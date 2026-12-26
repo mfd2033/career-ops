@@ -18,7 +18,6 @@ import {
   effectiveBrowserCity,
   extractDutyKeywords,
   scoreJdMatch,
-  searchQueryForSource,
   type AtsSource,
   type BrowserSource,
   type DiscoveredOffer,
@@ -31,7 +30,7 @@ import { extRequest } from "@/lib/ext-bridge";
 import { MAX_OFFER_LIMIT } from "@/lib/whats-new.mjs";
 import { readRemovedUrls, writeRemovedUrls } from "@/lib/explore-removed.mjs";
 import { isScannerMissing, isBrowserCollectorMissing } from "@/lib/explore-error.mjs";
-import { expandSearchTargets } from "@/lib/browser-search.mjs";
+import { expandSearchTargets, titleSearchQuery } from "@/lib/browser-search.mjs";
 import { extractJdTextFromHtml } from "@/lib/jd-html.mjs";
 import { maxSnapshotByBoard } from "@/lib/browser-progress.mjs";
 import { computeBottomHalfBounds } from "@/lib/explore-window-bounds.mjs";
@@ -428,8 +427,9 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     const f = filtersRef.current;
     const platforms = f.browserSources?.length ? f.browserSources : BROWSER_SOURCES;
     const query = f.zhQuery?.trim() ?? "";
-    // 从岗位职责文本里提取用于职位描述模糊匹配的关键词（两条 driver 共用同一口径）。
-    const keywords = extractDutyKeywords(query);
+    // 站点搜索词是职位标题关键词；岗位职责文本单独提词，只用于门后对这批职位的
+    // 职位描述做模糊匹配（留空则跳过读 JD）。
+    const keywords = extractDutyKeywords(f.zhDuty ?? "");
     runningRef.current = true;
     setPhase("casting");
     setOffers([]);
@@ -449,7 +449,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setSources(init);
     setStatus(t("explore.disc.castingBrowser"));
     if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", `/explore?${browserToParams(query, platforms as unknown as string[], f.zhCity, f.zhSalaryMin)}`);
+      window.history.replaceState(null, "", `/explore?${browserToParams(query, platforms as unknown as string[], f.zhCity, f.zhSalaryMin, f.zhDuty ?? "")}`);
     }
 
     // 扩展驱动的探索页采集(ADR-0007 E2/E5/E6 seam):逐平台查/开 tab 驱动 content
@@ -459,16 +459,14 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       // 与服务端 runBrowserDiscovery 同一解析（ADR-0029 决议 6）：显式选择覆盖偏好、
       // 「全国」哨兵关门、未设置回落 zhCityPreference。解析值同时喂搜索 URL 与城市门。
       const city = effectiveBrowserCity(f);
-      // 搜索框用提取出的关键词（整段岗位职责不适合直接粘进搜索框）：猎聘只取首个
-      // 关键词，其余平台最多 4 个用 OR 连接；目标仍成对展开（见 expandSearchTargets）。
-      const targets = platforms.flatMap((p) =>
-        expandSearchTargets([p as unknown as string], searchQueryForSource(keywords, p as unknown as string), city),
-      );
+      // 搜索 URL 用职位标题关键词（空白分隔多词 → OR 展开；猎聘不支持 OR，逐词拆成
+      // 多条目标，其余平台仍一条）。
+      const targets = expandSearchTargets(platforms as unknown as string[], titleSearchQuery(query), city);
       // 每站采集上限走用户配置（配置页可改，默认猎聘 1200 / BOSS/智联 400），随消息
       // 传给扩展 content script 的累积器，防分页型大关键词被 400 硬上限截掉末页。
       const scanMax = readScanMax();
-      // ADR-0066 下半屏平铺：单关键词下 targets.length = 选中平台数 ≤3，按此数与发起页
-      // 所在显示器的可用区算每个采集窗口的 bounds，随驱动消息下发给扩展开窗。
+      // ADR-0066 下半屏平铺：按目标数 N（选中平台数，猎聘多词时逐词各占一个）算每个
+      // 采集窗口的 bounds，随驱动消息下发给扩展开窗。
       const winBounds = computeBottomHalfBounds(targets.length, typeof window !== "undefined" ? window.screen : {});
       // 分母快照（ADR-0069 决议 3）：发起时一次性冻结每平台上限合计（猎聘拆词时各词
       // 求和）——扫描途中改配置页不影响本次进度条。驱动消息与快照共用同一份列表，
@@ -598,17 +596,17 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       // 被毙掉的也要落台账（status=skipped_title），与 bsk 路径同一个写入点。
       void recordFiltered(gated.dropped, scanId);
       setFolded(gated.dropped);
-      // ── 职责模糊匹配（扩展路径）：只读取通过城市/薪资/标题门的岗位的职位描述正文 ──
-      // 页面经 web-bridge 向 background 要 fetch-detail-html（SW fetch / 51job 后台标签页），
-      // 用 DOMParser 按站点选择器取正文。读不到（风控/登录墙/抓取失败）标 jdUnmatched，
-      // 读过但零命中标 jdScore:0——两者都不算命中、进只读折叠区。某平台连续 3 次读不到
-      // 就跳过该平台剩余岗位，避免在受限平台上逐个空等。
-      setJdProgress({ done: 0, total: kept.length, matched: 0 });
-      if (kept.length > 0) setStatus(t("explore.disc.readingJdStatus"));
+      // ── 职责模糊匹配（扩展路径）：职责框填了内容时，才读取通过三道门的岗位的
+      // 职位描述正文。页面经 web-bridge 向 background 要 fetch-detail-html（SW fetch /
+      // 51job 后台标签页），用 DOMParser 按站点选择器取正文。读不到（风控/登录墙/
+      // 抓取失败）标 jdUnmatched，读过但零命中标 jdScore:0——两者都不算命中、进只读
+      // 折叠区。某平台连续 3 次读不到就跳过该平台剩余岗位，避免在受限平台上逐个空等。
       const jdHits: DiscoveredOffer[] = [];
       const jdRejected: DiscoveredOffer[] = [];
       let jdChecked = 0;
       if (keywords.length > 0) {
+        setJdProgress({ done: 0, total: kept.length, matched: 0 });
+        if (kept.length > 0) setStatus(t("explore.disc.readingJdStatus"));
         const failStreak = new Map<string, number>();
         for (let i = 0; i < kept.length; i++) {
           const offer = kept[i];
@@ -630,12 +628,11 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
           setJdProgress({ done: i + 1, total: kept.length, matched: jdHits.length });
         }
       } else {
-        // 提不出关键词（极少数脏输入）：不做职责过滤，保留门后结果。
+        // 职责框留空：跳过读 JD，保留门后结果（与只按标题搜、无职责匹配时的旧行为一致）。
         jdHits.push(...kept);
-        jdChecked = kept.length;
       }
-      const matchedOffers = [...jdHits].sort((a, b) => (b.jdScore ?? 0) - (a.jdScore ?? 0));
-      setJdStats({ checked: jdChecked, total: kept.length, matches: matchedOffers.length });
+      const matchedOffers = keywords.length > 0 ? [...jdHits].sort((a, b) => (b.jdScore ?? 0) - (a.jdScore ?? 0)) : jdHits;
+      if (keywords.length > 0) setJdStats({ checked: jdChecked, total: kept.length, matches: matchedOffers.length });
       if (jdRejected.length > 0) setFolded((prev) => [...prev, ...jdRejected]);
       setOffers(matchedOffers);
       if (matchedOffers.length > 0) {

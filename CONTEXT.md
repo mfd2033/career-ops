@@ -129,7 +129,7 @@ _Avoid_: 采集器、浏览器驱动（太泛）
 _Avoid_: 扫描页面（未区分 tab 与页面）、本地面板、host tab
 
 **采集窗口（drive window）**:
-ADR-0066 起，扫描期间扩展为每个平台目标新开的独立浏览器窗口（BOSS/智联/猎聘各一个，最多 3 个，铺满屏幕下半部）。采集由该窗口内页面自己的 content script 驱动，不依赖探索页存活；窗口在屏上可见，故其中的活动 tab 不被 Chrome 当作 hidden、采集定时器不被节流到 1 次/分钟（这是「后台开 tab」方案被否的原因）。扫完由收尾按保护规则关闭。
+ADR-0066 起，扫描期间扩展为每个采集目标新开的独立浏览器窗口（BOSS/智联/前程无忧每平台一个；猎聘不支持 OR，职位标题关键词多词时逐词各开一个，目标总数随之增加，全部等宽铺满屏幕下半部）。采集由该窗口内页面自己的 content script 驱动，不依赖探索页存活；窗口在屏上可见，故其中的活动 tab 不被 Chrome 当作 hidden、采集定时器不被节流到 1 次/分钟（这是「后台开 tab」方案被否的原因）。扫完由收尾按保护规则关闭。
 _Avoid_: 采集 tab（ADR-0066 前指 tab，现指窗口）、招聘站 tab、扫描 tab（与探索页 tab 混淆）
 
 **已接管窗口（taken-over window）**:
@@ -137,7 +137,7 @@ _Avoid_: 采集 tab（ADR-0066 前指 tab，现指窗口）、招聘站 tab、�
 _Avoid_: 活跃窗口、用户窗口
 
 **职责匹配（duty match）**:
-探索页 browser 模式的落地判定，排在采集门三道之后：把「岗位职责 / 职位描述关键词」框里的整段职责文本经 `extractDutyKeywords` 提词并归一，对每个过门岗位的职位描述正文做子串命中，按 `scoreJdMatch` 算出百分比（`jdScore`、`jdMatched`），结果按匹配度降序。职位描述正文由两条 driver 各自读取：扩展路径复用 `fetch-detail-html`，bsk 路径走 `bsk-extract --mode jd-batch`。读不到的岗位标 `jdUnmatched`，零命中或读不到的进只读的**已过滤区**，不写 `skipped_title` 台账；关键词表为空时跳过这一步。它取代了 ADR-0066 的单关键词门：提交校验不再存在，窗口数改由「每平台一条检索目标」维持在 ≤3。
+探索页 browser 模式在采集门三道之后的筛选项，只作用于本次标题关键词搜到、过完门的这批职位。职责框（`zhDuty`）填了内容才启用：文本经 `extractDutyKeywords` 提词并归一，逐岗对职位描述正文做子串命中，按 `scoreJdMatch` 算百分比（`jdScore`、`jdMatched`），结果按匹配度降序；读不到的岗位标 `jdUnmatched`，零命中或读不到的进只读**已过滤区**（不写 `skipped_title` 台账）。职责框留空则跳过读 JD，也不显示「职责匹配」列，行为与旧的标题搜索一致。职位描述正文由两条 driver 各自读取：扩展路径复用 `fetch-detail-html`，bsk 路径走 `bsk-extract --mode jd-batch`。站点搜索词由**检索词**（`zhQuery`）决定，职责文本不参与站点搜索；ADR-0066 的单关键词门已撤销，标题关键词允许多词，窗口数由目标数展开决定。
 _Avoid_: 职位描述搜索（口语）、JD 过滤（与采集门混说）
 
 **扫描收尾（scan wrap-up）**:
@@ -179,7 +179,7 @@ _Avoid_: 薪资条件（泛）、薪资区间（那是站点的展示区间，�
 _Avoid_: 过滤器（太泛）、前置过滤（与评估期的 pre-screen 混淆）
 
 **检索词（zhQuery）**:
-探索页 browser 模式「岗位职责 / 职位描述关键词」框里的文本，粘贴的是岗位职责或职位描述片段（多行，上限 2000 字）。它不再直接发给站点：先经 `extractDutyKeywords` 提词，再由 `searchQueryForSource` 生成搜索框短查询——猎聘取首个关键词，其余平台取前 4 个词用 ` OR ` 连接——每个平台仍只有一条检索目标，采集窗口恒 ≤3。**它只决定站点返回什么，不参与落地判定**——判定归采集门与职责匹配。播种来源是 `config/profile.yml` 的 `target_roles`（primary + archetypes.name），缺失才退回 `portals.yml` 的 `search_queries`。
+探索页 browser 模式「职位标题关键词」框里的文本，决定站点搜索框搜什么：多个词用空格分隔，按 `OR` 展开；猎聘不支持 `OR`，逐词拆成多条搜索目标（每词一个采集窗口）。**它只决定站点返回什么，不参与落地判定**——判定归采集门与职责匹配。播种来源是 `config/profile.yml` 的 `target_roles`（primary + archetypes.name），缺失才退回 `portals.yml` 的 `search_queries`。与它并列的 `zhDuty` 是职责文本（见职责匹配词条），不进站点搜索。
 _Avoid_: 关键词（与 `title_filter` 的 positive 混用——这次混淆的直接来源）、查询条件
 
 **标题门（title gate）**:

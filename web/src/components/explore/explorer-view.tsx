@@ -267,8 +267,16 @@ export function ExplorerView({
             {phase === "empty-loose" && (
               <EmptyState
                 tone="loose"
-                title={t("explore.empty.browserLooseTitle")}
-                body={t("explore.empty.browserLooseBody")}
+                title={t(
+                  (filters.zhDuty ?? "").trim()
+                    ? "explore.empty.browserJdLooseTitle"
+                    : "explore.empty.browserLooseTitle",
+                )}
+                body={t(
+                  (filters.zhDuty ?? "").trim()
+                    ? "explore.empty.browserJdLooseBody"
+                    : "explore.empty.browserLooseBody",
+                )}
                 onRerun={() => void discoverBrowser()}
                 rerunLabel={t("explore.empty.browserLooseRerun")}
               />

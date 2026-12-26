@@ -23,12 +23,13 @@ export const cleanBrowserSources = ((v: unknown) => rawCleanBrowserSources(v)) a
 export const parseBrowserSources = ((s: string | null | undefined) =>
   rawParseBrowserSources(s ?? undefined)) as (s: string | null | undefined) => BrowserSource[];
 /** Browser-mode URL codec (serializer). Restore side: paramsToBrowser below. */
-export const browserToParams = ((q: string, sources: BrowserSource[] | string[], city?: string, salaryMinK?: number) =>
-  rawBrowserToParams(q, sources, city, salaryMinK)) as (
+export const browserToParams = ((q: string, sources: BrowserSource[] | string[], city?: string, salaryMinK?: number, zhDuty?: string) =>
+  rawBrowserToParams(q, sources, city, salaryMinK, zhDuty)) as (
   q: string,
   sources: BrowserSource[] | string[],
   city?: string,
   salaryMinK?: number,
+  zhDuty?: string,
 ) => string;
 export const BROWSER_LABEL: Record<BrowserSource, string> = {
   zhipin: "BOSS直聘",
@@ -56,9 +57,12 @@ export type ExploreFilters = {
   mode?: ExploreMode;
   /** platform selection for the browser hunt (default: all) */
   browserSources?: BrowserSource[];
-  /** 岗位职责 / 职位介绍文本（可多行，如「负责软件项目的整体规划…」）。浏览器采集
-   *  会从中提取关键词，到各平台职位的职位描述里做模糊匹配（不再只比对职位标题）。 */
+  /** 职位标题关键词（选填性以 UI 校验为准；自动从 profile 求职意向播种）。它决定
+   *  站点搜索框搜什么：多个词用空格分隔，按 OR 展开；猎聘逐词拆开搜。 */
   zhQuery?: string;
+  /** 岗位职责 / 职位描述文本（选填，可多行）。浏览器采集过完三道门后，从中提取
+   *  关键词，只对这批职位的职位描述正文做模糊匹配；留空则跳过读 JD。 */
+  zhDuty?: string;
   /** Optional logical Chinese city to filter the browser hunt by (e.g. "郑州").
    *  Only the three browser boards honor it. Three states (ADR-0029 决议 6):
    *  empty = unset, fall back to `zhCityPreference`; `ZH_CITY_ANY` (全国) = a
@@ -88,6 +92,7 @@ export const DEFAULT_FILTERS: ExploreFilters = {
   limitPerAts: 150,
   browserSources: [...BROWSER_SOURCES],
   zhQuery: "",
+  zhDuty: "",
   zhCity: "",
   zhCityPreference: "",
 };
@@ -198,7 +203,7 @@ import {
 // browser-search.mjs 内部与单测的调用方，不经此处。
 export { isSalaryUnknown, applyBrowserSalaryGate, applyBrowserCityGate, applyBrowserTitleGate, effectiveBrowserCity, ZH_CITY_ANY } from "./browser-search.mjs";
 // 职责模糊匹配纯函数（jd-match.mjs）：两条 driver 与结果区共用同一份关键词提取/打分口径。
-export { extractDutyKeywords, scoreJdMatch, searchQueryForSource, normalizeMatchText } from "./jd-match.mjs";
+export { extractDutyKeywords, scoreJdMatch, normalizeMatchText } from "./jd-match.mjs";
 
 function clampNum(v: unknown, lo: number, hi: number, fallback: number): number {
   const n = Number(v);
@@ -252,6 +257,7 @@ export function parseExplorePatch(
   }
   // 岗位职责文本可多行，放宽上限（旧的 200 字只够单关键词）。
   if (raw.zhQuery !== undefined) next.zhQuery = String(raw.zhQuery).slice(0, 2000);
+  if (raw.zhDuty !== undefined) next.zhDuty = String(raw.zhDuty).slice(0, 2000);
   if (raw.zhCity !== undefined) next.zhCity = String(raw.zhCity).trim().slice(0, 50);
   if (raw.zhSalaryMin !== undefined) {
     const n = Number(raw.zhSalaryMin);
@@ -318,6 +324,7 @@ export function paramsToBrowser(sp: URLSearchParams, base: ExploreFilters = DEFA
     ...base,
     browserSources: parsed.length ? (parsed as BrowserSource[]) : [...BROWSER_SOURCES],
     zhQuery: (sp.get("zh") ?? "").slice(0, 2000),
+    zhDuty: (sp.get("zd") ?? "").slice(0, 2000),
     zhCity: (sp.get("city") ?? "").trim(),
     zhSalaryMin: Number.isFinite(smin) && smin > 0 ? smin : undefined,
     mode: "browser",

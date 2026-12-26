@@ -2,7 +2,7 @@
 // Run:  node --test tests/lib/jd-match.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extractDutyKeywords, scoreJdMatch, searchQueryForSource, normalizeMatchText } from "../../src/lib/jd-match.mjs";
+import { extractDutyKeywords, scoreJdMatch, normalizeMatchText } from "../../src/lib/jd-match.mjs";
 
 const DUTIES =
   "负责软件项目的整体规划、进度与交付管理，把控范围、成本与风险；协调跨部门团队与外部供应商，推动需求落地；熟悉敏捷开发与 PMP 项目管理方法。";
@@ -66,12 +66,4 @@ test("scoreJdMatch: 全不命中/空 JD/空关键词表都是 0 分", () => {
 
 test("normalizeMatchText: 全角转半角、小写、去空白", () => {
   assert.equal(normalizeMatchText("ＰＭＰ\n 认证 a b"), "pmp认证ab");
-});
-
-test("searchQueryForSource: 猎聘只取首个关键词，其余平台用 OR 连接最多 4 个", () => {
-  const kws = ["软件项目", "整体规划", "进度", "交付管理", "PMP"];
-  assert.equal(searchQueryForSource(kws, "liepin"), "软件项目");
-  assert.equal(searchQueryForSource(kws, "zhipin"), "软件项目 OR 整体规划 OR 进度 OR 交付管理");
-  assert.equal(searchQueryForSource(kws, "51job", 2), "软件项目 OR 整体规划");
-  assert.equal(searchQueryForSource([], "zhipin"), "");
 });

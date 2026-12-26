@@ -141,15 +141,16 @@ export function FilterBuilder({
       <div className="space-y-4">
         <style>{STYLE}</style>
         <div>
-          <Label hint={t("explore.filter.zhQuerySingleHint")}>{t("explore.filter.zhQuery")}</Label>
+          <Label hint={t("explore.filter.zhQueryHint")}>{t("explore.filter.zhQuery")}</Label>
           {/* relative + pr 留白：容纳内嵌 ×（ADR-0059 决议 1/8） */}
-          <div className="co-fb__field co-fb__field--area relative border border-border bg-surface/40 focus-within:border-brand/40 transition-colors">
+          <div className="co-fb__field relative border border-border bg-surface/40 focus-within:border-brand/40 transition-colors">
             <Search className="size-3.5 shrink-0 text-muted" />
-            <textarea
+            <input
               value={filters.zhQuery ?? ""}
               onChange={(e) => set({ zhQuery: e.target.value })}
-              rows={3}
-              aria-label={t("explore.filter.zhQuery")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
               placeholder={t("explore.filter.zhQueryPlaceholder")}
               className="min-w-0 flex-1 bg-transparent pr-6 outline-none"
             />
@@ -157,13 +158,37 @@ export function FilterBuilder({
               show={(filters.zhQuery ?? "").length > 0}
               onClear={() => set({ zhQuery: "" })}
               label={t("explore.filter.clearQuery")}
-              className="right-2 top-2.5 translate-y-0"
             />
           </div>
           <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted">
             {t("explore.filter.zhQueryHelperLead")}
             <span className="font-medium text-foreground">{t("explore.filter.zhQueryHelperEmph")}</span>
             {t("explore.filter.zhQueryHelperTail")}
+          </p>
+        </div>
+        <div>
+          <Label hint={t("explore.filter.zhDutyHint")}>{t("explore.filter.zhDuty")}</Label>
+          <div className="co-fb__field co-fb__field--area relative border border-border bg-surface/40 focus-within:border-brand/40 transition-colors">
+            <Search className="size-3.5 shrink-0 text-muted" />
+            <textarea
+              value={filters.zhDuty ?? ""}
+              onChange={(e) => set({ zhDuty: e.target.value })}
+              rows={3}
+              aria-label={t("explore.filter.zhDuty")}
+              placeholder={t("explore.filter.zhDutyPlaceholder")}
+              className="min-w-0 flex-1 bg-transparent pr-6 outline-none"
+            />
+            <InputClearButton
+              show={(filters.zhDuty ?? "").length > 0}
+              onClear={() => set({ zhDuty: "" })}
+              label={t("explore.filter.clearDuty")}
+              className="right-2 top-2.5 translate-y-0"
+            />
+          </div>
+          <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted">
+            {t("explore.filter.zhDutyHelperLead")}
+            <span className="font-medium text-foreground">{t("explore.filter.zhDutyHelperEmph")}</span>
+            {t("explore.filter.zhDutyHelperTail")}
           </p>
         </div>
         <div>

@@ -2,8 +2,8 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
-import { cleanBrowserSources, expandSearchTargets, applyBrowserCityGate, applyBrowserSalaryGate, applyBrowserTitleGate, effectiveBrowserCity, cleanSalaryText } from "../browser-search.mjs";
-import { extractDutyKeywords, scoreJdMatch, searchQueryForSource } from "../jd-match.mjs";
+import { cleanBrowserSources, expandSearchTargets, titleSearchQuery, applyBrowserCityGate, applyBrowserSalaryGate, applyBrowserTitleGate, effectiveBrowserCity, cleanSalaryText } from "../browser-search.mjs";
+import { extractDutyKeywords, scoreJdMatch } from "../jd-match.mjs";
 import { type BrowserSource, type DiscoveredOffer, type ExploreFilters, type ScanEvent } from "@/lib/explore";
 
 export type { DiscoveredOffer, ScanEvent } from "@/lib/explore";
@@ -56,18 +56,17 @@ export function runBrowserDiscovery(
 ): Promise<DiscoveredOffer[]> {
   return new Promise((resolve) => {
     const sources = cleanBrowserSources(filters.browserSources as unknown as BrowserSource[] | undefined) as BrowserSource[];
-    // 岗位职责文本 → 关键词表（两条 driver 同一口径，见 jd-match.mjs）。搜索框只放
-    // searchQueryForSource 生成的短查询（猎聘取首个关键词，其余平台最多 4 个 OR 连接），
-    // 整段职责只用于门后读取职位描述做模糊匹配。
-    const keywords = extractDutyKeywords(filters.zhQuery ?? "");
+    // 站点搜索词是职位标题关键词：空格分隔多词按 OR 展开，猎聘不支持 OR 由
+    // expandSearchTargets 逐词拆开。职责文本不参与站点搜索。
+    const titleQuery = titleSearchQuery(filters.zhQuery ?? "");
+    // 岗位职责文本 → 关键词表（两条 driver 同一口径，见 jd-match.mjs）；留空则门后跳过读 JD。
+    const keywords = extractDutyKeywords(filters.zhDuty ?? "");
     // 城市条件由 effectiveBrowserCity 解析（ADR-0029 决议 6）：显式选择 → 覆盖偏好；
     // 「全国」哨兵 → 门关闭；未设置 → 回落 zhCityPreference。解析值同时驱动搜索 URL 与
     // 城市门，两者才会说同一件事（否则会「全国搜、按郑州筛」）。
     const city = effectiveBrowserCity(filters);
-    // 采集目标成对展开：每个平台一条搜索 URL（source↔url 成对，避免齐序被拆词破坏）。
-    const targets = sources.flatMap((source) =>
-      expandSearchTargets([source as unknown as string], searchQueryForSource(keywords, source as unknown as string), city),
-    );
+    // 采集目标成对展开：普通平台每源一条、猎聘多词逐词一条（source↔url 成对，避免齐序被拆词破坏）。
+    const targets = expandSearchTargets(sources, titleQuery, city);
     const urls = targets.map((t) => t.url);
 
     const offers: DiscoveredOffer[] = [];
@@ -91,6 +90,10 @@ export function runBrowserDiscovery(
     // much slower than ATS HTTP, and the first run can sit on a login popup.
     const childTimeoutMs = 300_000;
     let idx = 0;
+    // JD 进度按全局累计（跨平台相加）：provider 的 jdStats 取最后一条 jdProgress 的
+    // checked/total，多平台时单平台局部值会丢掉先前平台的份数。
+    let jdTotalSoFar = 0;
+    let jdCheckedSoFar = 0;
 
     // 职责模糊匹配（bsk 路径）：通过三道门的岗位交给一个 bsk 会话批量读 JD
     // （bsk-extract --mode jd-batch，NDJSON 逐条返回），每读一条立即打分并上报进度；
@@ -101,9 +104,12 @@ export function runBrowserDiscovery(
     ): Promise<void> => {
       const urlsForBatch = kept.map((j) => String(j.url ?? "").trim()).filter(Boolean);
       const rejected: DiscoveredOffer[] = [];
+      const totalBase = jdTotalSoFar;
+      const checkedBase = jdCheckedSoFar;
+      const totalCount = totalBase + kept.length;
       let scanned = 0;
       let checked = 0;
-      onEvent({ kind: "jdProgress", scanned: 0, total: kept.length, matched: offers.length, checked: 0 });
+      onEvent({ kind: "jdProgress", scanned: totalBase, total: totalCount, matched: offers.length, checked: checkedBase });
       return new Promise((resolve) => {
         const child = spawn(process.execPath, [rootScript("bsk-extract"), "--mode", "jd-batch", "--max-chars", "12000"], {
           cwd: careerOpsRoot(),
@@ -129,7 +135,9 @@ export function runBrowserDiscovery(
             if (job) rejected.push(toOfferFor(job, { jdUnmatched: true }));
           }
           if (rejected.length > 0) onEvent({ kind: "jdRejected", offers: rejected });
-          onEvent({ kind: "jdProgress", scanned, total: kept.length, matched: offers.length, checked });
+          jdTotalSoFar = totalCount;
+          jdCheckedSoFar = checkedBase + checked;
+          onEvent({ kind: "jdProgress", scanned: totalCount, total: totalCount, matched: offers.length, checked: jdCheckedSoFar });
           resolve();
         };
         const consume = (line: string) => {
@@ -160,7 +168,7 @@ export function runBrowserDiscovery(
           } else {
             rejected.push(toOfferFor(job, { jdUnmatched: true }));
           }
-          onEvent({ kind: "jdProgress", scanned, total: kept.length, matched: offers.length, checked });
+          onEvent({ kind: "jdProgress", scanned: totalBase + scanned, total: totalCount, matched: offers.length, checked: checkedBase + checked });
         };
         child.stdout.on("data", (d: Buffer) => {
           buf += d.toString();
@@ -322,7 +330,7 @@ export function runBrowserDiscovery(
           // 落地门的定义就是「不进结果区」，这是刻意的。
           if (dropped.length > 0) onEvent({ kind: "folded", offers: dropped.map(toOffer) });
           if (keywords.length === 0) {
-            // 无可提取关键词：不做职责过滤，保留门后结果（与无职责搜索的旧行为一致）。
+            // 职责框留空（无关键词）：跳过读 JD，门后结果直接保留（与只按标题搜的旧行为一致）。
             for (const j of kept) {
               const offer = toOffer(j);
               if (seen.has(offer.url)) continue;

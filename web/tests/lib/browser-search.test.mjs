@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extractBrowserQuery, buildSearchUrls, expandSearchTargets, hasMultipleKeywords, parseSalaryText, matchesBrowserSalary, isSalaryUnknown, browserToParams, applyBrowserSalaryGate, applyBrowserCityGate, applyBrowserTitleGate, effectiveBrowserCity, browserCityValue, ZH_CITY_ANY, cleanSalaryText } from "../../src/lib/browser-search.mjs";
+import { extractBrowserQuery, buildSearchUrls, expandSearchTargets, titleSearchQuery, parseSalaryText, matchesBrowserSalary, isSalaryUnknown, browserToParams, applyBrowserSalaryGate, applyBrowserCityGate, applyBrowserTitleGate, effectiveBrowserCity, browserCityValue, ZH_CITY_ANY, cleanSalaryText } from "../../src/lib/browser-search.mjs";
 
 // ── cleanSalaryText —— 字形反爬清洗（工单 03 缺陷修复）──
 
@@ -24,25 +24,23 @@ test("parseSalaryText: BOSS PUA 数字已在采集侧解码为 ASCII，web 侧�
   assert.deepEqual(parseSalaryText("20-30K·13薪", "zhipin"), { minK: 20, maxK: 30 });
 });
 
-// ── hasMultipleKeywords —— ADR-0066 单关键词门 ──
+// ── titleSearchQuery —— 职位标题关键词 → 站点搜索串 ──
 
-test("hasMultipleKeywords: 单个关键词（含首尾空格）放行", () => {
-  assert.equal(hasMultipleKeywords("AI工程师"), false);
-  assert.equal(hasMultipleKeywords("  AI工程师  "), false);
-  assert.equal(hasMultipleKeywords("项目经理"), false);
+test("titleSearchQuery: 单关键词原样，多词按空白展开成 OR，已有 OR 不重复", () => {
+  assert.equal(titleSearchQuery("软件项目经理"), "软件项目经理");
+  assert.equal(titleSearchQuery(" 软件项目经理 "), "软件项目经理");
+  assert.equal(titleSearchQuery("项目经理 产品经理"), "项目经理 OR 产品经理");
+  assert.equal(titleSearchQuery("项目经理\t产品经理"), "项目经理 OR 产品经理");
+  assert.equal(titleSearchQuery("项目经理 OR 产品经理"), "项目经理 OR 产品经理");
+  assert.equal(titleSearchQuery("项目经理 项目经理"), "项目经理");
+  assert.equal(titleSearchQuery(""), "");
+  assert.equal(titleSearchQuery(undefined), "");
 });
 
-test("hasMultipleKeywords: 多词（内部空白）拦下", () => {
-  assert.equal(hasMultipleKeywords("AI 工程师"), true);
-  assert.equal(hasMultipleKeywords("算法\t工程师"), true);
-  assert.equal(hasMultipleKeywords("AI　工程师"), true); // 全角空格也是空白
-  assert.equal(hasMultipleKeywords("a OR b"), true);
-});
-
-test("hasMultipleKeywords: 空/纯空白/未填不报多词（缺失由必填校验拦）", () => {
-  assert.equal(hasMultipleKeywords(""), false);
-  assert.equal(hasMultipleKeywords("   "), false);
-  assert.equal(hasMultipleKeywords(undefined), false);
+test("titleSearchQuery 展开后猎聘按 OR 逐词拆目标、其余平台仍一条", () => {
+  const targets = expandSearchTargets(["zhipin", "liepin"], titleSearchQuery("项目经理 产品经理"), "");
+  assert.equal(targets.filter((t) => t.source === "zhipin").length, 1);
+  assert.equal(targets.filter((t) => t.source === "liepin").length, 2);
 });
 
 // ── browserToParams —— smin 编码（工单 02）──
@@ -54,6 +52,16 @@ test("browserToParams: 薪资下限编码为 smin，0/缺省省略", () => {
   assert.ok(!browserToParams("项目经理", ["zhipin"], "郑州", -5).includes("smin"));
   // 小数保留 1 位
   assert.ok(browserToParams("项目经理", ["zhipin"], "", 22.25).includes("smin=22.3"));
+});
+
+test("browserToParams: 可选职责文本编码为 zd，空白省略", () => {
+  const withDuty = new URLSearchParams(browserToParams("软件项目经理", ["zhipin"], "郑州", 20, "负责交付\n熟悉 PMP"));
+  assert.equal(withDuty.get("zh"), "软件项目经理");
+  assert.equal(withDuty.get("zd"), "负责交付\n熟悉 PMP");
+  for (const empty of [undefined, "", "   \n "]) {
+    const sp = new URLSearchParams(browserToParams("软件项目经理", ["zhipin"], "郑州", 20, empty));
+    assert.equal(sp.get("zd"), null);
+  }
 });
 
 test("drops site:/OR/city tokens and keeps every position keyword across OR groups", () => {

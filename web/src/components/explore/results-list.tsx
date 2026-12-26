@@ -115,6 +115,8 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
   // 采集门跑在 browser 路径上（bsk 服务端 / 扩展页侧两条 driver），与 explorer-view 的
   // isBsk 同构。ATS 扫描也被标题门筛，但页面拿不到它的被毙条数——见 GateCard 注释。
   const isBsk = mode === "browser" || (!isAi && scanSource === "bsk");
+  // 只有职责框填了内容、真正跑过 JD 匹配（jdStats 非空）才展示「职责匹配」列与命中口径。
+  const showJdCol = isBsk && !!jdStats;
   // 标题门配置弹窗的开关（工单 03 交互改弹窗）：触发按钮在工具栏，GatePanel 只渲染弹窗。
   // 关闭即放弃（用户决定 2026-10-31）：草稿不跨打开保留，所以入口按钮上不再挂「未保存」
   // 徽标——关掉弹窗后没有可回头保存的东西。
@@ -577,7 +579,7 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
               </th>
               <th scope="col" className="px-3 py-2">{t("explore.results.colTitle")}</th>
               <th scope="col" className="px-3 py-2">{t("explore.results.colSalary")}</th>
-              {isBsk && <th scope="col" className="w-[128px] px-3 py-2 text-right">{t("explore.results.colJdMatch")}</th>}
+              {showJdCol && <th scope="col" className="w-[128px] px-3 py-2 text-right">{t("explore.results.colJdMatch")}</th>}
               <th scope="col" className="px-3 py-2">{t("explore.results.colSource")}</th>
               <th scope="col" className="px-3 py-2 text-right">{t("explore.results.colActions")}</th>
             </tr>
@@ -594,7 +596,7 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
                 onToggleSelect={() => toggleSelect(o.url)}
                 // 行内拉黑与工具栏同一回路；不传 = 没有标题门（ATS 路径），按钮不渲染。
                 onBlacklist={isBsk ? () => blacklistOne(o) : undefined}
-                showJdMatch={isBsk}
+                showJdMatch={showJdCol}
               />
             ))}
           </tbody>

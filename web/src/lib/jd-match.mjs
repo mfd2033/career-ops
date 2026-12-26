@@ -1,6 +1,6 @@
-// jd-match.mjs — 岗位职责文本 → 关键词提取、职位描述（JD）模糊匹配打分、
-// 按平台生成搜索词。纯 .mjs：node:test 直接导入；Web 客户端/服务端（bsk 路径）
-// 与扩展路径共用同一份实现，避免两条 driver 的匹配口径漂移。
+// jd-match.mjs — 岗位职责文本 → 关键词提取、职位描述（JD）模糊匹配打分。
+// 纯 .mjs：node:test 直接导入；Web 客户端/服务端（bsk 路径）与扩展路径共用
+// 同一份实现，避免两条 driver 的匹配口径漂移。
 
 const LATIN_STOP = new Set([
   "a", "an", "and", "or", "the", "of", "to", "in", "on", "at", "for", "with", "by",
@@ -126,21 +126,4 @@ export function scoreJdMatch(jdText, keywords) {
     total: list.length,
     score: Math.round((matched.length / list.length) * 100),
   };
-}
-
-/**
- * 为某个平台生成搜索框用的查询词：职责文本本身不适合直接粘进搜索框，取提取
- * 出的关键词——猎聘只认单关键词（取首个），其余平台最多取 4 个用 ` OR ` 连接。
- * 纯函数 — 导出供测试与两条 driver 共用。
- * @param {string[]} [keywords]
- * @param {string} source
- * @param {number} [maxTerms]
- * @returns {string}
- */
-export function searchQueryForSource(keywords, source, maxTerms = 4) {
-  const list = (Array.isArray(keywords) ? keywords : []).map((k) => String(k ?? "").trim()).filter(Boolean);
-  if (list.length === 0) return "";
-  if (String(source) === "liepin") return list[0];
-  const n = Number.isFinite(Number(maxTerms)) && Number(maxTerms) > 0 ? Math.floor(Number(maxTerms)) : 4;
-  return list.slice(0, n).join(" OR ");
 }

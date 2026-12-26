@@ -472,6 +472,28 @@ export function buildSearchUrls(sources, query, cityName) {
 }
 
 /**
+ * 职位标题关键词 → 站点搜索串：多个候选词用空白分隔，按 OR 展开（用户在搜索框
+ * 里可能自己写了 OR，standalone OR 不重复拼）。空输入返回空串。
+ * @param {string} [raw] 职位标题关键词框里的原始文本
+ * @returns {string}
+ */
+export function titleSearchQuery(raw) {
+  const seen = new Set();
+  const words = [];
+  for (const word of String(raw ?? "")
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w && !/^or$/i.test(w))) {
+    const key = word.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    words.push(word);
+  }
+  return words.join(" OR ");
+}
+
+/**
  * 扩展/bsk 采集的目标展开：返回 {source, url}[]（成对，避免 buildSearchUrls 的
  * source↔url 齐序被拆词破坏）。
  *
@@ -507,18 +529,6 @@ export function expandSearchTargets(sources, query, cityName) {
   return out;
 }
 
-/**
- * ADR-0066 单关键词门：浏览器扫描只允许一个关键词。去首尾空格后仍含内部空白
- * （空格、全角空格、Tab 等）即视为多词 —— 多词会被 driveViaExtension 拼成 ` OR `
- * 展开、并对猎聘触发逐词拆 URL，使采集窗口数超过「选中平台数 ≤3」，破坏下半屏
- * 一行布局。故发起前用它拦下多词输入。空/纯空白返回 false（缺失词由既有必填校验拦）。
- * @param {string} query 用户填入的原始关键词
- * @returns {boolean} 含两个及以上关键词时为真
- */
-export function hasMultipleKeywords(query) {
-  return /\s/.test(String(query ?? "").trim());
-}
-
 /** Keep only known browser sources; the empty/absent/ non-array value means "all". */
 export function cleanBrowserSources(v) {
   if (!Array.isArray(v)) return [...BROWSER_SOURCES];
@@ -545,17 +555,19 @@ export function parseBrowserSources(s) {
 
 /**
  * Browser-mode URL codec (shareable/restorable hunt), mirroring aiToParams's
- * contract: ?mode=browser&zh=<query>&sources=<csv>[&city=<name>][&smin=<K>]. The
- * mode token is how a restored URL knows to land in the browser surface; the
+ * contract: ?mode=browser&zh=<query>&sources=<csv>[&city=<name>][&smin=<K>][&zd=<duties>].
+ * The mode token is how a restored URL knows to land in the browser surface; the
  * optional `city` param carries the logical Chinese city name so a city-filtered
- * hunt restores with its filter intact; `smin` carries the 薪资下限 (monthly K).
- * @param {string} zhQuery
+ * hunt restores with its filter intact; `smin` carries the 薪资下限 (monthly K);
+ * `zd` carries the optional 岗位职责 text for post-gate JD matching.
+ * @param {string} zhQuery 职位标题关键词（站点搜索词）
  * @param {string[]} sources
  * @param {string} [cityName] logical Chinese city, e.g. "郑州"; omitted = national
  * @param {number} [salaryMinK] salary floor in monthly K (e.g. 20); 0/omitted = off
+ * @param {string} [zhDuty] optional duties / job-description text
  * @returns {string}
  */
-export function browserToParams(zhQuery, sources, cityName, salaryMinK) {
+export function browserToParams(zhQuery, sources, cityName, salaryMinK, zhDuty) {
   const sp = new URLSearchParams();
   sp.set("mode", "browser");
   if (String(zhQuery ?? "").trim()) sp.set("zh", String(zhQuery).trim());
@@ -565,5 +577,7 @@ export function browserToParams(zhQuery, sources, cityName, salaryMinK) {
   if (city) sp.set("city", city);
   const smin = Number(salaryMinK);
   if (Number.isFinite(smin) && smin > 0) sp.set("smin", String(Math.round(smin * 10) / 10));
+  const duty = String(zhDuty ?? "").trim();
+  if (duty) sp.set("zd", duty);
   return sp.toString();
 }
