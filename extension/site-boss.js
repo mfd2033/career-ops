@@ -687,6 +687,25 @@
     });
   }
 
+  /** 站内抓详情页 HTML 兜底判下线：能读到 job-sec-text 即在线，命中「职位已关闭」即下线。 */
+  async function checkBossJobOfflineByPage(url) {
+    if (typeof fetch !== "function" || !url) return null;
+    try {
+      const r = await fetch(url, { credentials: "include" });
+      if (!r || !r.ok) return null;
+      const html = await r.text();
+      if (!html) return null;
+      const slim = html
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+      if (/职位已关闭|该职位已关闭|职位已下线|该职位已下线|停止招聘/.test(slim)) return true;
+      if (/job-sec-text|job-detail/.test(html)) return false;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async function checkMsgJobOffline(key, res) {
     let parts = null;
     try {
@@ -715,6 +734,8 @@
         }
       }
     }
+    const pageHint = await checkBossJobOfflineByPage(res && res.url);
+    if (pageHint != null) return pageHint;
     return checkJobOfflineByUrl(res && res.url);
   }
 
