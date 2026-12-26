@@ -25,7 +25,7 @@ export function InputClearButton({
   const keepFocus = (e: MouseEvent<HTMLButtonElement>) => e.preventDefault();
   const clearAndFocusInput = (e: MouseEvent<HTMLButtonElement>) => {
     onClear();
-    e.currentTarget.parentElement?.querySelector("input")?.focus();
+    (e.currentTarget.parentElement?.querySelector("input, textarea") as HTMLElement | null)?.focus();
   };
   return (
     <button

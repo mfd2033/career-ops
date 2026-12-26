@@ -16,6 +16,9 @@ import {
   applyBrowserCityGate,
   applyBrowserTitleGate,
   effectiveBrowserCity,
+  extractDutyKeywords,
+  scoreJdMatch,
+  searchQueryForSource,
   type AtsSource,
   type BrowserSource,
   type DiscoveredOffer,
@@ -28,7 +31,8 @@ import { extRequest } from "@/lib/ext-bridge";
 import { MAX_OFFER_LIMIT } from "@/lib/whats-new.mjs";
 import { readRemovedUrls, writeRemovedUrls } from "@/lib/explore-removed.mjs";
 import { isScannerMissing, isBrowserCollectorMissing } from "@/lib/explore-error.mjs";
-import { expandSearchTargets, hasMultipleKeywords } from "@/lib/browser-search.mjs";
+import { expandSearchTargets } from "@/lib/browser-search.mjs";
+import { extractJdTextFromHtml } from "@/lib/jd-html.mjs";
 import { maxSnapshotByBoard } from "@/lib/browser-progress.mjs";
 import { computeBottomHalfBounds } from "@/lib/explore-window-bounds.mjs";
 import { readScanMax } from "@/lib/scan-max.mjs";
@@ -87,6 +91,11 @@ export type SourceState = {
  *  ids in browser mode — a string key keeps both surfaces on one shape. */
 export type SourceMap = Partial<Record<string, SourceState>>;
 
+/** 职责模糊匹配进行中的进度（门后逐岗读取职位描述）。 */
+export type JdProgress = { done: number; total: number; matched: number };
+/** 职责模糊匹配结果的汇总：比对了几份 JD、其中命中几条。 */
+export type JdStats = { checked: number; total: number; matches: number };
+
 type ExploreCtx = {
   filters: ExploreFilters;
   setFilters: (f: ExploreFilters) => void;
@@ -107,6 +116,10 @@ type ExploreCtx = {
   capHit: boolean;
   droppedNoDate: number;
   status: string;
+  /** 职责模糊匹配实时进度（仅浏览器采集门后读取 JD 阶段有值）。 */
+  jdProgress: JdProgress;
+  /** 职责模糊匹配结果汇总；非浏览器 JD 搜索时为 null。 */
+  jdStats: JdStats | null;
   partial: boolean;
   error: string;
   /** The failure was the structured "scanner absent from this checkout" 400,
@@ -190,6 +203,7 @@ type ResultSnapshot = {
   status: string;
   error: string;
   scannerMissing: boolean;
+  jdStats?: JdStats | null;
   added: string[];
   aiTrace: AiTraceChunk[];
   aiCost: AiCost;
@@ -215,6 +229,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
   const [capHit, setCapHit] = useState(false);
   const [droppedNoDate, setDroppedNoDate] = useState(0);
   const [status, setStatus] = useState("");
+  const [jdProgress, setJdProgress] = useState<JdProgress>({ done: 0, total: 0, matched: 0 });
+  const [jdStats, setJdStats] = useState<JdStats | null>(null);
   const [partial, setPartial] = useState(false);
   const [error, setError] = useState("");
   const [scannerMissing, setScannerMissing] = useState(false);
@@ -271,6 +287,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setError("");
     setScannerMissing(false);
     setFolded([]);
+    setJdProgress({ done: 0, total: 0, matched: 0 });
+    setJdStats(null);
     setStatus(t("explore.disc.castingNet"));
     const init: Partial<Record<AtsSource, SourceState>> = {};
     for (const a of f.ats) init[a] = { state: "queued" };
@@ -410,14 +428,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     const f = filtersRef.current;
     const platforms = f.browserSources?.length ? f.browserSources : BROWSER_SOURCES;
     const query = f.zhQuery?.trim() ?? "";
-    // ADR-0066 单关键词门：浏览器扫描只支持一个关键词。视图层的 DiscoverBar 已在多词时
-    // 禁用按钮，但 empty-loose / degraded / failed 的重扫按钮直接调本函数绕过那道门，
-    // 故此处兜底拦下——不静默截断，报错后停在 failed 让用户改词。不消耗 runningRef。
-    if (query && hasMultipleKeywords(query)) {
-      setError(t("explore.discoverBrowserKeywordSingle"));
-      setPhase("failed");
-      return;
-    }
+    // 从岗位职责文本里提取用于职位描述模糊匹配的关键词（两条 driver 共用同一口径）。
+    const keywords = extractDutyKeywords(query);
     runningRef.current = true;
     setPhase("casting");
     setOffers([]);
@@ -430,6 +442,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setError("");
     setScannerMissing(false);
     setFolded([]);
+    setJdProgress({ done: 0, total: 0, matched: 0 });
+    setJdStats(null);
     const init: SourceMap = {};
     for (const p of platforms) init[p] = { state: "queued" };
     setSources(init);
@@ -442,12 +456,14 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     // script 采集,前端 2s 轮询 scan-progress;扩展未连通则走下方 Playwright 兜底流。
     // 端口/搜索 URL 与 runBrowserDiscovery 同源(buildSearchUrls + " OR " 展开)。
     const driveViaExtension = async (): Promise<void> => {
-      const queryForUrl = query.replace(/\s+/g, " OR ");
       // 与服务端 runBrowserDiscovery 同一解析（ADR-0029 决议 6）：显式选择覆盖偏好、
       // 「全国」哨兵关门、未设置回落 zhCityPreference。解析值同时喂搜索 URL 与城市门。
       const city = effectiveBrowserCity(f);
-      // 目标成对展开：猎聘拆词逐词一 URL，其余平台整串一条（见 expandSearchTargets）。
-      const targets = expandSearchTargets(platforms as unknown as string[], queryForUrl, city);
+      // 搜索框用提取出的关键词（整段岗位职责不适合直接粘进搜索框）：猎聘只取首个
+      // 关键词，其余平台最多 4 个用 OR 连接；目标仍成对展开（见 expandSearchTargets）。
+      const targets = platforms.flatMap((p) =>
+        expandSearchTargets([p as unknown as string], searchQueryForSource(keywords, p as unknown as string), city),
+      );
       // 每站采集上限走用户配置（配置页可改，默认猎聘 1200 / BOSS/智联 400），随消息
       // 传给扩展 content script 的累积器，防分页型大关键词被 400 硬上限截掉末页。
       const scanMax = readScanMax();
@@ -581,13 +597,52 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       const kept = gated.kept;
       // 被毙掉的也要落台账（status=skipped_title），与 bsk 路径同一个写入点。
       void recordFiltered(gated.dropped, scanId);
-      setOffers(kept);
       setFolded(gated.dropped);
-      if (kept.length > 0) {
-        setMatchCount(kept.length);
-        setCompaniesScanned(kept.length);
+      // ── 职责模糊匹配（扩展路径）：只读取通过城市/薪资/标题门的岗位的职位描述正文 ──
+      // 页面经 web-bridge 向 background 要 fetch-detail-html（SW fetch / 51job 后台标签页），
+      // 用 DOMParser 按站点选择器取正文。读不到（风控/登录墙/抓取失败）标 jdUnmatched，
+      // 读过但零命中标 jdScore:0——两者都不算命中、进只读折叠区。某平台连续 3 次读不到
+      // 就跳过该平台剩余岗位，避免在受限平台上逐个空等。
+      setJdProgress({ done: 0, total: kept.length, matched: 0 });
+      if (kept.length > 0) setStatus(t("explore.disc.readingJdStatus"));
+      const jdHits: DiscoveredOffer[] = [];
+      const jdRejected: DiscoveredOffer[] = [];
+      let jdChecked = 0;
+      if (keywords.length > 0) {
+        const failStreak = new Map<string, number>();
+        for (let i = 0; i < kept.length; i++) {
+          const offer = kept[i];
+          const board = (offer.source ?? "").replace(/^browser-/, "");
+          let jdText = "";
+          if ((failStreak.get(board) ?? 0) < 3) {
+            const res = await extRequest({ type: "fetch-detail-html", url: offer.url }, 20_000);
+            if (res && res.ok && typeof res.html === "string") jdText = extractJdTextFromHtml(res.html, board);
+            failStreak.set(board, jdText ? 0 : (failStreak.get(board) ?? 0) + 1);
+          }
+          if (!jdText) {
+            jdRejected.push({ ...offer, jdUnmatched: true });
+          } else {
+            jdChecked += 1;
+            const scored = scoreJdMatch(jdText, keywords);
+            if (scored.matchedCount > 0) jdHits.push({ ...offer, jdScore: scored.score, jdMatched: scored.matched });
+            else jdRejected.push({ ...offer, jdScore: 0, jdMatched: [] });
+          }
+          setJdProgress({ done: i + 1, total: kept.length, matched: jdHits.length });
+        }
+      } else {
+        // 提不出关键词（极少数脏输入）：不做职责过滤，保留门后结果。
+        jdHits.push(...kept);
+        jdChecked = kept.length;
+      }
+      const matchedOffers = [...jdHits].sort((a, b) => (b.jdScore ?? 0) - (a.jdScore ?? 0));
+      setJdStats({ checked: jdChecked, total: kept.length, matches: matchedOffers.length });
+      if (jdRejected.length > 0) setFolded((prev) => [...prev, ...jdRejected]);
+      setOffers(matchedOffers);
+      if (matchedOffers.length > 0) {
+        setMatchCount(matchedOffers.length);
+        setCompaniesScanned(matchedOffers.length);
         setPhase("revealing");
-        setStatus(t(kept.length === 1 ? "explore.disc.browserFoundOne" : "explore.disc.browserFoundMany", { n: kept.length }));
+        setStatus(t(matchedOffers.length === 1 ? "explore.disc.browserFoundOne" : "explore.disc.browserFoundMany", { n: matchedOffers.length }));
         window.setTimeout(() => setPhase("results"), 850);
       } else if (failed.length) {
         setPhase("degraded");
@@ -612,6 +667,10 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     // 被采集门毙掉的岗位，来自服务端的 kind:"folded" 事件（ADR-0029 决议 4）。
     // 名字避开组件态的 folded —— 同名局部会把它遮住，届时 setFolded 拿不到本批数据。
     const foldedAcc: DiscoveredOffer[] = [];
+    // 门后读过但未命中/没能读取职位描述的岗位（kind:"jdRejected"）：只进折叠区，不落台账。
+    const jdRejectedAcc: DiscoveredOffer[] = [];
+    let jdCheckedAcc = 0;
+    let jdTotalAcc = 0;
     let sawError = "";
     let sawCollectorMissing = false; // Playwright collector absent — structured 400 → blocked
     let reachedAcc = 0; // platforms that completed a real sweep
@@ -666,6 +725,16 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
                 // 「已过滤」折叠区。
                 foldedAcc.push(...ev.offers);
                 break;
+              case "jdRejected":
+                // 门后读 JD 未命中/未读取的岗位：只进只读折叠区，不算命中。
+                jdRejectedAcc.push(...ev.offers);
+                break;
+              case "jdProgress":
+                jdTotalAcc = ev.total;
+                if (typeof ev.checked === "number") jdCheckedAcc = ev.checked;
+                setJdProgress({ done: ev.scanned, total: ev.total, matched: ev.matched });
+                setStatus(t("explore.disc.readingJdStatus"));
+                break;
               case "summary":
                 reachedAcc = ev.companiesScanned;
                 setCompaniesScanned(ev.companiesScanned);
@@ -696,7 +765,11 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     // 落台账（status=skipped_title）——与扩展路径同一个写入点（ADR-0029 决议 4）。
     void recordFiltered(foldedAcc, bskScanId);
     setFolded(foldedAcc);
+    if (jdRejectedAcc.length > 0) setFolded((prev) => [...prev, ...jdRejectedAcc]);
+    if (jdTotalAcc > 0) setJdStats({ checked: jdCheckedAcc, total: jdTotalAcc, matches: acc.length });
     if (acc.length > 0) {
+      // 命中岗位按职责匹配度从高到低排（稳定排序，同分保持采集顺序）。
+      setOffers([...acc].sort((a, b) => (b.jdScore ?? 0) - (a.jdScore ?? 0)));
       setMatchCount(acc.length);
       setPhase("revealing");
       setStatus(t(acc.length === 1 ? "explore.disc.browserFoundOne" : "explore.disc.browserFoundMany", { n: acc.length }));
@@ -739,6 +812,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
       setPartial(false);
       setSources({});
       setError("");
+      setJdStats(null);
+      setJdProgress({ done: 0, total: 0, matched: 0 });
     }
     try {
       // A finite ceiling, not `all`: explorer-view renders every offer it gets,
@@ -871,6 +946,8 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setMatchCount(0);
     setCompaniesScanned(0);
     setStatus("");
+    setJdStats(null);
+    setJdProgress({ done: 0, total: 0, matched: 0 });
     setPartial(false);
     setError("");
     setScannerMissing(false);
@@ -1043,6 +1120,7 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     setStatus(typeof snap.status === "string" ? snap.status : "");
     setError(typeof snap.error === "string" ? snap.error : "");
     setScannerMissing(!!snap.scannerMissing);
+    setJdStats(snap.jdStats ?? null);
     setAdded(new Set(Array.isArray(snap.added) ? snap.added : []));
     setAiTrace(Array.isArray(snap.aiTrace) ? snap.aiTrace : []);
     setAiCost(snap.aiCost ?? { searches: 0, candidates: 0, fetches: 0 });
@@ -1060,23 +1138,23 @@ export function ExploreProvider({ children }: { children: React.ReactNode }) {
     try {
       const snap: ResultSnapshot = {
         v: 1, mode, scanSource, phase, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources,
-        partial, status, error, scannerMissing, added: [...added], aiTrace, aiCost, aiIntent,
+        partial, status, error, scannerMissing, jdStats, added: [...added], aiTrace, aiCost, aiIntent,
       };
       sessionStorage.setItem(RESULTS_KEY, JSON.stringify(snap));
     } catch {
       /* sessionStorage full/unavailable — non-fatal */
     }
-  }, [phase, mode, scanSource, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources, partial, status, error, scannerMissing, added, aiTrace, aiCost, aiIntent]);
+  }, [phase, mode, scanSource, offers, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, sources, partial, status, error, scannerMissing, jdStats, added, aiTrace, aiCost, aiIntent]);
 
   const value = useMemo(
     () => ({
       filters, setFilters, initFilters, phase,
       running: phase === "casting" || phase === "scanning" || phase === "revealing" || phase === "hunting",
-      offers, folded, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, partial, error, scannerMissing, added, removed, restored, removeOffers, restoreRemoved, syncRemovedFromStorage, adding,
+      offers, folded, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, jdProgress, jdStats, partial, error, scannerMissing, added, removed, restored, removeOffers, restoreRemoved, syncRemovedFromStorage, adding,
       discover, discoverBrowser, loadFresh, addToPipeline, restoreSeen, restoring, applyPatch, reset,
       mode, setMode, scanSource, setScanSource, enabledSources, aiIntent, setAiIntent, discoverAI, aiTrace, aiCost,
     }),
-    [filters, setFilters, initFilters, phase, offers, folded, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, partial, error, scannerMissing, added, removed, restored, removeOffers, restoreRemoved, syncRemovedFromStorage, adding, discover, discoverBrowser, loadFresh, addToPipeline, restoreSeen, restoring, applyPatch, reset, mode, setMode, scanSource, setScanSource, enabledSources, aiIntent, discoverAI, aiTrace, aiCost],
+    [filters, setFilters, initFilters, phase, offers, folded, sources, matchCount, companiesScanned, companiesAvailable, capHit, droppedNoDate, status, jdProgress, jdStats, partial, error, scannerMissing, added, removed, restored, removeOffers, restoreRemoved, syncRemovedFromStorage, adding, discover, discoverBrowser, loadFresh, addToPipeline, restoreSeen, restoring, applyPatch, reset, mode, setMode, scanSource, setScanSource, enabledSources, aiIntent, discoverAI, aiTrace, aiCost],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -93,6 +93,12 @@ function FilteredFold({ offers }: { offers: DiscoveredOffer[] }) {
                       : t("explore.results.filteredReasonNoPositive")}
                   </span>
                 )}
+                {/* 职责模糊匹配未命中 / 未能读取职位描述：同样只在这里可查，不进结果区。 */}
+                {o.jdUnmatched ? (
+                  <span className="text-faint">{t("explore.results.filteredReasonJdUnread")}</span>
+                ) : typeof o.jdScore === "number" && o.jdScore === 0 ? (
+                  <span className="text-faint">{t("explore.results.filteredReasonJdNoMatch")}</span>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -104,7 +110,7 @@ function FilteredFold({ offers }: { offers: DiscoveredOffer[] }) {
 }
 
 export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tagVocab?: TagVocab }) {
-  const { companiesScanned, partial, addToPipeline, added, removed, removeOffers, restoreRemoved, mode, restoreSeen, restoring, folded, filters, setFilters, scanSource } = useExplore();
+  const { companiesScanned, partial, addToPipeline, added, removed, removeOffers, restoreRemoved, mode, restoreSeen, restoring, folded, filters, setFilters, scanSource, jdStats } = useExplore();
   const isAi = mode === "ai";
   // 采集门跑在 browser 路径上（bsk 服务端 / 扩展页侧两条 driver），与 explorer-view 的
   // isBsk 同构。ATS 扫描也被标题门筛，但页面拿不到它的被毙条数——见 GateCard 注释。
@@ -343,13 +349,20 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
       <div className="flex flex-wrap items-center gap-3">
         <div>
           <p className="text-sm text-foreground">
-            <span className="font-semibold">{counts[tab]}</span> {isAi ? t(remaining.length === 1 ? "explore.results.candidateOne" : "explore.results.candidateMany", { n: counts[tab] }) : t(remaining.length === 1 ? "explore.results.freshRoleOne" : "explore.results.freshRoleMany", { n: counts[tab] })}
+            <span className="font-semibold">{counts[tab]}</span>{" "}
+            {isAi
+              ? t(remaining.length === 1 ? "explore.results.candidateOne" : "explore.results.candidateMany", { n: counts[tab] })
+              : isBsk && jdStats
+                ? t(remaining.length === 1 ? "explore.results.matchRoleOne" : "explore.results.matchRoleMany", { n: counts[tab] })
+                : t(remaining.length === 1 ? "explore.results.freshRoleOne" : "explore.results.freshRoleMany", { n: counts[tab] })}
             {isAi && <CostHint className="ml-2 align-middle text-faint" />}
           </p>
           <p className="text-[12px] text-faint">
             {isAi
               ? t("explore.results.aiSubtext")
-              : `${companiesScanned > 0 ? t("explore.results.companiesScanned", { n: companiesScanned }) : ""}${t("explore.results.zeroTokens")}${partial ? t("explore.results.partialNote") : ""}`}
+              : isBsk && jdStats
+                ? `${t("explore.results.jdSubtext", { checked: jdStats.checked, hits: jdStats.matches })}${partial ? t("explore.results.partialNote") : ""}`
+                : `${companiesScanned > 0 ? t("explore.results.companiesScanned", { n: companiesScanned }) : ""}${t("explore.results.zeroTokens")}${partial ? t("explore.results.partialNote") : ""}`}
           </p>
         </div>
 
@@ -564,6 +577,7 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
               </th>
               <th scope="col" className="px-3 py-2">{t("explore.results.colTitle")}</th>
               <th scope="col" className="px-3 py-2">{t("explore.results.colSalary")}</th>
+              {isBsk && <th scope="col" className="w-[128px] px-3 py-2 text-right">{t("explore.results.colJdMatch")}</th>}
               <th scope="col" className="px-3 py-2">{t("explore.results.colSource")}</th>
               <th scope="col" className="px-3 py-2 text-right">{t("explore.results.colActions")}</th>
             </tr>
@@ -580,6 +594,7 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
                 onToggleSelect={() => toggleSelect(o.url)}
                 // 行内拉黑与工具栏同一回路；不传 = 没有标题门（ATS 路径），按钮不渲染。
                 onBlacklist={isBsk ? () => blacklistOne(o) : undefined}
+                showJdMatch={isBsk}
               />
             ))}
           </tbody>

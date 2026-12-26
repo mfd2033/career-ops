@@ -56,7 +56,8 @@ export type ExploreFilters = {
   mode?: ExploreMode;
   /** platform selection for the browser hunt (default: all) */
   browserSources?: BrowserSource[];
-  /** Chinese keyword for the browser hunt ("AI 工程师") */
+  /** 岗位职责 / 职位介绍文本（可多行，如「负责软件项目的整体规划…」）。浏览器采集
+   *  会从中提取关键词，到各平台职位的职位描述里做模糊匹配（不再只比对职位标题）。 */
   zhQuery?: string;
   /** Optional logical Chinese city to filter the browser hunt by (e.g. "郑州").
    *  Only the three browser boards honor it. Three states (ADR-0029 决议 6):
@@ -120,6 +121,15 @@ export type DiscoveredOffer = {
   /** set ONLY when a salary floor gate was active and this offer's salary text
    *  yielded no monthly value (无薪资/元/天/乱文本) → 「薪资未知」打标放行. */
   salaryUnknown?: true;
+  // ── 职责模糊匹配（浏览器采集：通过三道门后读取职位描述正文再比对）──
+  /** 命中的职责关键词（按关键词表顺序），仅 JD 匹配命中时写入 */
+  jdMatched?: string[];
+  /** 职责匹配分数 0-100（命中数 / 关键词总数 * 100）。读过 JD 但 0 命中时也在
+   *  被过滤条目上写入 0，用来区分「未命中」与「未读取」。 */
+  jdScore?: number;
+  /** 读过但职位描述正文未能读取（平台风控/登录墙/抓取失败）→ 标为「未匹配」，
+   *  不计入命中、不进结果区（进只读「已过滤」折叠区）。 */
+  jdUnmatched?: true;
   // ── AI-search (modes/discover.md) additions — all optional, so the
   //    deterministic scan offer is unaffected (fields simply absent). ──
   /** present ONLY on AI offers → drives the "unverified" badge. AI finds can't be
@@ -148,6 +158,11 @@ export type ScanEvent =
   // 要写一行 status=skipped_title，结果区的「已过滤」折叠区要展示它们。只有服务端
   // 的 browser 路径会发——扩展路径的 dropped 是页面侧自己算出来的，无需回传。
   | { kind: "folded"; offers: DiscoveredOffer[] }
+  // 职责模糊匹配：通过三道门但未命中/没能读取职位描述的岗位（只进折叠区，不落
+  // skipped_title 台账——它们不是被标题门毙掉的）。
+  | { kind: "jdRejected"; offers: DiscoveredOffer[] }
+  // 正在读取并匹配职位描述（浏览器路径，门后逐岗读取 JD 的进度）。
+  | { kind: "jdProgress"; scanned: number; total: number; matched: number; checked?: number }
   | {
       kind: "summary";
       companiesScanned: number;
@@ -182,6 +197,8 @@ import {
 // matchesBrowserSalary / matchesBrowserCity 是三道门里前两道的单元级形态，只剩
 // browser-search.mjs 内部与单测的调用方，不经此处。
 export { isSalaryUnknown, applyBrowserSalaryGate, applyBrowserCityGate, applyBrowserTitleGate, effectiveBrowserCity, ZH_CITY_ANY } from "./browser-search.mjs";
+// 职责模糊匹配纯函数（jd-match.mjs）：两条 driver 与结果区共用同一份关键词提取/打分口径。
+export { extractDutyKeywords, scoreJdMatch, searchQueryForSource, normalizeMatchText } from "./jd-match.mjs";
 
 function clampNum(v: unknown, lo: number, hi: number, fallback: number): number {
   const n = Number(v);
@@ -233,7 +250,8 @@ export function parseExplorePatch(
   if (raw.browserSources !== undefined) {
     next.browserSources = cleanBrowserSources(raw.browserSources) as BrowserSource[];
   }
-  if (raw.zhQuery !== undefined) next.zhQuery = String(raw.zhQuery).slice(0, 200);
+  // 岗位职责文本可多行，放宽上限（旧的 200 字只够单关键词）。
+  if (raw.zhQuery !== undefined) next.zhQuery = String(raw.zhQuery).slice(0, 2000);
   if (raw.zhCity !== undefined) next.zhCity = String(raw.zhCity).trim().slice(0, 50);
   if (raw.zhSalaryMin !== undefined) {
     const n = Number(raw.zhSalaryMin);
@@ -299,7 +317,7 @@ export function paramsToBrowser(sp: URLSearchParams, base: ExploreFilters = DEFA
   return {
     ...base,
     browserSources: parsed.length ? (parsed as BrowserSource[]) : [...BROWSER_SOURCES],
-    zhQuery: sp.get("zh") ?? "",
+    zhQuery: (sp.get("zh") ?? "").slice(0, 2000),
     zhCity: (sp.get("city") ?? "").trim(),
     zhSalaryMin: Number.isFinite(smin) && smin > 0 ? smin : undefined,
     mode: "browser",

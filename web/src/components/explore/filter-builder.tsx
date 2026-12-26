@@ -23,8 +23,10 @@ const STYLE = `
 .co-fb__chip.inc{color:hsl(26 78% 42%);background:hsl(26 73% 51% / .11);border-color:hsl(26 73% 51% / .26)}
 html.dark .co-fb__chip.inc{color:hsl(26 86% 70%);background:hsl(26 80% 55% / .14);border-color:hsl(26 80% 55% / .28)}
 .co-fb__field{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;min-height:2.6rem;padding:.45rem .55rem;border-radius:.7rem}
+.co-fb__field--area{align-items:flex-start}
 .co-fb__field input{flex:1;min-width:7rem;background:transparent;border:none;outline:none;font-size:13.5px;color:inherit}
-.co-fb__field input::placeholder{color:var(--co-faint,hsl(0 0% 60%))}
+.co-fb__field textarea{flex:1;min-width:7rem;min-height:5.2rem;padding:0;background:transparent;border:none;outline:none;font-size:13.5px;line-height:1.65;color:inherit;resize:vertical}
+.co-fb__field input::placeholder,.co-fb__field textarea::placeholder{color:var(--co-faint,hsl(0 0% 60%))}
 .co-fb__field select{flex:1;min-width:7rem;background:transparent;border:none;outline:none;font-size:13.5px;color:inherit;color-scheme:light dark}
 @media (max-width:639px){.co-fb__chip button{min-width:44px;min-height:44px;justify-content:center}.co-fb__chip{min-height:44px}.co-fb__field{min-height:44px}.co-fb__field input,.co-fb__field select{min-height:32px}}
 `;
@@ -141,14 +143,13 @@ export function FilterBuilder({
         <div>
           <Label hint={t("explore.filter.zhQuerySingleHint")}>{t("explore.filter.zhQuery")}</Label>
           {/* relative + pr 留白：容纳内嵌 ×（ADR-0059 决议 1/8） */}
-          <div className="co-fb__field relative border border-border bg-surface/40 focus-within:border-brand/40 transition-colors">
+          <div className="co-fb__field co-fb__field--area relative border border-border bg-surface/40 focus-within:border-brand/40 transition-colors">
             <Search className="size-3.5 shrink-0 text-muted" />
-            <input
+            <textarea
               value={filters.zhQuery ?? ""}
               onChange={(e) => set({ zhQuery: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-              }}
+              rows={3}
+              aria-label={t("explore.filter.zhQuery")}
               placeholder={t("explore.filter.zhQueryPlaceholder")}
               className="min-w-0 flex-1 bg-transparent pr-6 outline-none"
             />
@@ -156,8 +157,14 @@ export function FilterBuilder({
               show={(filters.zhQuery ?? "").length > 0}
               onClear={() => set({ zhQuery: "" })}
               label={t("explore.filter.clearQuery")}
+              className="right-2 top-2.5 translate-y-0"
             />
           </div>
+          <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted">
+            {t("explore.filter.zhQueryHelperLead")}
+            <span className="font-medium text-foreground">{t("explore.filter.zhQueryHelperEmph")}</span>
+            {t("explore.filter.zhQueryHelperTail")}
+          </p>
         </div>
         <div>
           <Label hint={t("explore.filter.zhCityHint")}>{t("explore.filter.zhCity")}</Label>

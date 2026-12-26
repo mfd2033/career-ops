@@ -244,6 +244,7 @@ export function DiscoveryRow({
   selected,
   onToggleSelect,
   onBlacklist,
+  showJdMatch,
 }: {
   offer: DiscoveredOffer;
   inPipeline: boolean;
@@ -254,6 +255,8 @@ export function DiscoveryRow({
   /** 单行拉黑：由 ResultsList 接入标题门黑名单草稿（与工具栏「拉黑所选」同一回路）。
    *  不传 = 这条路径没有标题门（ATS），按钮不渲染——点了没反应的按钮比没有更糟。 */
   onBlacklist?: () => void;
+  /** 是否显示「职责匹配」列（浏览器采集的职责模糊匹配路径为真）。 */
+  showJdMatch?: boolean;
 }) {
   const { t } = useI18n();
   const { removeOffers } = useExplore();
@@ -320,6 +323,18 @@ export function DiscoveryRow({
           )}
           {offer.why && <span className="truncate text-brand/80">{offer.why}</span>}
         </div>
+        {/* 职责模糊匹配：列出命中这段岗位职责的关键词（按提取顺序）。 */}
+        {offer.jdMatched && offer.jdMatched.length > 0 && (
+          <div className="mt-0.5 text-[11px] text-muted">
+            {t("explore.results.jdHits")}
+            {offer.jdMatched.map((kw, i) => (
+              <span key={kw}>
+                {i > 0 ? " · " : ""}
+                <span className="font-medium text-brand-text">{kw}</span>
+              </span>
+            ))}
+          </div>
+        )}
       </td>
       <td className="px-3 py-2">
         {/* 薪资原文直出；解析不出月薪 → 并列「薪资未知」（与卡片同一口径，不是二选一） */}
@@ -335,6 +350,28 @@ export function DiscoveryRow({
           <span className="text-faint">—</span>
         )}
       </td>
+      {showJdMatch && (
+        <td className="whitespace-nowrap px-3 py-2 text-right">
+          {typeof offer.jdScore === "number" ? (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 text-[12.5px] font-semibold tabular-nums",
+                offer.jdScore >= 70 ? "text-emerald-600 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300",
+              )}
+            >
+              <span className="size-1.5 rounded-full bg-current" />
+              {offer.jdScore}%
+              <span className="inline-block h-1 w-9 overflow-hidden rounded-full bg-foreground/10 align-middle">
+                <span className="block h-full rounded-full bg-current" style={{ width: `${Math.max(4, Math.min(100, offer.jdScore))}%` }} />
+              </span>
+            </span>
+          ) : offer.jdUnmatched ? (
+            <span className="text-[11px] text-faint">{t("explore.results.jdUnmatched")}</span>
+          ) : (
+            <span className="text-faint">—</span>
+          )}
+        </td>
+      )}
       <td className="px-3 py-2">
         {/* 浏览器(BSK)来源无展示价值，隐藏；保留 ATS 来源标识（与卡片同一口径） */}
         {offer.ats !== "browser" ? (

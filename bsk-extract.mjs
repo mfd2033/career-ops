@@ -527,6 +527,69 @@ export async function extractWithBsk({ url, mode = 'jd', max = 200, maxChars = 1
 }
 
 /**
+ * 批量读取职位详情（职责模糊匹配用）：同一个 bsk 会话内依次导航每个 URL 读 JD，
+ * 每读完一条立即回调 onResult（成功返回 normalizeJd 的 { url, title, text }；
+ * 失败返回 { url, error, code }）。单条失败不中断整批；遇到验证码/登录墙不做
+ * request-help（批量场景下交给调用方把该平台未读岗位标为「未匹配」）。
+ * @param {{ urls: string[], maxChars?: number, onResult?: (r: object) => void }} opts
+ */
+export async function extractJdBatchWithBsk({ urls, maxChars = 12000, onResult }) {
+  const list = (Array.isArray(urls) ? urls : []).map((u) => String(u ?? '').trim()).filter(Boolean);
+  if (list.length === 0) return;
+  try {
+    await runBsk(['status'], DAEMON_PROBE_TIMEOUT_MS);
+  } catch (err) {
+    if (err.code === 'bsk_missing') throw err;
+    const e = new Error('bsk daemon not reachable — start browser-skill (`bsk status`) and re-run; do not retry blindly');
+    e.code = 'bsk_daemon_offline';
+    throw e;
+  }
+
+  let sessionId = '';
+  try {
+    const started = await runBsk(['session', 'start', '--json'], 15_000);
+    sessionId = parseSessionId(started.stdout);
+    if (!sessionId) {
+      const e = new Error(`could not parse a session id from: ${started.stdout || '(empty output)'}`);
+      e.code = 'session_failed';
+      throw e;
+    }
+    for (const url of list) {
+      let result;
+      try {
+        const guard = rejectPrivateOrInvalid(url);
+        if (guard) {
+          const e = new Error(guard.reason);
+          e.code = guard.code;
+          throw e;
+        }
+        if (!isZhJobHost(url)) {
+          const e = new Error(`bsk extractor is wired for the Chinese boards (zhipin/liepin/zhaopin/51job); got ${hostOf(url)}`);
+          e.code = 'not_zh_job';
+          throw e;
+        }
+        await runBsk(['navigate', url, '--session', sessionId, '--wait-until', 'domcontentloaded'], NAVIGATE_TIMEOUT_MS);
+        const raw = await readDomReadyViaBsk(sessionId, 'jd', url);
+        result = looksLikeCaptchaWall(raw)
+          ? { url, error: '需要人工过验证', code: 'captcha_wall' }
+          : normalizeJd(raw, raw.url || url, maxChars);
+      } catch (err) {
+        result = { url, error: (err && err.message) || String(err), code: (err && err.code) || 'bsk_extract_error' };
+      }
+      if (typeof onResult === 'function') onResult(result);
+    }
+  } finally {
+    if (sessionId) {
+      try {
+        await runBsk(['session', 'stop', sessionId], 10_000);
+      } catch {
+        // the session auto-expires after idle; never mask the real result
+      }
+    }
+  }
+}
+
+/**
  * Parse `bsk cooperate sync --json` into the one-shot credentials a shared-tab
  * action needs.
  *
@@ -918,8 +981,10 @@ export function listingWithCities(raw, baseUrl, max = 200) {
 
 const USAGE = `Usage:
   node bsk-extract.mjs <url> [--mode jd|listing] [--max N] [--max-chars N]
+  node bsk-extract.mjs --mode jd-batch [--max-chars N] < urls.txt
 
   --mode jd|listing  jd (default) returns { url, title, text }; listing returns { url, jobs }
+  --mode jd-batch    read JD-detail URLs from stdin (one per line), emit one JSON line each
   --max N            listing: maximum postings to return (default 200)
   --max-chars N      jd: text cap (default 12000)
   --help, -h         Show this help
@@ -944,12 +1009,35 @@ function main() {
     else if (tok === '--max-chars' && args[i + 1] !== undefined) maxChars = Number(args[++i]);
     else if (typeof tok === 'string' && !tok.startsWith('-') && url === undefined) url = tok;
   }
-  if (!url) {
-    console.error(JSON.stringify({ error: `usage: ${USAGE.split('\n')[1].trim()}`, code: 'no_url' }));
+  if (mode !== 'jd' && mode !== 'listing' && mode !== 'jd-batch') {
+    console.error(JSON.stringify({ error: `unknown mode "${mode}" (expected jd|listing|jd-batch)`, code: 'bad_mode' }));
     process.exit(1);
   }
-  if (mode !== 'jd' && mode !== 'listing') {
-    console.error(JSON.stringify({ error: `unknown mode "${mode}" (expected jd|listing)`, code: 'bad_mode' }));
+  if (mode === 'jd-batch') {
+    const chunks = [];
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => chunks.push(chunk));
+    process.stdin.on('end', () => {
+      const urls = chunks
+        .join('')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      extractJdBatchWithBsk({
+        urls,
+        maxChars,
+        onResult: (result) => {
+          process.stdout.write(`${JSON.stringify(result)}\n`);
+        },
+      }).catch((err) => {
+        console.error(JSON.stringify({ error: err.message, code: err.code || 'bsk_extract_error' }));
+        process.exitCode = 1;
+      });
+    });
+    return;
+  }
+  if (!url) {
+    console.error(JSON.stringify({ error: `usage: ${USAGE.split('\n')[1].trim()}`, code: 'no_url' }));
     process.exit(1);
   }
 

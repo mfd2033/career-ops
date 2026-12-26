@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { cleanBrowserSources, expandSearchTargets, applyBrowserCityGate, applyBrowserSalaryGate, applyBrowserTitleGate, effectiveBrowserCity, cleanSalaryText } from "../browser-search.mjs";
+import { extractDutyKeywords, scoreJdMatch, searchQueryForSource } from "../jd-match.mjs";
 import { type BrowserSource, type DiscoveredOffer, type ExploreFilters, type ScanEvent } from "@/lib/explore";
 
 export type { DiscoveredOffer, ScanEvent } from "@/lib/explore";
@@ -55,17 +56,18 @@ export function runBrowserDiscovery(
 ): Promise<DiscoveredOffer[]> {
   return new Promise((resolve) => {
     const sources = cleanBrowserSources(filters.browserSources as unknown as BrowserSource[] | undefined) as BrowserSource[];
-    // 用户在关键词框用空格分隔多个职位候选（便于手动编辑）。实际搜索时按 CLI query
-    // 语义把连续空白替换成 OR，使各平台按"多候选职位"处理，而不是把整串当作单个 AND 短语。
-    const query = (filters.zhQuery ?? "").trim().replace(/\s+/g, " OR ");
+    // 岗位职责文本 → 关键词表（两条 driver 同一口径，见 jd-match.mjs）。搜索框只放
+    // searchQueryForSource 生成的短查询（猎聘取首个关键词，其余平台最多 4 个 OR 连接），
+    // 整段职责只用于门后读取职位描述做模糊匹配。
+    const keywords = extractDutyKeywords(filters.zhQuery ?? "");
     // 城市条件由 effectiveBrowserCity 解析（ADR-0029 决议 6）：显式选择 → 覆盖偏好；
     // 「全国」哨兵 → 门关闭；未设置 → 回落 zhCityPreference。解析值同时驱动搜索 URL 与
     // 城市门，两者才会说同一件事（否则会「全国搜、按郑州筛」）。
     const city = effectiveBrowserCity(filters);
-    // 采集目标成对展开：猎聘搜索框不支持 OR 分隔的多关键词（只认单关键词），逐词
-    // 拆成多条搜索 URL，每词一个采集会话；BOSS/智联整串一条。避免 buildSearchUrls
-    // 的 source↔url 齐序被拆词破坏。
-    const targets = expandSearchTargets(sources, query, city);
+    // 采集目标成对展开：每个平台一条搜索 URL（source↔url 成对，避免齐序被拆词破坏）。
+    const targets = sources.flatMap((source) =>
+      expandSearchTargets([source as unknown as string], searchQueryForSource(keywords, source as unknown as string), city),
+    );
     const urls = targets.map((t) => t.url);
 
     const offers: DiscoveredOffer[] = [];
@@ -89,6 +91,113 @@ export function runBrowserDiscovery(
     // much slower than ATS HTTP, and the first run can sit on a login popup.
     const childTimeoutMs = 300_000;
     let idx = 0;
+
+    // 职责模糊匹配（bsk 路径）：通过三道门的岗位交给一个 bsk 会话批量读 JD
+    // （bsk-extract --mode jd-batch，NDJSON 逐条返回），每读一条立即打分并上报进度；
+    // 未命中/读不到正文的进 jdRejected 事件（只进只读折叠区，不落 skipped_title 台账）。
+    const runJdBatch = (
+      kept: BskReject[],
+      toOfferFor: (j: BskReject, jd?: Partial<Pick<DiscoveredOffer, "jdScore" | "jdMatched" | "jdUnmatched">>) => DiscoveredOffer,
+    ): Promise<void> => {
+      const urlsForBatch = kept.map((j) => String(j.url ?? "").trim()).filter(Boolean);
+      const rejected: DiscoveredOffer[] = [];
+      let scanned = 0;
+      let checked = 0;
+      onEvent({ kind: "jdProgress", scanned: 0, total: kept.length, matched: offers.length, checked: 0 });
+      return new Promise((resolve) => {
+        const child = spawn(process.execPath, [rootScript("bsk-extract"), "--mode", "jd-batch", "--max-chars", "12000"], {
+          cwd: careerOpsRoot(),
+          windowsHide: true,
+        });
+        const killer = setTimeout(() => {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            /* already gone */
+          }
+        }, Math.max(120_000, urlsForBatch.length * 30_000 + 60_000));
+        let buf = "";
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(killer);
+          // 没拿到结果的剩余岗位（子进程失败/超时/提前退出）一律标「未匹配」。
+          while (scanned < kept.length) {
+            const job = kept[scanned];
+            scanned += 1;
+            if (job) rejected.push(toOfferFor(job, { jdUnmatched: true }));
+          }
+          if (rejected.length > 0) onEvent({ kind: "jdRejected", offers: rejected });
+          onEvent({ kind: "jdProgress", scanned, total: kept.length, matched: offers.length, checked });
+          resolve();
+        };
+        const consume = (line: string) => {
+          const text = line.trim();
+          if (!text) return;
+          let res: { text?: string; error?: string };
+          try {
+            res = JSON.parse(text) as { text?: string; error?: string };
+          } catch {
+            return;
+          }
+          const job = kept[scanned];
+          scanned += 1;
+          if (!job) return;
+          if (res && typeof res.text === "string" && res.text.trim()) {
+            checked += 1;
+            const scored = scoreJdMatch(res.text, keywords);
+            if (scored.matchedCount > 0) {
+              const offer = toOfferFor(job, { jdScore: scored.score, jdMatched: scored.matched });
+              if (!seen.has(offer.url)) {
+                seen.add(offer.url);
+                offers.push(offer);
+                onEvent({ kind: "offer", offer });
+              }
+            } else {
+              rejected.push(toOfferFor(job, { jdScore: 0, jdMatched: [] }));
+            }
+          } else {
+            rejected.push(toOfferFor(job, { jdUnmatched: true }));
+          }
+          onEvent({ kind: "jdProgress", scanned, total: kept.length, matched: offers.length, checked });
+        };
+        child.stdout.on("data", (d: Buffer) => {
+          buf += d.toString();
+          let nl: number;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            consume(line);
+          }
+        });
+        child.stderr.on("data", (d: Buffer) => {
+          const line = d.toString().trim();
+          if (!line) return;
+          try {
+            const parsed = JSON.parse(line) as { log?: string };
+            onEvent({ kind: "log", line: parsed.log ?? line });
+          } catch {
+            onEvent({ kind: "log", line });
+          }
+        });
+        child.on("error", () => finish());
+        child.on("close", () => {
+          if (buf.trim()) {
+            consume(buf);
+            buf = "";
+          }
+          finish();
+        });
+        // 按列表顺序喂 URL：每个岗位一行，与 stdout 的 NDJSON 行一一对应。
+        try {
+          child.stdin.write(`${urlsForBatch.join("\n")}\n`);
+          child.stdin.end();
+        } catch {
+          /* 子进程起不来时由 error 事件收尾 */
+        }
+      });
+    };
 
     const runNext = () => {
       if (idx >= urls.length) {
@@ -142,7 +251,7 @@ export function runBrowserDiscovery(
         onEvent({ kind: "error", message: e instanceof Error ? e.message : "zh-collect failed to start" });
         runNext();
       });
-      child.on("close", (code) => {
+      child.on("close", async (code) => {
         clearTimeout(killer);
         if (code !== 0) {
           unreachable += 1;
@@ -185,9 +294,14 @@ export function runBrowserDiscovery(
           );
           // 清洗字形反爬 PUA（智联 positionList 薪资字段同样可能携带）；清洗后无数字
           // （如只剩 "-K"）则不带 salaryText，走「薪资未知」打标。
-          const toOffer = (j: BskReject): DiscoveredOffer => {
+          const toOffer = (
+            j: BskReject,
+            jd?: Partial<Pick<DiscoveredOffer, "jdScore" | "jdMatched" | "jdUnmatched">> | number,
+          ): DiscoveredOffer => {
             const cleanedSalary = cleanSalaryText(j.salary);
             const salaryText = cleanedSalary && /\d/.test(cleanedSalary) ? cleanedSalary : "";
+            // 第二参数允许 number 仅为兼容 dropped.map(toOffer) 传进来的数组下标。
+            const jdPatch = jd && typeof jd === "object" ? jd : undefined;
             return {
               url: String(j.url ?? "").trim(),
               company: "",
@@ -200,19 +314,26 @@ export function runBrowserDiscovery(
               ...(salaryText ? { salaryText } : {}),
               ...(j.salaryUnknown ? { salaryUnknown: true as const } : {}),
               ...(j.gateReason ? { gateReason: j.gateReason } : {}),
+              ...(jdPatch ?? {}),
             };
           };
-          for (const j of kept) {
-            const offer = toOffer(j);
-            if (seen.has(offer.url)) continue;
-            seen.add(offer.url);
-            offers.push(offer);
-            onEvent({ kind: "offer", offer });
-          }
           // 被标题门毙掉的岗位也要送到页面：台账要写一行 skipped_title，结果区的
           // 「已过滤」折叠区要展示它们（ADR-0029 决议 4）。它们**不进 offers** —— 采集
           // 落地门的定义就是「不进结果区」，这是刻意的。
           if (dropped.length > 0) onEvent({ kind: "folded", offers: dropped.map(toOffer) });
+          if (keywords.length === 0) {
+            // 无可提取关键词：不做职责过滤，保留门后结果（与无职责搜索的旧行为一致）。
+            for (const j of kept) {
+              const offer = toOffer(j);
+              if (seen.has(offer.url)) continue;
+              seen.add(offer.url);
+              offers.push(offer);
+              onEvent({ kind: "offer", offer });
+            }
+          } else if (kept.length > 0) {
+            // 门后逐岗读取职位描述并做职责模糊匹配；命中才进 offers。
+            await runJdBatch(kept, toOffer);
+          }
           onEvent({ kind: "atsDone", ats: platform, unreachable: 0 });
           runNext();
         } catch (e) {

@@ -29,9 +29,16 @@ html.dark .co-src__chip[data-state="swept"] .co-src__num{color:hsl(158 64% 62%)}
 .co-disc__skelcard::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,color-mix(in srgb, var(--fg) 8%, transparent),transparent);transform:translateX(-100%);animation:co-shimmer 1.5s infinite}
 .co-ledger{display:inline-flex;align-items:center;gap:.5rem;border-radius:999px;border:1px solid hsl(160 64% 46% / .3);background:hsl(160 64% 46% / .1);color:hsl(160 60% 40%);padding:.35rem .85rem;font-size:12.5px;font-weight:600}
 html.dark .co-ledger{color:hsl(158 64% 62%)}
+.co-jd{width:100%;max-width:34rem;border:1px solid var(--border,hsl(0 0% 50% / .2));border-radius:.7rem;background:color-mix(in srgb,var(--bg) 45%,transparent);padding:.75rem .9rem;text-align:left}
+.co-jd__top{display:flex;align-items:center;gap:.5rem;font-size:12.5px;color:var(--fg);font-variant-numeric:tabular-nums}
+.co-jd__spin{width:13px;height:13px;flex:none;border-radius:50%;border:2px solid hsl(26 73% 51% / .25);border-top-color:hsl(26 73% 51%);animation:co-jd-spin .9s linear infinite}
+.co-jd__bar{height:3px;border-radius:2px;background:color-mix(in srgb,var(--fg) 12%,transparent);margin-top:.55rem;overflow:hidden}
+.co-jd__bar i{display:block;height:100%;border-radius:2px;background:hsl(26 73% 51%);transition:width .35s ease}
+.co-jd__note{margin:.5rem 0 0;font-size:11.5px;line-height:1.6;color:var(--faint)}
+@keyframes co-jd-spin{to{transform:rotate(360deg)}}
 @keyframes co-orb{0%{box-shadow:0 0 0 0 hsl(26 80% 55% / .5)}70%{box-shadow:0 0 0 .5rem hsl(26 80% 55% / 0)}100%{box-shadow:0 0 0 0 hsl(26 80% 55% / 0)}}
 @keyframes co-shimmer{100%{transform:translateX(100%)}}
-@media (prefers-reduced-motion: reduce){.co-src__orb,.co-disc__skelcard::after{animation:none}}
+@media (prefers-reduced-motion: reduce){.co-src__orb,.co-jd__spin,.co-disc__skelcard::after{animation:none}}
 `;
 
 export function useCountUp(target: number): number {
@@ -89,7 +96,7 @@ function SourceChip({ ats, label, s, isBrowser }: { ats: string; label: string; 
 }
 
 export function DiscoveringState() {
-  const { sources, matchCount, companiesScanned, status, phase, mode, scanSource, filters } = useExplore();
+  const { sources, matchCount, companiesScanned, status, phase, mode, scanSource, filters, jdProgress } = useExplore();
   const { t } = useI18n();
   const shown = useCountUp(matchCount);
   const companies = useCountUp(companiesScanned);
@@ -137,6 +144,20 @@ export function DiscoveringState() {
           <Loader2 className="size-3.5 animate-spin" />
           {status || t("explore.disc.castingNet")}
         </p>
+
+        {/* 职责模糊匹配进度：门后逐岗读取职位描述并比对关键词（仅浏览器路径）。 */}
+        {isBrowser && jdProgress.total > 0 && phase !== "revealing" && (
+          <div className="co-jd" role="status">
+            <div className="co-jd__top">
+              <span className="co-jd__spin" aria-hidden />
+              <span>{t("explore.disc.jdProgress", { done: jdProgress.done, total: jdProgress.total, matched: jdProgress.matched })}</span>
+            </div>
+            <div className="co-jd__bar" aria-hidden>
+              <i style={{ width: `${Math.min(100, Math.round((jdProgress.done / Math.max(1, jdProgress.total)) * 100))}%` }} />
+            </div>
+            <p className="co-jd__note">{t("explore.disc.jdNote")}</p>
+          </div>
+        )}
 
         {phase !== "revealing" && (
           <div className="co-disc__skel" aria-hidden>
