@@ -506,8 +506,20 @@
   function parseTlgExtId(raw) {
     const s = typeof raw === "string" ? raw.trim() : "";
     if (!s) return "";
+    const parse = (text) => {
+      try {
+        return findToImId(JSON.parse(text), 0);
+      } catch {
+        return "";
+      }
+    };
+    const direct = parse(s);
+    if (direct) return direct;
+    // 真实页面的 data-tlg-ext 是 URL 编码后的 JSON（encodeURIComponent），
+    // 例如 %7B%22to_imid%22%3A%22...%22%7D；直接 JSON.parse 会整页落空。
+    if (!/%[0-9a-fA-F]{2}/.test(s)) return "";
     try {
-      return findToImId(JSON.parse(s), 0);
+      return parse(decodeURIComponent(s));
     } catch {
       return "";
     }
@@ -659,7 +671,7 @@
         LIEPIN_SITE, isDetailPath, cardIsList, cardUrl, cardMeta, extractDetailJd, extractPosterName, parseDetailHtml,
         extractWorkLocationFromText, extractLocationFromRoot,
         findNextPageBtn, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates,
-        findToImId, parseTlgExtId,
+        findToImId, parseTlgExtId, msgListRowKey,
       };
     }
     return;

@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-liepin.js")).href);
 // CJS 互操作: module.exports 对象即 default; 具名导出走 cjs-module-lexer 也能拿到。
-const { LIEPIN_SITE, isDetailPath, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates, findToImId, parseTlgExtId } = mod.default ?? mod;
+const { LIEPIN_SITE, isDetailPath, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates, findToImId, parseTlgExtId, msgListRowKey } = mod.default ?? mod;
 
 test("pickPosterName: 报告 1106 事故回归——「继续聊」聊天按钮不得被当成公司名", () => {
   // fixture 来自 2026-10-07 对 liepin.com/a/79396987.shtml 登录态 DOM 的真实探针：
@@ -165,6 +165,28 @@ test("findToImId / parseTlgExtId: 从 data-tlg-ext JSON 取 to_imid（含嵌套�
   assert.equal(parseTlgExtId("not json"), "");
   assert.equal(parseTlgExtId(""), "");
   assert.equal(parseTlgExtId(null), "");
+});
+
+test("parseTlgExtId: 真实页面 data-tlg-ext 是 URL 编码 JSON（2026-12 实测，回归）", () => {
+  // 猎聘「我的沟通」会话项实际属性值：encodeURIComponent(JSON.stringify(...))。
+  // 未解码时 JSON.parse 直接失败 → 所有行都拿不到 to_imid → 列表行永远不显示评估/评分。
+  const encoded =
+    "%7B%22unread%22%3Afalse%2C%22to_imid%22%3A%225588e93c422a4c2582261b716e3a7685%22%7D";
+  assert.equal(parseTlgExtId(encoded), "5588e93c422a4c2582261b716e3a7685");
+  // 解码后不是合法 JSON / 没有 to_imid 时仍按失败处理。
+  assert.equal(parseTlgExtId("%E4%B8%AD%E6%96%87"), "");
+  assert.equal(parseTlgExtId("%7B%22unread%22%3Afalse%7D"), "");
+});
+
+test("msgListRowKey: URL 编码 data-tlg-ext → 稳定 toImId 行身份（回归）", () => {
+  const row = {
+    getAttribute: (name) =>
+      name === "data-tlg-ext"
+        ? "%7B%22unread%22%3Afalse%2C%22to_imid%22%3A%225588e93c422a4c2582261b716e3a7685%22%7D"
+        : null,
+    querySelector: () => null,
+  };
+  assert.equal(msgListRowKey(row), JSON.stringify({ toImId: "5588e93c422a4c2582261b716e3a7685" }));
 });
 
 test("liepinChatUrl: jobKind=1 → /a/{id}.shtml；jobKind=2 → /job/19{id}.shtml", () => {
