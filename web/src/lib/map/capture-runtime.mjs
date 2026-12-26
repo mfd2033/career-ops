@@ -250,3 +250,64 @@ export function resumeCapture(root) {
 export async function captureOne(root, task) {
   return getManager(root).one(task);
 }
+
+/**
+ * 评估完成后自动补抓的入队判定：人工移出、手动定点、已有地点缓存都不再补抓。
+ * 返回待抓任务；应跳过时返回 null。
+ */
+export function buildEvaluationCaptureTask(root, { url, layer = "evaluated", company = "", role = "" } = {}) {
+  const cleanUrl = String(url ?? "").trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) return null;
+  let store = { excluded: {}, manual: {}, fetched: {} };
+  try {
+    store = readMapLocations(root);
+  } catch {
+    store = { excluded: {}, manual: {}, fetched: {} };
+  }
+  const key = locationKey(cleanUrl);
+  if (store.excluded?.[key]) return null;
+  if (store.manual?.[key]?.location) return null;
+  if (store.fetched?.[key]?.location) return null;
+  return {
+    url: cleanUrl,
+    layer: normalizeMapLayer(layer),
+    company: String(company || "").trim(),
+    role: String(role || "").trim(),
+    location: "",
+  };
+}
+
+/** 评估完成后自动补抓单条岗位；跳过条件见 buildEvaluationCaptureTask。 */
+export async function captureAfterEvaluation(root, job) {
+  const task = buildEvaluationCaptureTask(root, job);
+  if (!task) return { ok: false, skipped: true };
+  return captureOne(root, task);
+}
+
+/** 逐条自动补抓（串行，避免批量评估后同时拉起多个浏览器抓取）。 */
+export async function captureAfterEvaluationMany(root, jobs) {
+  const results = [];
+  for (const job of Array.isArray(jobs) ? jobs : []) {
+    try {
+      results.push(await captureAfterEvaluation(root, job));
+    } catch (err) {
+      results.push({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return results;
+}
+
+/**
+ * 评估完成后的后台自动补抓入口：fire-and-forget，按进程串行排队，
+ * 调用方不必等待（报告已带地点时地图可立即显示，补抓只负责补全详细地址）。
+ */
+export function scheduleEvaluationCapture(root, jobs) {
+  const key = "__careerOpsEvaluationCaptureChain";
+  const previous = globalScope[key] || Promise.resolve();
+  const next = previous.then(
+    () => captureAfterEvaluationMany(root, jobs),
+    () => captureAfterEvaluationMany(root, jobs),
+  );
+  globalScope[key] = next.catch(() => {});
+  return globalScope[key];
+}

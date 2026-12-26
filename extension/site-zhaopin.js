@@ -470,9 +470,9 @@
     return best;
   }
 
-  /** 从详情页 DOM 读取「工作地点」区块的地点/地址（无独立稳定 class，按标签文本定位）。 */
-  function extractDetailLocation() {
-    if (typeof document === "undefined") return "";
+  /** 从详情页 DOM / 解析后的文档读取「工作地点」区块的地点/地址（无独立稳定 class，按标签文本定位）。 */
+  function extractLocationFromRoot(root) {
+    if (!root || typeof root.querySelector !== "function") return "";
     const textOf = (el) => (el ? String(el.innerText || el.textContent || "").trim() : "");
     const cardSelectors = [
       '[class*="job-location"]',
@@ -482,13 +482,13 @@
       '[class*="address-card"]',
     ];
     for (const sel of cardSelectors) {
-      const hit = extractWorkLocationFromText(textOf(document.querySelector(sel)));
+      const hit = extractWorkLocationFromText(textOf(root.querySelector(sel)));
       if (hit) return hit;
     }
     const labelRe = /^(工作地点|工作地址|办公地点|办公地址|上班地址|职位地点|职位地址)\s*[:：]?$/;
     let nodes = [];
     try {
-      nodes = document.querySelectorAll("h1,h2,h3,h4,h5,dt,dd,div,span,p,section,li");
+      nodes = root.querySelectorAll("h1,h2,h3,h4,h5,dt,dd,div,span,p,section,li");
     } catch {
       nodes = [];
     }
@@ -504,8 +504,13 @@
         sib = sib.nextElementSibling;
       }
     }
-    const bodyText = textOf(document.body).slice(0, 20000);
+    const bodyText = textOf(root.body).slice(0, 20000);
     return bodyText ? extractWorkLocationFromText(bodyText) : "";
+  }
+
+  function extractDetailLocation() {
+    if (typeof document === "undefined") return "";
+    return extractLocationFromRoot(document);
   }
 
   /**
@@ -770,9 +775,11 @@
     };
     const title = pick("h1");
     const price = pick("span.summary-planes__salary, [class*='salary']");
+    const city = extractLocationFromRoot(doc);
     const desc = pick("div.describtion-card, [class*='describtion-card'], [class*='job-description']");
     const parts = [title];
     if (price) parts.push(price);
+    if (city) parts.push("工作地点：" + city);
     if (desc.length >= 80) parts.push(desc);
     return { title, text: parts.filter(Boolean).join("\n").trim().slice(0, 12000) };
   }
@@ -1068,8 +1075,8 @@
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
         ZHAOPIN_SITE, isDetailPath, cardIsList, cardUrl, currentActiveUrl,
-        extractDetailJd, extractPosterName, extractListPaneJd,
-        extractWorkLocationFromText, extractDetailLocation,
+        extractDetailJd, extractPosterName, extractListPaneJd, parseDetailHtml,
+        extractWorkLocationFromText, extractDetailLocation, extractLocationFromRoot,
         // url 缓存链路（缺缓存→补→重算），node 单测可直接驱动。
         getPositionList, refreshPositionList, ensureCardUrl, ensureUrlCache, setZpTransport,
         chatPositionFromKey, jobNumberDetailUrl,

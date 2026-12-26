@@ -29,6 +29,7 @@ import { jobLabel, reportJobLabel, evaluateDisplayTitle, trackerUrlLabels } from
 // 评估模式（CO-65）：profile.yml 的 language.modes_dir → 实际评估模式文件。
 import { resolveMarketMode } from "@/lib/market-modes.mjs";
 import { hasCompletedReportForNum, buildReconcileArgs } from "@/lib/run-reconcile.mjs";
+import { scheduleEvaluationCapture } from "@/lib/map/capture-runtime.mjs";
 import { acquireTrackerWrite, releaseTrackerWrite } from "@/lib/core/run-registry";
 import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE } from "@/lib/core/concurrency-pool";
 import { registerRun, setCancelHandler, publish, completeRun, getRunBuffer } from "@/lib/core/run-events";
@@ -1146,6 +1147,11 @@ async function runPipeline({
         } catch (e) {
           send({ type: "text", text: `\u26A0\uFE0F reconcile-pipeline: ${e instanceof Error ? e.message : String(e)}\n` });
         } finally {
+          // 评估完成后自动补抓地点（fire-and-forget）：报告已带地点时地图可立即显示，
+          // 补抓补全详细地址并写入 fetched 缓存，避免新评估岗位停在「缺少地点」。
+          if (kind === "evaluate" && /^https?:\/\//i.test(String(input))) {
+            void scheduleEvaluationCapture(careerOpsRoot(), [{ url: input, layer: "evaluated", company: employer || "" }]);
+          }
           send(doneEvent());
           close();
         }

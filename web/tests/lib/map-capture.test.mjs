@@ -11,7 +11,7 @@ import {
   formatCapturePeriod,
   pickCaptureLocation,
 } from "../../src/lib/map/map-capture.mjs";
-import { normalizeLastCaptureRun } from "../../src/lib/map/capture-runtime.mjs";
+import { normalizeLastCaptureRun, buildEvaluationCaptureTask } from "../../src/lib/map/capture-runtime.mjs";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -332,4 +332,53 @@ test("formatCaptureFinished 与 formatCapturePeriod", () => {
     "12月23日 23:50 – 12月24日 00:10",
   );
   assert.equal(formatCapturePeriod("not-a-date", "not-a-date"), null);
+});
+
+test("buildEvaluationCaptureTask：评估完成自动补抓的跳过规则", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "map-auto-capture-"));
+  const manualUrl = "https://www.zhipin.com/job_detail/manual.html";
+  const excludedUrl = "https://www.zhipin.com/job_detail/excluded.html";
+  const cachedUrl = "https://www.zhipin.com/job_detail/cached.html";
+  const failedUrl = "https://www.zhipin.com/job_detail/failed.html";
+  const freshUrl = "https://www.zhipin.com/job_detail/fresh.html";
+  try {
+    mkdirSync(join(root, "data"), { recursive: true });
+    writeFileSync(
+      join(root, "data", "map-locations.json"),
+      JSON.stringify({
+        version: 1,
+        manual: { [manualUrl]: { location: "郑州", lng: 113.6, lat: 34.7 } },
+        excluded: { [excludedUrl]: { url: excludedUrl } },
+        fetched: {
+          [cachedUrl]: { location: "郑州" },
+          [failedUrl]: { error: "原帖未提取到地点" },
+        },
+        poi: {},
+      }),
+      "utf8",
+    );
+    assert.equal(buildEvaluationCaptureTask(root, { url: manualUrl }), null);
+    assert.equal(buildEvaluationCaptureTask(root, { url: excludedUrl }), null);
+    assert.equal(buildEvaluationCaptureTask(root, { url: cachedUrl }), null);
+    assert.equal(buildEvaluationCaptureTask(root, { url: "not-a-url" }), null);
+    assert.deepEqual(buildEvaluationCaptureTask(root, { url: failedUrl, company: " 某公司 ", role: "产品经理" }), {
+      url: failedUrl,
+      layer: "evaluated",
+      company: "某公司",
+      role: "产品经理",
+      location: "",
+    });
+    assert.deepEqual(buildEvaluationCaptureTask(root, { url: freshUrl }), {
+      url: freshUrl,
+      layer: "evaluated",
+      company: "",
+      role: "",
+      location: "",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -116,6 +116,63 @@
   }
 
   /**
+   * 从任意文本中提取「工作地点/工作地址/职位地址…」标签后的地点/详细地址。
+   * 猎聘详情页把地址放在独立区块（正文提取不到），inline 评估必须显式补进 JD 文本，
+   * 否则报告与地图都拿不到地点（与智联同口径）。
+   */
+  function extractWorkLocationFromText(text) {
+    const lines = String(text ?? "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const candidates = [];
+    const score = (v) => (/(路|街|大道|巷|号|栋|幢|座|楼|层|室|单元|园区|大厦|广场|中心|基地|产业园)/.test(v) ? 10 : 0) + v.length;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const m = line.match(/(?:工作地点|工作地址|办公地点|办公地址|上班地址|职位地点|职位地址|岗位地址)\s*[:：]?\s*(.*)$/);
+      if (!m) continue;
+      const rawValue = String(m[1] ?? "").trim();
+      let value = rawValue.replace(/^[\s:：·\-—–]+|[\s:：·\-—–]+$/g, "").replace(/\s+/g, " ").trim();
+      if (!value && !rawValue && i + 1 < lines.length) {
+        value = lines[i + 1].replace(/^[\s:：·\-—–]+|[\s:：·\-—–]+$/g, "").replace(/\s+/g, " ").trim();
+      }
+      if (!value || value.length < 2 || value.length > 80) continue;
+      if (/^(面议|不限|若干|查看地图|地图|展开|收起|公司信息|职位描述)$/.test(value)) continue;
+      candidates.push(value);
+    }
+    if (!candidates.length) return "";
+    let best = candidates[0];
+    for (const candidate of candidates.slice(1)) {
+      if (score(candidate) > score(best)) best = candidate;
+    }
+    return best;
+  }
+
+  /** 从详情页 DOM / 解析后的文档读取工作地点（结构化区块优先，再退回详情区/整页文本）。 */
+  function extractLocationFromRoot(root) {
+    if (!root || typeof root.querySelector !== "function") return "";
+    const textOf = (el) => (el ? String(el.innerText || el.textContent || "").trim() : "");
+    const cardSelectors = [
+      '[class*="job-address"]',
+      '[class*="work-address"]',
+      '[class*="job-location"]',
+      '[class*="work-location"]',
+      '[class*="address-card"]',
+    ];
+    for (const sel of cardSelectors) {
+      const hit = extractWorkLocationFromText(textOf(root.querySelector(sel)));
+      if (hit) return hit;
+    }
+    const detail = root.querySelector(
+      '.job-apply-container, .job-intro-container, [class*="job-detail"], [class*="job-intro"]',
+    );
+    const fromDetail = detail ? extractWorkLocationFromText(textOf(detail)) : "";
+    if (fromDetail) return fromDetail;
+    const bodyText = textOf(root.body).slice(0, 20000);
+    return bodyText ? extractWorkLocationFromText(bodyText) : "";
+  }
+
+  /**
    * 从详情页 DOM 提取 JD 文本。猎聘无 <h1>，标题在
    * .job-apply-container .name-box > span.name；薪资 span.salary；职位描述
    * section.job-intro-container dl.paragraph dd[data-selector="job-intro-content"]
@@ -128,6 +185,7 @@
     const title = titleEl ? titleEl.innerText.trim() : "";
     const priceEl = document.querySelector("span.salary, [class*='salary']");
     const price = priceEl ? priceEl.innerText.trim() : "";
+    const location = extractLocationFromRoot(typeof document === "undefined" ? null : document);
     // 描述区：data-selector 稳定锚点优先，其次宽选择器回退。
     let desc = "";
     const descHit = document.querySelector(
@@ -151,6 +209,7 @@
     }
     const parts = [title];
     if (price) parts.push(price);
+    if (location) parts.push("工作地点：" + location);
     if (desc) parts.push(desc);
     const text = parts.join("\n").trim().slice(0, 12000);
     return { title, text };
@@ -260,9 +319,11 @@
     };
     const title = pick(".name-box span.name, [class*='name-box'] .name");
     const price = pick("span.salary, [class*='salary']");
+    const location = extractLocationFromRoot(doc);
     const desc = pick('dd[data-selector="job-intro-content"], [data-selector="job-intro-content"]');
     const parts = [title];
     if (price) parts.push(price);
+    if (location) parts.push("工作地点：" + location);
     if (desc.length >= 80) parts.push(desc);
     return { title, text: parts.filter(Boolean).join("\n").trim().slice(0, 12000) };
   }
@@ -595,7 +656,8 @@
   if (typeof window === "undefined" || !window.__careerExtCore) {
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
-        LIEPIN_SITE, isDetailPath, cardIsList, cardUrl, cardMeta, extractDetailJd, extractPosterName,
+        LIEPIN_SITE, isDetailPath, cardIsList, cardUrl, cardMeta, extractDetailJd, extractPosterName, parseDetailHtml,
+        extractWorkLocationFromText, extractLocationFromRoot,
         findNextPageBtn, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates,
         findToImId, parseTlgExtId,
       };

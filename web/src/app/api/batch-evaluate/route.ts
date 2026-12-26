@@ -38,6 +38,7 @@ import { spawnHeadlessCli, terminateCli } from "@/lib/spawn-cli.mjs";
 import { careerOpsRoot, readMemory, readInbox, readApplications, readScanDates, readMarketModesDir, listMarketModes } from "@/lib/career-ops";
 import { readAppConfig } from "@/lib/app-config";
 import { buildBatchPrompt } from "@/lib/run-prompts.mjs";
+import { scheduleEvaluationCapture } from "@/lib/map/capture-runtime.mjs";
 // 任务卡可读标题（「公司 · 岗位」）：派发时从 pipeline 行带、完成后从报告回填。
 import { pipelineUrlLabels, reportJobLabel, trackerUrlLabels } from "@/lib/job-label.mjs";
 import { normalizeUrl } from "@/lib/core/url-key.mjs";
@@ -658,6 +659,14 @@ export async function POST(req: Request) {
             ledgerEnd.status = "done";
             ledgerEnd.msg = undefined;
           }
+        }
+        // 评估完成后自动补抓地点（fire-and-forget，逐条串行）：无论正常结束还是中途取消，
+        // 已写出报告的岗位都补一次地点，让它们在地图上直接可见。
+        if (okEntries.length > 0) {
+          void scheduleEvaluationCapture(
+            root,
+            okEntries.map((entry) => ({ url: entry.url, layer: "evaluated" })),
+          );
         }
       } catch (err) {
         // Anything after a successful reserveRange() that throws (e.g. send()

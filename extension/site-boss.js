@@ -80,8 +80,30 @@
     return a && a.href ? a.href : null;
   }
 
+  // BOSS 详情横幅把工作城市放在独立节点（校招页同样）；inline 评估只传文本，
+  // 不补这一行的话报告与地图都拿不到地点（#1998/#2029 教训）。
+  const DETAIL_LOCATION_SELECTORS = [
+    ".job-banner .text-city",
+    ".job-primary .text-city",
+    ".job-banner .job-area",
+    ".job-primary .job-area",
+    ".text-city",
+    ".job-area",
+  ];
+
+  /** 从 document / 解析后的文档里读取详情页地点（取首个非空节点）。 */
+  function pickLocationText(root) {
+    if (!root || typeof root.querySelector !== "function") return "";
+    for (const sel of DETAIL_LOCATION_SELECTORS) {
+      const el = root.querySelector(sel);
+      const t = el ? String(el.innerText || el.textContent || "").trim() : "";
+      if (t) return t.replace(/\s+/g, " ").slice(0, 80);
+    }
+    return "";
+  }
+
   /**
-   * 从详情页 DOM 提取 JD 文本（标题+薪资+描述正文），供快评直连 LLM，免服务端
+   * 从详情页 DOM 提取 JD 文本（标题+薪资+地点+描述正文），供快评直连 LLM，免服务端
    * 二次抓取。描述区选择器尽量宽松：优先含「职位描述/职位直聘描述/岗位职责」标题
    * 的文本容器，其次常见 .job-sec-text/.job-detail-txt/.text；都找不到则回退标题+
    * body 紧凑文本。返回 {title,text}，text 为空表示提取失败（按钮置灰）。
@@ -89,8 +111,9 @@
   function extractDetailJd() {
     const titleEl = document.querySelector("h1") || document.querySelector('[class*="job-name"],[class*="job_title"],[class*="name"]');
     const title = titleEl ? titleEl.innerText.trim() : "";
-    const priceEl = document.querySelector('[class*="job-price"],[class*="salary"],[class*="job-area"]');
+    const priceEl = document.querySelector('[class*="job-price"],[class*="salary"]');
     const price = priceEl ? priceEl.innerText.trim() : "";
+    const location = pickLocationText(document);
     // 优先找描述区：遍历元素，取第一个「文本短前缀命中职位描述类词 且 内容足够长」的容器。
     let desc = "";
     const descHit = document.querySelector('.job-sec-text, .job-detail-txt, [class*="job-sec"] .text, [class*="job-detail-text"], .text, .desc');
@@ -110,9 +133,10 @@
         }
       }
     }
-    // 组合：标题 + 薪资 + 描述正文。
+    // 组合：标题 + 薪资 + 地点 + 描述正文。
     const parts = [title];
     if (price) parts.push(price);
+    if (location) parts.push("工作地点：" + location);
     if (desc) parts.push(desc);
     const text = parts.join("\n").trim().slice(0, 12000);
     return { title, text };
@@ -235,10 +259,12 @@
     };
     const title = pick("h1, .job-banner .name h1, [class*='job-name']");
     const price = pick(".job-banner .salary, [class*='job-salary'], [class*='salary']");
+    const location = pickLocationText(doc);
     const desc = pick(".job-sec-text, .job-detail-section .text, [class*='job-sec'] .text");
     const hasDesc = desc.length > 0;
     const parts = [title];
     if (price) parts.push(price);
+    if (location) parts.push("工作地点：" + location);
     if (hasDesc) parts.push(desc);
     return {
       title,
