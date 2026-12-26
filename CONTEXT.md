@@ -137,7 +137,7 @@ _Avoid_: 采集 tab（ADR-0066 前指 tab，现指窗口）、招聘站 tab、�
 _Avoid_: 活跃窗口、用户窗口
 
 **职责匹配（duty match）**:
-探索页 browser 模式在采集门三道之后的筛选项，只作用于本次标题关键词搜到、过完门的这批职位。职责框（`zhDuty`）填了内容才启用：文本经 `extractDutyKeywords` 提词并归一，逐岗对职位描述正文做子串命中，按 `scoreJdMatch` 算百分比（`jdScore`、`jdMatched`），结果按匹配度降序；读不到的岗位标 `jdUnmatched`，零命中或读不到的进只读**已过滤区**（不写 `skipped_title` 台账）。职责框留空则跳过读 JD，也不显示「职责匹配」列，行为与旧的标题搜索一致。职位描述正文由两条 driver 各自读取：扩展路径复用 `fetch-detail-html`，bsk 路径走 `bsk-extract --mode jd-batch`。站点搜索词由**检索词**（`zhQuery`）决定，职责文本不参与站点搜索；ADR-0066 的单关键词门已撤销，标题关键词允许多词，窗口数由目标数展开决定。
+探索页 browser 模式在采集门三道之后的筛选项，只作用于本次标题关键词搜到、过完门的这批职位。职责框（`zhDuty`）填了内容才启用：文本经 `extractDutyKeywords` 提词（中文按职责词表最长匹配，词表认不出的文本退回通用切分；英文/技术词单独提取），逐岗对职位描述正文做匹配，按 `scoreJdMatch` 算加权百分比（`jdScore`、`jdMatched`）：精确子串满权，3 字以上中文词允许按二字切片部分命中（模糊搜索），通用词权重压低；结果按匹配度降序。读不到的岗位标 `jdUnmatched`，零命中或读不到的进只读**已过滤区**（不写 `skipped_title` 台账）。职责框留空则跳过读 JD，也不显示「职责匹配」列，行为与旧的标题搜索一致。职位描述正文由两条 driver 各自读取：扩展路径复用 `fetch-detail-html`，bsk 路径走 `bsk-extract --mode jd-batch`（同一会话连续读多条，每次导航前先 cooperate sync 并带上一次性凭据，协议拒绝时重 sync 重试）。站点搜索词由**检索词**（`zhQuery`）决定，职责文本不参与站点搜索；ADR-0066 的单关键词门已撤销，标题关键词允许多词，窗口数由目标数展开决定。
 _Avoid_: 职位描述搜索（口语）、JD 过滤（与采集门混说）
 
 **扫描收尾（scan wrap-up）**:

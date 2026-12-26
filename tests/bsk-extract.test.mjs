@@ -19,12 +19,13 @@
 // the exit and the global summary to test-all.mjs itself.
 
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { pass, fail, ROOT } from './helpers.mjs';
 import { pickExtractor } from '../browser-extract.mjs';
-import { extractWithBsk, parseSessionId, zhListingAnchors, listingWithCities, extractCityFromText, extractSalaryFromText, sensors51ToAnchor, shouldReloadListing, isObservationRefusal, isRetryableEvaluateFailure, parseSyncOutput, execWithHardTimeout, buildEvaluateArgs } from '../bsk-extract.mjs';
+import { extractWithBsk, parseSessionId, zhListingAnchors, listingWithCities, extractCityFromText, extractSalaryFromText, sensors51ToAnchor, shouldReloadListing, isObservationRefusal, isRetryableEvaluateFailure, parseSyncOutput, execWithHardTimeout, buildEvaluateArgs, buildNavigateArgs } from '../bsk-extract.mjs';
 import { isZhJobDetailUrl, isZhJobHost, looksLikeCaptchaWall } from '../lib/zh-jobs.mjs';
 
 const NODE = process.execPath;
@@ -583,6 +584,38 @@ for (const [desc, stdout, expected] of syncCases) {
     pass('buildEvaluateArgs omits absent context/observation but keeps --full');
   } else {
     fail(`buildEvaluateArgs(bare) => ${JSON.stringify(bare.slice(0, 2).concat(bare.slice(-6)))}`);
+  }
+}
+
+// ── S14: buildNavigateArgs（批量读 JD 同会话二次导航被协议拒绝的回归锁）──
+// bsk 0.4.1+/0.7+ 把同会话内后续 navigate 当作共享标签页动作：不带 cooperate
+// sync 给出的 --context/--observation 会被拒（"this action needs an explicit
+// current observation"），表现为 jd-batch 只有第一条成功、其余全失败。
+{
+  const full = buildNavigateArgs({ sessionId: 'abcd', url: ZH_PAGE, contextId: 'ctx-1', observationId: 'obs-1' });
+  if (
+    full[0] === 'navigate' &&
+    full[1] === ZH_PAGE &&
+    full.includes('--session') &&
+    full.includes('--context') &&
+    full.includes('--observation')
+  ) {
+    pass('buildNavigateArgs passes context/observation for shared-tab navigation');
+  } else {
+    fail(`buildNavigateArgs(full) => ${JSON.stringify(full)}`);
+  }
+  const bare = buildNavigateArgs({ sessionId: 'abcd', url: ZH_PAGE });
+  if (bare[0] === 'navigate' && !bare.includes('--context') && !bare.includes('--observation')) {
+    pass('buildNavigateArgs omits absent context/observation');
+  } else {
+    fail(`buildNavigateArgs(bare) => ${JSON.stringify(bare)}`);
+  }
+  const src = readFileSync(BSK_EXTRACT, 'utf8');
+  const batchFn = src.slice(src.indexOf('export async function extractJdBatchWithBsk'));
+  if (batchFn.includes('navigateViaBsk(sessionId, url)')) {
+    pass('extractJdBatchWithBsk navigates through navigateViaBsk (sync + retry)');
+  } else {
+    fail('extractJdBatchWithBsk still calls bare bsk navigate');
   }
 }
 

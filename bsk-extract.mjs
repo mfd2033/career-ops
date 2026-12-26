@@ -527,6 +527,44 @@ export async function extractWithBsk({ url, mode = 'jd', max = 200, maxChars = 1
 }
 
 /**
+ * 组装 `bsk navigate` 参数。同一会话内第二次及以后的导航属于共享标签页动作：
+ * bsk 0.4.1+ 要求带 cooperate sync 返回的 `--context` 与 `--observation`，否则
+ * 直接拒绝（"this action needs an explicit current observation"）——这正是
+ * 批量读 JD 只有第一条成功、其余全失败的原因。Pure — 导出供测试。
+ * @param {{ sessionId: string, url: string, contextId?: string, observationId?: string }} opts
+ */
+export function buildNavigateArgs({ sessionId, url, contextId = '', observationId = '' } = {}) {
+  const args = ['navigate', url, '--session', sessionId, '--wait-until', 'domcontentloaded'];
+  if (contextId) args.push('--context', contextId);
+  if (observationId) args.push('--observation', observationId);
+  return args;
+}
+
+/**
+ * 导航到一个 URL。每次导航前先 cooperate sync 拿一次性凭据（旧版 bsk 不支持
+ * cooperate 时 syncActionContext 返回 supported:false，退回裸参数），撞上观察
+ * 窗口失效（协议拒绝）就重新 sync 再试，最多 COOPERATE_RETRIES 次。
+ */
+async function navigateViaBsk(sessionId, url) {
+  for (let attempt = 1; ; attempt++) {
+    const sync = await syncActionContext(sessionId);
+    const args = buildNavigateArgs({
+      sessionId,
+      url,
+      contextId: sync.contextId,
+      observationId: sync.observationId,
+    });
+    try {
+      await runBsk(args, NAVIGATE_TIMEOUT_MS);
+      return;
+    } catch (err) {
+      if (attempt < COOPERATE_RETRIES && (isObservationRefusal(err) || isRetryableEvaluateFailure(err))) continue;
+      throw err;
+    }
+  }
+}
+
+/**
  * 批量读取职位详情（职责模糊匹配用）：同一个 bsk 会话内依次导航每个 URL 读 JD，
  * 每读完一条立即回调 onResult（成功返回 normalizeJd 的 { url, title, text }；
  * 失败返回 { url, error, code }）。单条失败不中断整批；遇到验证码/登录墙不做
@@ -568,7 +606,7 @@ export async function extractJdBatchWithBsk({ urls, maxChars = 12000, onResult }
           e.code = 'not_zh_job';
           throw e;
         }
-        await runBsk(['navigate', url, '--session', sessionId, '--wait-until', 'domcontentloaded'], NAVIGATE_TIMEOUT_MS);
+        await navigateViaBsk(sessionId, url);
         const raw = await readDomReadyViaBsk(sessionId, 'jd', url);
         result = looksLikeCaptchaWall(raw)
           ? { url, error: '需要人工过验证', code: 'captcha_wall' }
@@ -834,7 +872,7 @@ async function readDomReadyViaBsk(sessionId, mode, targetUrl) {
     if (staleFirstLoad) {
       // Let the anti-bot page breathe, then hand the SPA a fresh load.
       await new Promise((r) => setTimeout(r, 1_200));
-      await runBsk(['navigate', targetUrl, '--session', sessionId, '--wait-until', 'domcontentloaded'], NAVIGATE_TIMEOUT_MS);
+      await navigateViaBsk(sessionId, targetUrl);
       continue;
     }
     return raw;
