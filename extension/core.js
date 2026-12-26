@@ -1507,20 +1507,17 @@
 
   function scheduleMsgResolveRetry() {
     if (msgResolveRetryTimer) return;
-    let delay = MSG_RESOLVE_RETRY_MS;
+    let delay = null;
     const now = Date.now();
     for (const failed of msgResolveFailed.values()) {
       const remain = msgResolveWait(failed) - (now - failed.at);
-      if (remain <= 0) {
-        delay = 0;
-        break;
-      }
-      delay = Math.min(delay, remain);
+      // 已到期条目交给对应行下次 renderMsgList 直接重试。这里若同步 renderMsgList，
+      // 另一条未到期行会再次进入本函数并看到这条仍在 failed map 里的到期记录（重试是
+      // 异步的，失败前不会移除）→ 无限递归爆栈（RangeError: Maximum call stack size exceeded）。
+      if (remain <= 0) continue;
+      delay = delay == null ? remain : Math.min(delay, remain);
     }
-    if (delay <= 0) {
-      renderMsgList();
-      return;
-    }
+    if (delay == null) return;
     msgResolveRetryTimer = trackTimer(
       setTimeout(() => {
         msgResolveRetryTimer = null;
