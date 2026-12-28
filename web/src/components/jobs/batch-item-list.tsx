@@ -27,6 +27,10 @@ function isPlaceholderUrl(label: string) {
  * 渲染为可点卡片 → 跳它自己的独立详情页 /jobs/{childId}（childId 由服务端落盘的
  * 子台账行同算法算出）；失败/跳过项不可点，原因内联。历史列表展开区与批量详情页
  * 共用本组件，同一 JobItem 口径。引擎是整个批量派发时请求的值（子项继承）。
+ *
+ * `embedded`：详情页「逐项结果」标签内使用（已确认原型）——去掉组件自带的最大
+ * 高度与内滚动，改由面板提供滚动容器，卡片间距/字号对齐原型；默认渲染（/jobs
+ * 列表展开区）保持原样。
  */
 export function BatchItemList({
   items,
@@ -35,6 +39,7 @@ export function BatchItemList({
   model,
   parentTerminal = false,
   retryKept,
+  embedded = false,
 }: {
   items: JobItem[];
   batchId?: string;
@@ -46,12 +51,17 @@ export function BatchItemList({
   /** ADR-0095：本轮重试跳过的项键（结论沿用上一轮）——这些行不是本次刚跑的，
    *  要标清楚，否则重试中的卡片看起来像已经跑完了全部。 */
   retryKept?: string[];
+  /** 详情页「逐项结果」面板内嵌形态：无内滚动、紧凑卡片、双列仅在 xl 以上。 */
+  embedded?: boolean;
 }) {
   const { t } = useI18n();
   const engine = formatRunEngine(cliId, model);
   const keptSet = new Set(retryKept ?? []);
+  const chipClass = embedded
+    ? "shrink-0 rounded-[5px] bg-emerald-500/15 px-1.5 py-px text-xs leading-[1.45] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400"
+    : "shrink-0 rounded bg-emerald-500/15 px-1 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400";
   return (
-    <ul className="mt-2 grid max-h-[28rem] gap-2 overflow-y-auto sm:grid-cols-2">
+    <ul className={cn(embedded ? "grid grid-cols-1 gap-2.5 xl:grid-cols-2" : "mt-2 grid max-h-[28rem] gap-2 overflow-y-auto sm:grid-cols-2")}>
       {items.map((it) => {
         const href = batchItemDetailHref(batchId, it);
         const fromPrevAttempt = keptSet.has(it.key);
@@ -60,13 +70,15 @@ export function BatchItemList({
         // reason）——要如实说明，不能让失败项看起来无因无故。
         const lostConclusion = parentTerminal && !it.ok && !it.skipped && !it.reason;
         const clock = fmtStartedAt(it.finishedAt ?? it.ts);
+        const placeholder = isPlaceholderUrl(it.label);
+        const reasonText = it.reason ?? (lostConclusion ? t("jobs.batchItemNoConclusion") : null);
         const inner = (
           <>
             <div className="flex items-start gap-2">
-              {it.ok ? (
+              {it.skipped ? (
+                <span className={cn("mt-0.5 shrink-0", embedded ? "text-faint" : "text-zinc-400")}>{"\u23F8"}</span>
+              ) : it.ok ? (
                 <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
-              ) : it.skipped ? (
-                <span className="mt-0.5 shrink-0 text-zinc-400">{"\u23F8"}</span>
               ) : (
                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
               )}
@@ -74,20 +86,24 @@ export function BatchItemList({
                   隐藏，但降权展示不抢注意力（UI 审计 2026-10-31 FAIL #13）。 */}
               <span
                 className={cn(
-                  "min-w-0 flex-1 truncate text-sm",
-                  isPlaceholderUrl(it.label) ? "italic text-faint" : it.ok ? "font-medium" : "text-muted",
+                  "min-w-0 flex-1 truncate",
+                  embedded ? "text-[13px] leading-[1.45]" : "text-sm",
+                  placeholder ? "italic text-faint" : embedded && it.skipped ? "italic text-muted" : it.ok ? "font-medium" : "text-muted",
                 )}
-                title={isPlaceholderUrl(it.label) ? `${it.label} · ${t("jobs.placeholderDomain")}` : it.label}
+                title={placeholder ? `${it.label} · ${t("jobs.placeholderDomain")}` : it.label}
               >
                 {it.label}
               </span>
-              {it.ok && it.score != null && <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">{it.score}/5</span>}
-              {it.ok && it.star != null && <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">{"\u2605"}{it.star}/5</span>}
+              {it.ok && it.score != null && <span className={chipClass}>{it.score}/5</span>}
+              {it.ok && it.star != null && <span className={chipClass}>{"\u2605"}{it.star}/5</span>}
               {/* ADR-0095：本轮重试跳过的项（上一轮已成功）——降权标注「未重跑」，
                   与本次真正重跑的项区分开。 */}
               {fromPrevAttempt && (
                 <span
-                  className="shrink-0 rounded bg-surface-hover px-1 py-0.5 text-[10px] text-faint"
+                  className={cn(
+                    "shrink-0 rounded bg-surface-hover px-1 py-0.5 text-[10px] text-faint",
+                    embedded && "px-1.5 py-px text-xs leading-[1.45] font-medium",
+                  )}
                   title={t("jobs.batchItemRetryKeptHint")}
                 >
                   {t("jobs.batchItemRetryKept")}
@@ -104,11 +120,16 @@ export function BatchItemList({
                 <BatchItemRetryButton item={it} parentTerminal={parentTerminal} className="relative z-10 mt-0.5" />
               )}
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-5 text-[11px] tabular-nums text-faint">
+            <div
+              className={cn(
+                "flex flex-wrap items-center gap-y-0.5 tabular-nums text-faint",
+                embedded ? "mt-2 gap-x-2.5 text-xs" : "mt-1 gap-x-2 pl-5 text-[11px]",
+              )}
+            >
               {clock && <span title={t("jobs.endedAt", { time: clock })}>{clock}</span>}
               {secs != null && (
                 <span title={t("jobs.evalDuration")}>
-                  <Check className="mr-0.5 inline size-2.5" />
+                  {!embedded && <Check className="mr-0.5 inline size-2.5" />}
                   {fmtDuration(secs)}
                 </span>
               )}
@@ -118,14 +139,20 @@ export function BatchItemList({
                 </span>
               )}
             </div>
-            {!it.ok && (it.reason || lostConclusion) && (
-              <div className="mt-1 truncate pl-5 text-[11px] text-faint" title={it.reason ?? t("jobs.batchItemNoConclusion")}>
-                — {it.reason ?? t("jobs.batchItemNoConclusion")}
+            {(it.skipped || !it.ok) && reasonText && (
+              <div
+                className={cn(
+                  "truncate text-faint",
+                  embedded ? "mt-1.5 text-xs" : "mt-1 pl-5 text-[11px]",
+                )}
+                title={reasonText}
+              >
+                — {reasonText}
               </div>
             )}
             {/* ADR-0049：运行中项内联显示最后 5 步工具动作。 */}
             {it.steps && it.steps.length > 0 && (
-              <div className="mt-1 pl-5 text-[10px] leading-tight text-faint/80">
+              <div className={cn("mt-1 text-[10px] leading-tight text-faint/80", !embedded && "pl-5")}>
                 {it.steps.slice(-5).map((s, i) => (
                   <div key={i} className="truncate" title={s.label}>{s.kind === "tool" ? "\u25B8" : "\u00B7"} {s.label}</div>
                 ))}
@@ -140,7 +167,8 @@ export function BatchItemList({
                 两个交互控件各自 relative z-10 浮在它之上。 */}
             <div
               className={cn(
-                "relative rounded-xl border p-2.5 transition-colors",
+                "relative rounded-xl border transition-colors",
+                embedded ? "px-[13px] py-[11px]" : "p-2.5",
                 href ? "border-border bg-surface/60 hover:border-brand/50 hover:bg-surface-hover" : "border-border bg-surface/40",
               )}
             >

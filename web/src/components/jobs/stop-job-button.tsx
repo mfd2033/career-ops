@@ -28,6 +28,9 @@ export function StopJobButton({
   const [confirmOpen, setConfirmOpen] = useState(false);
   if (!canStopJob(job)) return null;
   const queued = job.status === "queued";
+  // 详情页排队态按钮说「取消排队」（与确认弹窗口径一致）；其余场景保持「停止任务」。
+  const actionLabel = t(withLabel && queued ? "jobs.cancelQueuedButton" : "jobs.stopJob");
+  const textLabel = t(withLabel ? (queued ? "jobs.cancelQueuedButton" : "jobs.stopJob") : "jobs.stop");
 
   return (
     <>
@@ -39,8 +42,8 @@ export function StopJobButton({
           e.stopPropagation();
           setConfirmOpen(true);
         }}
-        title={t("jobs.stopJob")}
-        aria-label={t("jobs.stopJob")}
+        title={actionLabel}
+        aria-label={actionLabel}
         className={cn(
           withLabel
             ? "inline-flex items-center gap-1.5 rounded-md border border-red-500/35 bg-surface px-3 py-1.5 text-xs text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400"
@@ -49,7 +52,7 @@ export function StopJobButton({
         )}
       >
         <Square className="size-3 shrink-0 fill-current" />
-        <span className={withLabel ? undefined : "text-[11px]"}>{t(withLabel ? "jobs.stopJob" : "jobs.stop")}</span>
+        <span className={withLabel ? undefined : "text-[11px]"}>{textLabel}</span>
       </button>
       {confirmOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4" role="dialog" aria-modal="true">
