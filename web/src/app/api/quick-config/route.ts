@@ -12,9 +12,12 @@ import {
   readVault,
   writeVault,
   vaultView,
+  vaultSyncLoomy,
   applyVaultAction,
   VaultError,
 } from "@/lib/quick-vault.mjs";
+import { readLoomyLocalAccount, resetLoomyLocalCache } from "@/lib/loomy-local.mjs";
+import { resetLoomyModelCache } from "@/lib/loomy-runtime.mjs";
 import { logOperation } from "@/lib/op-log-server";
 
 export const runtime = "nodejs";
@@ -26,10 +29,48 @@ const ERROR_STATUS: Record<string, number> = {
   keyRequired: 400,
   idRequired: 400,
   unknownAction: 400,
+  loomySessionInvalid: 400,
 };
 
-export async function GET() {
-  return NextResponse.json(vaultView(readVault(careerOpsRoot())));
+/** 本机 Loomy 登录态摘要（只给昵称与打码手机号，绝不含 session）。 */
+function localLoomyStatus() {
+  const account = readLoomyLocalAccount();
+  return {
+    loggedIn: Boolean(account),
+    name: account?.nickname || "",
+    maskedPhone: account?.maskedPhone || "",
+  };
+}
+
+/**
+ * 读库并自动并入本机 Loomy 已登录账号（按 userId / session 去重；库里没有使用中
+ * 密钥时第一条自动启用）。返回值只有打码视图，明文只落在 data/quick-eval.json。
+ */
+function readSyncedVault(root: string): { vault: ReturnType<typeof readVault>; changed: boolean } {
+  const account = readLoomyLocalAccount();
+  const vault = readVault(root);
+  if (!account) return { vault, changed: false };
+  const synced = vaultSyncLoomy(vault, account);
+  if (!synced.changed) return { vault, changed: false };
+  writeVault(root, synced.vault);
+  return { vault: synced.vault, changed: true };
+}
+
+export async function GET(req?: Request) {
+  const root = careerOpsRoot();
+  // 「重新读取」：丢弃本机账号缓存重读一次（DPAPI 解密失败后也能手动重试）。
+  if (req && new URL(req.url).searchParams.get("refresh") === "1") resetLoomyLocalCache();
+  const { vault, changed } = readSyncedVault(root);
+  if (changed) {
+    // 自动导入本机账号也是一次库变更：记台账，只记动作，不含账号信息。
+    logOperation({
+      trigger: "auto",
+      type: "quick-key",
+      meta: [{ k: "action", v: "loomy-sync" }],
+      status: "done",
+    });
+  }
+  return NextResponse.json({ ...vaultView(vault), loomyLocal: localLoomyStatus() });
 }
 
 export async function PUT(req: NextRequest) {
@@ -45,6 +86,8 @@ export async function PUT(req: NextRequest) {
     // 写路径唯一：action 协议。无 action 的旧单密钥 PUT 已收口，不再受理。
     const result = applyVaultAction(vault, body);
     writeVault(root, result.vault);
+    // 账号或 session 变化后，Loomy 引擎的模型目录缓存随之作废。
+    resetLoomyModelCache();
     // 操作日志：只记动作（add/update/remove/activate），密钥名与明文都不进日志
     // （data/quick-eval.json 里存的是明文 key）。
     const action = typeof body.action === "string" ? body.action : "";
@@ -55,7 +98,7 @@ export async function PUT(req: NextRequest) {
       status: "done",
     });
     // 写盘后只回库视图：不回显任何密钥（连刚写入的那把也只回打码串）。
-    return NextResponse.json({ ok: true, ...vaultView(result.vault) });
+    return NextResponse.json({ ok: true, ...vaultView(result.vault), loomyLocal: localLoomyStatus() });
   } catch (e) {
     if (e instanceof VaultError) {
       return NextResponse.json({ error: e.code }, { status: ERROR_STATUS[e.code] || 400 });

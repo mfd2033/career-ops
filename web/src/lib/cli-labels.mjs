@@ -16,6 +16,9 @@ export const CLI_LABELS = {
   codex: "Codex",
   gemini: "Gemini CLI",
   opencode: "OpenCode",
+  // Loomy 经本机 OpenCode 运行（自定义 OpenAI 兼容 provider 指向 Loomy 网关），
+  // 对用户是独立引擎选项，模型目录与账号来自 Loomy 密钥库。
+  loomy: "Loomy",
   copilot: "GitHub Copilot CLI",
   qwen: "Qwen CLI",
   antigravity: "Antigravity CLI",

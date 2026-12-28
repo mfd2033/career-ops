@@ -14,6 +14,13 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import {
+  LOOMY_BASE_URL,
+  LOOMY_DEFAULT_MODEL,
+  isValidLoomySession,
+  maskPhone,
+  parseLoomySessionInput,
+} from "./loomy-local.mjs";
 
 const CONFIG_REL = path.join("data", "quick-eval.json");
 
@@ -57,16 +64,49 @@ function normalizeKey(raw) {
   if (!raw || typeof raw !== "object") return null;
   const key = str(raw.key);
   if (!key) return null;
-  return {
+  const provider = str(raw.provider);
+  let model = str(raw.model);
+  let baseUrl = str(raw.baseUrl);
+  if (provider === "loomy") {
+    if (!model) model = LOOMY_DEFAULT_MODEL;
+    if (!baseUrl) baseUrl = LOOMY_BASE_URL;
+  }
+  const entry = {
     id: str(raw.id) || genKeyId(),
     name: str(raw.name),
-    provider: str(raw.provider),
-    model: str(raw.model),
-    baseUrl: str(raw.baseUrl),
+    provider,
+    model,
+    baseUrl,
     key,
     addedAt: str(raw.addedAt) || today(),
     lastTest: raw.lastTest === "ok" || raw.lastTest === "fail" ? raw.lastTest : "",
   };
+  // Loomy 多账号元数据（可选；普通密钥束不写这些字段，保持既有形状不变）。
+  for (const f of ["accountId", "accountLabel", "source"]) {
+    const v = str(raw[f]);
+    if (v) entry[f] = v;
+  }
+  return entry;
+}
+
+/** Loomy 会话输入规范化：粘贴的 32 位 session 或 auth-session.json 内容。 */
+function normalizeLoomyCredentials(fields) {
+  if (str(fields.provider) !== "loomy") return fields;
+  const out = { ...fields };
+  const rawKey = str(out.key);
+  if (rawKey) {
+    const parsed = parseLoomySessionInput(rawKey);
+    if (!parsed) {
+      throw new VaultError("loomySessionInvalid", "Loomy 会话需为 32 位十六进制 session，或 auth-session.json 内容");
+    }
+    out.key = parsed.session;
+    if (parsed.userId) out.accountId = parsed.userId;
+    if (parsed.phone) out.accountLabel = maskPhone(parsed.phone);
+    if (!str(out.source)) out.source = "manual";
+  }
+  if (!str(out.model)) out.model = LOOMY_DEFAULT_MODEL;
+  if (!str(out.baseUrl)) out.baseUrl = LOOMY_BASE_URL;
+  return out;
 }
 
 /** 库整体的消毒：丢坏条目、去重 id；activeId 悬空时回落第一把（或 null）。 */
@@ -150,6 +190,66 @@ export function activeKey(vault) {
   return vault.keys.find((k) => k.id === vault.activeId) || null;
 }
 
+/**
+ * 选供 Loomy 引擎 / 模型目录使用的账号：优先使用中的 Loomy 账号，
+ * 使用中不是 Loomy 时取库里第一个 Loomy 账号；没有则 null。
+ */
+export function resolveLoomyAccount(vault) {
+  const active = activeKey(vault);
+  if (active && active.provider === "loomy") return active;
+  return vault.keys.find((k) => k.provider === "loomy") || null;
+}
+
+/**
+ * 把本机 Loomy 已登录账号并入密钥库（纯函数）：按 userId / session 去重，
+ * 已有条目只更新 session（与身份），名字、模型、来源、使用中状态保持不变；
+ * 新账号在库里没有使用中密钥时自动启用。无有效 session 时原样返回。
+ */
+export function vaultSyncLoomy(vault, account) {
+  const session = str(account?.session).toLowerCase();
+  if (!isValidLoomySession(session)) return { vault, changed: false, key: null, created: false };
+  const userId = str(account?.userId);
+  const nickname = str(account?.nickname);
+  const maskedPhone = str(account?.maskedPhone);
+  const baseUrl = str(account?.baseUrl) || LOOMY_BASE_URL;
+  const existing = vault.keys.find(
+    (k) => k.provider === "loomy" && ((userId && k.accountId === userId) || str(k.key).toLowerCase() === session),
+  );
+  if (existing) {
+    const next = { ...existing };
+    if (str(existing.key).toLowerCase() !== session) {
+      next.key = session;
+      next.lastTest = "";
+    }
+    if (baseUrl) next.baseUrl = baseUrl;
+    if (userId) next.accountId = userId;
+    if (maskedPhone) next.accountLabel = maskedPhone;
+    else if (nickname && !next.accountLabel) next.accountLabel = nickname;
+    if (!next.source) next.source = "local";
+    if (!next.model) next.model = LOOMY_DEFAULT_MODEL;
+    if (JSON.stringify(next) === JSON.stringify(existing)) {
+      return { vault, changed: false, key: existing, created: false };
+    }
+    const keys = vault.keys.map((k) => (k.id === existing.id ? next : k));
+    return { vault: { ...vault, keys }, changed: true, key: next, created: false };
+  }
+  const created = normalizeKey({
+    id: genKeyId(),
+    name: nickname || (maskedPhone ? `Loomy · ${maskedPhone}` : "本机 Loomy"),
+    provider: "loomy",
+    model: LOOMY_DEFAULT_MODEL,
+    baseUrl,
+    key: session,
+    accountId: userId,
+    accountLabel: maskedPhone,
+    source: "local",
+    addedAt: today(),
+  });
+  const keys = [...vault.keys, created];
+  const activeId = vault.activeId || created.id;
+  return { vault: { version: VAULT_VERSION, keys, activeId }, changed: true, key: created, created: true };
+}
+
 /** 密钥束 → quick-eval 执行路径认识的旧配置形状。 */
 export function toQuickConfig(k) {
   if (!k) return null;
@@ -170,6 +270,9 @@ export function vaultView(vault) {
       masked: maskKey(k.key),
       addedAt: k.addedAt,
       lastTest: k.lastTest,
+      ...(k.accountId ? { accountId: k.accountId } : {}),
+      ...(k.accountLabel ? { accountLabel: k.accountLabel } : {}),
+      ...(k.source ? { source: k.source } : {}),
     })),
   };
 }
@@ -178,7 +281,8 @@ export function vaultView(vault) {
 
 /** 存入新密钥：不自动启用——除非库里原本没有使用中密钥（与迁移语义一致）。 */
 export function vaultAdd(vault, fields) {
-  const nk = normalizeKey({ ...fields, id: genKeyId(), addedAt: today() });
+  const prepared = normalizeLoomyCredentials(fields);
+  const nk = normalizeKey({ ...prepared, id: genKeyId(), addedAt: today() });
   if (!nk) throw new VaultError("keyRequired", "一把密钥至少要有密钥串");
   const next = { version: VAULT_VERSION, keys: [...vault.keys, nk], activeId: vault.activeId };
   if (!next.activeId) next.activeId = nk.id;
@@ -190,7 +294,7 @@ export function vaultUpdate(vault, id, fields) {
   const cur = vault.keys.find((k) => k.id === id);
   if (!cur) throw new VaultError("keyNotFound", "库里没有这把密钥");
   const updated = { ...cur };
-  for (const f of ["name", "provider", "model", "baseUrl"]) {
+  for (const f of ["name", "provider", "model", "baseUrl", "accountId", "accountLabel", "source"]) {
     if (fields[f] !== undefined) updated[f] = str(fields[f]);
   }
   const newKey = str(fields.key);
@@ -198,6 +302,22 @@ export function vaultUpdate(vault, id, fields) {
     updated.key = newKey;
     // 换绑新密钥后上次测试结果不再描述当前这束配置，清掉免得误导（工单 04 依赖此语义）。
     updated.lastTest = "";
+  }
+  if (updated.provider === "loomy") {
+    if (newKey) {
+      const parsed = parseLoomySessionInput(newKey);
+      if (!parsed) {
+        throw new VaultError("loomySessionInvalid", "Loomy 会话需为 32 位十六进制 session，或 auth-session.json 内容");
+      }
+      updated.key = parsed.session;
+      if (parsed.userId) updated.accountId = parsed.userId;
+      if (parsed.phone) updated.accountLabel = maskPhone(parsed.phone);
+      if (!updated.source) updated.source = "manual";
+    } else if (!isValidLoomySession(updated.key)) {
+      throw new VaultError("loomySessionInvalid", "Loomy 会话需为 32 位十六进制 session");
+    }
+    if (!updated.model) updated.model = LOOMY_DEFAULT_MODEL;
+    if (!updated.baseUrl) updated.baseUrl = LOOMY_BASE_URL;
   }
   const keys = vault.keys.map((k) => (k.id === id ? updated : k));
   return { vault: { ...vault, keys }, key: updated };

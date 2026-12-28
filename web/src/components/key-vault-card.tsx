@@ -25,8 +25,17 @@ type VaultKeyView = {
   masked: string;
   addedAt: string;
   lastTest: string;
+  accountId?: string;
+  accountLabel?: string;
+  source?: string;
 };
-type VaultView = { configured: boolean; activeId: string | null; keys: VaultKeyView[] };
+type VaultLocalStatus = { loggedIn: boolean; name?: string; maskedPhone?: string };
+type VaultView = { configured: boolean; activeId: string | null; keys: VaultKeyView[]; loomyLocal?: VaultLocalStatus };
+
+// Loomy 的服务端常量（loomy-local.mjs 是 node 模块，客户端只镜像这两个固定值）。
+const LOOMY_BASE = "https://loomyad.xunfei.cn/api/v1";
+const LOOMY_MODEL = "spark-x2.6";
+const LOOMY_MODELS = ["spark-x2.6", "deepseek-v4.1-flash-1214", "Hy4-Flash", "GLM-5.3-Flash", "qwen3.8-flash", "auto"];
 
 // provider 预设与旧面板一致；base/model 只在新建/编辑表单里做默认值联动，
 // 未列默认值的 provider（anthropic/google）留空由用户自填 OpenAI 兼容端点。
@@ -36,11 +45,21 @@ const PROVIDERS = [
   { id: "google", label: "Google (Gemini)", base: "", model: "gemini-2.5-flash" },
   { id: "openrouter", label: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "" },
   { id: "agnes", label: "Agnes AI", base: "https://api.agnes-ai.cn/v1", model: "agnes-2.5-flash" },
+  { id: "loomy", label: "Loomy", base: LOOMY_BASE, model: LOOMY_MODEL },
 ];
 const provOf = (id: string) => PROVIDERS.find((p) => p.id === id) ?? PROVIDERS[1];
+/** Loomy 账号行优先显示打码手机号；没有时回落到打码 session。 */
+const maskedOf = (k: VaultKeyView) => (k.provider === "loomy" && k.accountLabel ? k.accountLabel : k.masked);
+/** 本机 Loomy 登录态里的人类可读身份（昵称 + 打码手机号）。 */
+function loomyWho(local: VaultLocalStatus, lang: string): string {
+  const name = (local.name || "").trim();
+  const phone = (local.maskedPhone || "").trim();
+  if (name && phone) return lang === "zh" ? `${name}（${phone}）` : `${name} (${phone})`;
+  return name || phone || "";
+}
 
 export function KeyVaultCard() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [view, setView] = useState<VaultView | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   // 正在等待服务端确认的密钥 id（activate/remove）：行保持可点但转圈，防双击乱序。
@@ -52,6 +71,10 @@ export function KeyVaultCard() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; seq: number } | null>(null);
   const toastSeq = useRef(0);
+  // 「重新读取」本机 Loomy 账号的进行态；putError 记住最近一次 PUT 的错误码
+  // （loomySessionInvalid 等）供表单提交给出准确原因，而不是笼统的「没存上」。
+  const [rereading, setRereading] = useState(false);
+  const putError = useRef("");
 
   const say = useCallback((text: string) => {
     toastSeq.current += 1;
@@ -74,13 +97,22 @@ export function KeyVaultCard() {
   // 也让「界面显示的」与「盘上落的」在同一次往返里对齐。
   const put = useCallback(
     async (body: Record<string, unknown>): Promise<VaultView | null> => {
+      putError.current = "";
       try {
         const r = await fetch("/api/quick-config", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });
-        if (!r.ok) return null;
+        if (!r.ok) {
+          try {
+            const err = await r.json();
+            putError.current = typeof err?.error === "string" ? err.error : "";
+          } catch {
+            putError.current = "";
+          }
+          return null;
+        }
         const v = await r.json();
         setView(v);
         return v as VaultView;
@@ -90,6 +122,23 @@ export function KeyVaultCard() {
     },
     [],
   );
+
+  /** 重新读取本机 Loomy 登录账号（丢弃服务端缓存重读，自动并入列表）。 */
+  async function rereadLocal() {
+    if (rereading) return;
+    setRereading(true);
+    try {
+      const r = await fetch("/api/quick-config?refresh=1");
+      if (!r.ok) throw new Error(String(r.status));
+      const v: VaultView = await r.json();
+      setView(v);
+      say(t("config.loomyRereadDone"));
+    } catch {
+      say(t("config.loomyRereadFailed"));
+    } finally {
+      setRereading(false);
+    }
+  }
 
   async function activate(id: string) {
     if (!view || id === view.activeId || pendingId) return;
@@ -143,7 +192,7 @@ export function KeyVaultCard() {
       });
       if (!r.ok) throw new Error(String(r.status));
       const v = await r.json();
-      if (v.keys) setView(v);
+      if (v.keys) setView((prev) => ({ ...v, loomyLocal: v.loomyLocal ?? prev?.loomyLocal }));
       setTestNote({ id, ok: Boolean(v.ok), reason: v.reason, latencyMs: v.latencyMs });
     } catch {
       setTestNote({ id, ok: false, failed: true });
@@ -153,11 +202,11 @@ export function KeyVaultCard() {
   }
 
   /** 失败分类 → 可操作文案（错误处理需包含解决步骤的仓库规范）。 */
-  function testFailText(reason?: string, failed?: boolean) {
+  function testFailText(reason?: string, failed?: boolean, provider?: string) {
     if (failed) return t("config.vaultTestError");
     switch (reason) {
       case "auth":
-        return t("config.vaultTestFailAuth");
+        return provider === "loomy" ? t("config.loomyExpiredHint") : t("config.vaultTestFailAuth");
       case "notFound":
         return t("config.vaultTestFailNotFound");
       case "timeout":
@@ -244,7 +293,7 @@ export function KeyVaultCard() {
       });
       if (!r.ok) throw new Error(String(r.status));
       const v = await r.json();
-      if (v.keys) setView(v);
+      if (v.keys) setView((prev) => ({ ...v, loomyLocal: v.loomyLocal ?? prev?.loomyLocal }));
       setFTestNote({ ok: Boolean(v.ok), reason: v.reason, latencyMs: v.latencyMs });
     } catch {
       setFTestNote({ ok: false, failed: true });
@@ -269,14 +318,14 @@ export function KeyVaultCard() {
     if (editingId) {
       next = await put({ action: "update", id: editingId, ...fields, ...(key ? { key } : {}) });
       if (next) say(t("config.vaultUpdated", { name }));
-      else say(t("config.vaultUpdateFailed"));
+      else say(putError.current === "loomySessionInvalid" ? t("config.loomySessionInvalid") : t("config.vaultUpdateFailed"));
     } else {
       next = await put({ action: "add", ...fields, key });
       if (next) {
         // 决议 4：存入 ≠ 启用。库里原本没密钥时第一把自动启用（与迁移语义一致）。
         say(next.keys.length === 1 ? t("config.vaultAddedFirst") : t("config.vaultSaveReceipt"));
       } else {
-        say(t("config.vaultAddFailed"));
+        say(putError.current === "loomySessionInvalid" ? t("config.loomySessionInvalid") : t("config.vaultAddFailed"));
       }
     }
     setFSaving(false);
@@ -358,9 +407,14 @@ export function KeyVaultCard() {
                       <span className="rounded-full border border-border bg-surface px-2 py-px text-[10px] font-semibold uppercase tracking-wider text-muted">
                         {provOf(k.provider).label.replace(/ \(.*\)/, "")}
                       </span>
+                      {k.provider === "loomy" && k.source && (
+                        <span className="rounded-full border border-border bg-surface px-2 py-px text-[10px] font-semibold tracking-wider text-muted">
+                          {t(k.source === "local" ? "config.loomySourceLocal" : "config.loomySourceManual")}
+                        </span>
+                      )}
                     </span>
                     <span className="mt-1 block font-mono text-xs text-muted">
-                      {k.masked}
+                      {maskedOf(k)}
                       {k.model && <span className="font-sans"> · {k.model}</span>}
                       {/* 上次测试结果徽标：数据源是服务端 lastTest（真探测，不是装饰）。 */}
                       {k.lastTest === "ok" && (
@@ -426,14 +480,14 @@ export function KeyVaultCard() {
                 >
                   <span className="font-bold">{testNote.ok ? "✓" : "✗"}</span>
                   <span>
-                    {testNote.ok ? t("config.vaultTestOk", { ms: String(testNote.latencyMs ?? "") }) : testFailText(testNote.reason, testNote.failed)}
+                    {testNote.ok ? t("config.vaultTestOk", { ms: String(testNote.latencyMs ?? "") }) : testFailText(testNote.reason, testNote.failed, k.provider)}
                   </span>
                 </div>
               )}
               {confirmDelId === k.id && (
                 // 删除确认是行内的，不弹全局对话框；确认即物理删除并落盘（决议 4）。
                 <div className="mx-4 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-red-500/35 bg-red-500/[0.06] px-3 py-2 text-[12.5px]">
-                  <span className="text-red-800/90 dark:text-red-300">{t("config.vaultDeleteQ", { name: k.name, masked: k.masked })}</span>
+                  <span className="text-red-800/90 dark:text-red-300">{t("config.vaultDeleteQ", { name: k.name, masked: maskedOf(k) })}</span>
                   <span className="flex gap-1.5">
                     <button
                       type="button"
@@ -468,14 +522,17 @@ export function KeyVaultCard() {
       ) : (
         <div className="border-t border-border bg-surface-hover/40 p-[18px]">
           <div className="grid gap-4 sm:grid-cols-2">
-            <VaultField label={t("config.vaultFieldName")} hint={t("config.vaultFieldNameHint")}>
+            <VaultField
+              label={t("config.vaultFieldName")}
+              hint={fProv === "loomy" ? t("config.loomyFieldNameHint") : t("config.vaultFieldNameHint")}
+            >
               <input
                 ref={nameRef}
                 type="text"
                 value={fName}
                 maxLength={40}
                 onChange={(e) => setFName(e.target.value)}
-                placeholder={t("config.vaultFieldNamePh")}
+                placeholder={fProv === "loomy" ? t("config.loomyNamePh") : t("config.vaultFieldNamePh")}
                 className={vaultInput}
               />
             </VaultField>
@@ -501,8 +558,14 @@ export function KeyVaultCard() {
               </div>
             </VaultField>
             <VaultField
-              label={t("config.vaultKeyLabel")}
-              hint={editingId ? t("config.vaultKeyKeepHint") : t("config.vaultKeyStored")}
+              label={fProv === "loomy" ? t("config.loomySessionLabel") : t("config.vaultKeyLabel")}
+              hint={
+                editingId
+                  ? t("config.vaultKeyKeepHint")
+                  : fProv === "loomy"
+                    ? t("config.loomySessionHint")
+                    : t("config.vaultKeyStored")
+              }
               full
             >
               <span className="relative block">
@@ -510,7 +573,13 @@ export function KeyVaultCard() {
                   type={reveal ? "text" : "password"}
                   value={fKey}
                   onChange={(e) => setFKey(e.target.value)}
-                  placeholder={editingId ? t("config.vaultKeyKeepPh") : "sk-…"}
+                  placeholder={
+                    editingId
+                      ? t("config.vaultKeyKeepPh")
+                      : fProv === "loomy"
+                        ? t("config.loomySessionPh")
+                        : "sk-…"
+                  }
                   autoComplete="off"
                   // 表单里的密钥永远先当密码框对待：默认打点、明示可临时摊开。
                   className={cn(vaultInput, "pr-[74px] font-mono text-[12.5px]")}
@@ -524,20 +593,41 @@ export function KeyVaultCard() {
                 </button>
               </span>
             </VaultField>
-            <VaultField label={t("config.quickModel")}>
-              <input
-                type="text"
-                value={fModel}
-                onChange={(e) => {
-                  autoModel.current = e.target.value.trim() !== provOf(fProv).model;
-                  setFModel(e.target.value);
-                }}
-                placeholder="agnes-2.5-flash"
-                autoComplete="off"
-                className={cn(vaultInput, "font-mono text-[12.5px]")}
-              />
+            <VaultField label={t("config.quickModel")} hint={fProv === "loomy" ? t("config.loomyModelHint") : undefined}>
+              {fProv === "loomy" ? (
+                <select
+                  value={fModel}
+                  onChange={(e) => {
+                    autoModel.current = e.target.value.trim() !== provOf(fProv).model;
+                    setFModel(e.target.value);
+                  }}
+                  className={cn(vaultInput, "font-mono text-[12.5px]")}
+                >
+                  {LOOMY_MODELS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                  {fModel && !LOOMY_MODELS.includes(fModel) && <option value={fModel}>{fModel}</option>}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={fModel}
+                  onChange={(e) => {
+                    autoModel.current = e.target.value.trim() !== provOf(fProv).model;
+                    setFModel(e.target.value);
+                  }}
+                  placeholder="agnes-2.5-flash"
+                  autoComplete="off"
+                  className={cn(vaultInput, "font-mono text-[12.5px]")}
+                />
+              )}
             </VaultField>
-            <VaultField label={t("config.quickBaseUrl")} hint={t("config.quickBaseUrlHint")}>
+            <VaultField
+              label={t("config.quickBaseUrl")}
+              hint={fProv === "loomy" ? t("config.loomyBaseHint") : t("config.quickBaseUrlHint")}
+            >
               <input
                 type="text"
                 value={fBase}
@@ -545,7 +635,7 @@ export function KeyVaultCard() {
                   autoBase.current = e.target.value.trim() !== provOf(fProv).base;
                   setFBase(e.target.value);
                 }}
-                placeholder="https://api.agnes-ai.cn/v1"
+                placeholder={fProv === "loomy" ? LOOMY_BASE : "https://api.agnes-ai.cn/v1"}
                 autoComplete="off"
                 className={cn(vaultInput, "font-mono text-[12.5px]")}
               />
@@ -564,7 +654,7 @@ export function KeyVaultCard() {
               </button>
               {fTestNote && (
                 <span className={cn("text-xs leading-relaxed", fTestNote.ok ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400")}>
-                  {fTestNote.ok ? t("config.vaultTestOk", { ms: String(fTestNote.latencyMs ?? "") }) : testFailText(fTestNote.reason, fTestNote.failed)}
+                  {fTestNote.ok ? t("config.vaultTestOk", { ms: String(fTestNote.latencyMs ?? "") }) : testFailText(fTestNote.reason, fTestNote.failed, fProv)}
                 </span>
               )}
             </span>
@@ -586,6 +676,33 @@ export function KeyVaultCard() {
             </button>
             </span>
           </div>
+        </div>
+      )}
+
+      {!formOpen && (
+        // 本机 Loomy 账号状态条：自动读本机的入口与状态（未登录时也可手动重新读取）。
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border px-[18px] py-2.5 text-[11.5px]">
+          <span className="flex min-w-0 items-center gap-2 text-faint">
+            {view.loomyLocal?.loggedIn ? (
+              <>
+                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
+                <span className="break-words">
+                  {t("config.loomyLocalLoggedIn", { who: loomyWho(view.loomyLocal, lang) })}
+                </span>
+              </>
+            ) : (
+              <span className="break-words">{t("config.loomyLocalNone")}</span>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => void rereadLocal()}
+            disabled={rereading}
+            className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold text-brand-text hover:underline disabled:opacity-50 max-sm:min-h-[44px]"
+          >
+            {rereading && <Loader2 className="size-3 animate-spin" />}
+            {t("config.loomyReread")}
+          </button>
         </div>
       )}
 

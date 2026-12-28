@@ -29,10 +29,14 @@ import {
   vaultSetTest,
   classifyProbeFailure,
   applyVaultAction,
+  resolveLoomyAccount,
+  vaultSyncLoomy,
   VaultError,
 } from "../../src/lib/quick-vault.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const LOOMY_SESSION = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const LOOMY_BASE = "https://loomyad.xunfei.cn/api/v1";
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), "qv-test-"));
@@ -209,13 +213,116 @@ test("applyVaultAction 分发 + 错误码；normalizeVault 丢坏条目/悬空 a
   assert.equal(dirty.activeId, "k1", "悬空 activeId 回落第一把");
 });
 
+// ── Loomy 多账号（密钥库 + 本机自动导入） ──────────────────────────────
+
+test("Loomy add：校验 session、补默认模型/端点/来源，JSON 输入提取身份", () => {
+  const r = vaultAdd(emptyVault(), { name: "备用", provider: "loomy", key: LOOMY_SESSION });
+  const k = r.key;
+  assert.equal(k.key, LOOMY_SESSION);
+  assert.equal(k.model, "spark-x2.6");
+  assert.equal(k.baseUrl, LOOMY_BASE);
+  assert.equal(k.source, "manual");
+  const r2 = vaultAdd(r.vault, {
+    name: "JSON",
+    provider: "loomy",
+    key: JSON.stringify({ session: "b".repeat(32), userid: "u-2", phone: "15912340753" }),
+  });
+  assert.equal(r2.key.key, "b".repeat(32));
+  assert.equal(r2.key.accountId, "u-2");
+  assert.equal(r2.key.accountLabel, "159****0753");
+  assert.throws(
+    () => vaultAdd(emptyVault(), { provider: "loomy", key: "bad" }),
+    (e) => e instanceof VaultError && e.code === "loomySessionInvalid",
+  );
+});
+
+test("Loomy update：换新 session 校验并回落默认端点；非法 session 抛 loomySessionInvalid", () => {
+  const v = vaultAdd(emptyVault(), { name: "L", provider: "loomy", key: LOOMY_SESSION }).vault;
+  const id = v.keys[0].id;
+  const r = vaultUpdate(v, id, { key: "c".repeat(32), model: "deepseek-v4.1-flash-1214", baseUrl: "" });
+  assert.equal(r.key.key, "c".repeat(32));
+  assert.equal(r.key.model, "deepseek-v4.1-flash-1214");
+  assert.equal(r.key.baseUrl, LOOMY_BASE);
+  assert.throws(() => vaultUpdate(v, id, { key: "not-valid" }), (e) => e.code === "loomySessionInvalid");
+  const kept = vaultUpdate(v, id, { name: "L2" });
+  assert.equal(kept.key.key, LOOMY_SESSION);
+});
+
+test("vaultSyncLoomy：按账号去重、只更新 session、空库自动启用、已有使用中不抢占", () => {
+  const acc = { userId: "u1", session: LOOMY_SESSION, baseUrl: LOOMY_BASE, nickname: "小马哥", maskedPhone: "159****0753" };
+  const first = vaultSyncLoomy(emptyVault(), acc);
+  assert.equal(first.created, true);
+  assert.equal(first.changed, true);
+  assert.equal(first.vault.activeId, first.key.id);
+  assert.equal(first.key.name, "小马哥");
+  assert.equal(first.key.source, "local");
+  assert.equal(first.key.accountLabel, "159****0753");
+  assert.equal(first.key.model, "spark-x2.6");
+
+  const second = vaultSyncLoomy(first.vault, acc);
+  assert.equal(second.changed, false);
+
+  const withTest = vaultSetTest(first.vault, first.key.id, true);
+  const newSession = "d".repeat(32);
+  const third = vaultSyncLoomy(withTest, { ...acc, session: newSession });
+  assert.equal(third.changed, true);
+  assert.equal(third.created, false);
+  assert.equal(third.key.id, first.key.id);
+  assert.equal(third.key.key, newSession);
+  assert.equal(third.key.lastTest, "", "session 变了，旧测试结果作废");
+  assert.equal(third.key.name, "小马哥", "已有账号名字保持不变");
+
+  const fourth = vaultSyncLoomy(third.vault, { userId: "u2", session: "e".repeat(32), maskedPhone: "138****0000" });
+  assert.equal(fourth.created, true);
+  assert.equal(fourth.vault.activeId, first.key.id, "新增账号不得抢走使用中");
+  assert.equal(fourth.vault.keys.length, 2);
+  assert.equal(fourth.key.name, "Loomy · 138****0000");
+
+  const fifth = vaultSyncLoomy(fourth.vault, { userId: "", session: newSession, nickname: "小马哥" });
+  assert.equal(fifth.created, false, "没有 userId 时按 session 去重");
+  assert.equal(fifth.vault.keys.length, 2);
+
+  const bad = vaultSyncLoomy(fourth.vault, { session: "bad" });
+  assert.equal(bad.changed, false);
+  assert.equal(bad.vault, fourth.vault);
+});
+
+test("resolveLoomyAccount：优先使用中的 Loomy 账号，否则第一个 Loomy 账号，无则 null", () => {
+  const openai = vaultAdd(emptyVault(), { name: "O", provider: "openai", key: "sk-111122223333" });
+  let v = openai.vault;
+  const l1 = vaultAdd(v, { name: "L1", provider: "loomy", key: LOOMY_SESSION });
+  v = l1.vault;
+  const l2 = vaultAdd(v, { name: "L2", provider: "loomy", key: "b".repeat(32) });
+  v = l2.vault;
+  assert.equal(resolveLoomyAccount(v).id, l1.key.id);
+  v = vaultActivate(v, l2.key.id);
+  assert.equal(resolveLoomyAccount(v).id, l2.key.id);
+  assert.equal(resolveLoomyAccount(openai.vault), null);
+});
+
+test("vaultView：Loomy 账号带 accountId/accountLabel/source，绝不回传 session 明文", () => {
+  const acc = { userId: "u1", session: LOOMY_SESSION, baseUrl: LOOMY_BASE, nickname: "小马哥", maskedPhone: "159****0753" };
+  const v = vaultSyncLoomy(emptyVault(), acc).vault;
+  const row = vaultView(v).keys[0];
+  assert.equal(row.provider, "loomy");
+  assert.equal(row.accountId, "u1");
+  assert.equal(row.accountLabel, "159****0753");
+  assert.equal(row.source, "local");
+  const text = JSON.stringify(vaultView(v));
+  assert.ok(!text.includes(LOOMY_SESSION), "视图泄露了完整 session");
+  assert.ok(!text.includes("a1b2c3d4"), "视图泄露了 session 前缀");
+});
+
 // ── 路由接线守卫（TS 壳无法直接 import，源码文本锁行为） ────────────────
 
 const CFG_ROUTE = readFileSync(join(ROOT, "web", "src", "app", "api", "quick-config", "route.ts"), "utf8");
 const EVAL_ROUTE = readFileSync(join(ROOT, "web", "src", "app", "api", "quick-eval", "route.ts"), "utf8");
 
-test("quick-config 路由：GET 只回 vaultView，写路径唯一 action 协议，无明文回显", () => {
-  assert.match(CFG_ROUTE, /vaultView\(readVault\(careerOpsRoot\(\)\)\)/, "GET 必须回库视图");
+test("quick-config 路由：GET 同步本机 Loomy 账号后只回库视图，写路径唯一 action 协议，无明文回显", () => {
+  assert.match(CFG_ROUTE, /vaultView\(vault\)/, "GET 必须回库视图");
+  assert.ok(CFG_ROUTE.includes("vaultSyncLoomy("), "GET 必须把本机 Loomy 账号并入密钥库");
+  assert.ok(CFG_ROUTE.includes("loomyLocal:"), "GET 必须回报本机 Loomy 登录态摘要");
+  assert.ok(CFG_ROUTE.includes("loomySessionInvalid: 400"), "非法 Loomy session 必须映射 400");
   assert.match(CFG_ROUTE, /applyVaultAction/, "action 写路径缺失");
   // 工单 03 收口：旧的「单密钥整体覆盖」过渡桥不得还魂。
   assert.ok(!CFG_ROUTE.includes("vaultLegacySave"), "旧 PUT 兼容分支应已删除，写路径只剩 action 协议");

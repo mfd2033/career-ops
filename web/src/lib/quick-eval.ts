@@ -12,6 +12,7 @@
 // 读取后仅内存使用，不打印不写日志。绝不进 localStorage / chrome 存储。
 
 import { classifyProbeFailure } from "@/lib/quick-vault.mjs";
+import { isLoomyAuthPayload, LOOMY_BASE_URL, LOOMY_DEFAULT_MODEL } from "@/lib/loomy-local.mjs";
 
 // Quick-eval 支持的 provider 预设（OpenAI 兼容 chat/completions 端点）。
 // baseUrl 留空时使用对应 provider 的默认端点。仅快评用，不触及 CLI 引擎。
@@ -19,7 +20,10 @@ const PROVIDER_DEFAULTS: Record<string, string> = {
   agnes: "https://api.agnes-ai.cn/v1",
   openai: "https://api.openai.com/v1",
   openrouter: "https://openrouter.ai/api/v1",
+  loomy: LOOMY_BASE_URL,
 };
+
+const defaultModelFor = (provider?: string) => (provider === "loomy" ? LOOMY_DEFAULT_MODEL : "agnes-2.5-flash");
 
 export type QuickConfig = {
   provider?: string;
@@ -118,7 +122,7 @@ export async function probeQuickKey(cfg: QuickConfig): Promise<ProbeResult> {
         Authorization: `Bearer ${cfg.apiKey || ""}`,
       },
       body: JSON.stringify({
-        model: cfg.model || "agnes-2.5-flash",
+        model: cfg.model || defaultModelFor(cfg.provider),
         messages: [{ role: "user", content: "ping" }],
         max_tokens: 1,
         stream: false,
@@ -127,6 +131,11 @@ export async function probeQuickKey(cfg: QuickConfig): Promise<ProbeResult> {
     });
     if (!res.ok) {
       return { ok: false, reason: classifyProbeFailure({ status: res.status }) };
+    }
+    // Loomy 登录失效也返回 HTTP 200 + 业务码 100002：只看状态码会误判为可用。
+    if (cfg.provider === "loomy") {
+      const payload = await res.json().catch(() => null);
+      if (isLoomyAuthPayload(payload)) return { ok: false, reason: "auth" };
     }
     return { ok: true, latencyMs: Date.now() - startedAt };
   } catch {
@@ -160,7 +169,7 @@ export async function quickEvaluate(
         Authorization: `Bearer ${cfg.apiKey || ""}`,
       },
       body: JSON.stringify({
-        model: cfg.model || "agnes-2.5-flash",
+        model: cfg.model || defaultModelFor(cfg.provider),
         messages: [{ role: "user", content: prompt }],
         max_tokens: QUICK_EVAL_MAX_TOKENS,
         temperature: 0.2,
@@ -185,6 +194,12 @@ export async function quickEvaluate(
     throw new Error(`quick-eval LLM HTTP ${res.status}`);
   }
   const data = await res.json();
+  // Loomy 登录失效是 HTTP 200 + 业务码 100002：不拦下来会被当成「返回为空」。
+  if (isLoomyAuthPayload(data)) {
+    throw new Error(
+      "快评失败：Loomy 登录已失效 —— 到 Loomy 桌面端重新登录后在配置页点「重新读取」，或编辑该账号粘贴新的 session",
+    );
+  }
   const choice = data?.choices?.[0];
   const content: string = choice?.message?.content ?? data?.content ?? "";
   // 空正文必须抛错，不能落成 0 分：推理型模型把预算烧在 reasoning_content 上时

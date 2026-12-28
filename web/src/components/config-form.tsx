@@ -84,6 +84,24 @@ type CliAccountState = {
   code?: string;
 };
 
+/** /api/quick-config 库视图里 Loomy 引擎需要的字段（只有打码串，无明文凭据）。 */
+type LoomyVaultKey = {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  baseUrl: string;
+  masked: string;
+  accountLabel?: string;
+  source?: string;
+};
+type LoomyVaultView = {
+  configured: boolean;
+  activeId: string | null;
+  keys: LoomyVaultKey[];
+  loomyLocal?: { loggedIn: boolean; name?: string; maskedPhone?: string };
+};
+
 /** `POST /api/clis/verify` 的回执（ADR-0097）：只存在于本页，不落库。 */
 type DirCheck = {
   status: "testing" | "done";
@@ -404,6 +422,12 @@ export function ConfigForm() {
   const [accountNotice, setAccountNotice] = useState<"switched" | "switch-failed" | null>(null);
   // 「只能打开终端」的引擎（CodeBuddy）：账号在 TUI 里换，页面只记一个提示态。
   const [tuiNotice, setTuiNotice] = useState<"opened" | "failed" | null>(null);
+  // Loomy 引擎账号行：账号来自「粘贴密钥」档的 Loomy 多账号（同一份密钥库）。
+  const [loomyVault, setLoomyVault] = useState<LoomyVaultView | null>(null);
+  const [loomyVaultFailed, setLoomyVaultFailed] = useState(false);
+  const [loomySwitcherOpen, setLoomySwitcherOpen] = useState(false);
+  const [loomyAccountBusy, setLoomyAccountBusy] = useState(false);
+  const [loomyAccountNotice, setLoomyAccountNotice] = useState<"switch-failed" | "refresh-failed" | null>(null);
   // 读取是异步的：记住最后一次请求针对哪个引擎，快速切换工具时晚到的旧响应
   // 不能覆盖新工具的账号。
   const accountTarget = useRef<string>("");
@@ -481,6 +505,79 @@ export function ConfigForm() {
   useEffect(() => {
     setTuiNotice(null);
   }, [cliId]);
+
+  const loadLoomyVault = useCallback(async (refresh = false): Promise<LoomyVaultView | null> => {
+    try {
+      const res = await fetch(`/api/quick-config${refresh ? "?refresh=1" : ""}`);
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as LoomyVaultView;
+      setLoomyVault(data);
+      setLoomyVaultFailed(false);
+      return data;
+    } catch {
+      setLoomyVaultFailed(true);
+      return null;
+    }
+  }, []);
+
+  // 只在选中 Loomy 引擎时读取密钥库里的 Loomy 账号（切走或离开 CLI 档时收起列表）。
+  // /api/quick-config 的 GET 会把本机账号并入密钥库；若它刚把账号带进来而
+  // /api/clis 的检测早于这次同步（模型目录为空），顺带刷新一次 Loomy 模型目录。
+  useEffect(() => {
+    setLoomySwitcherOpen(false);
+    setLoomyAccountNotice(null);
+    if (mode !== "cli" || cliId !== "loomy") return;
+    let cancelled = false;
+    void loadLoomyVault(false).then((vault) => {
+      if (cancelled || !vault) return;
+      const accounts = vault.keys.filter((k) => k.provider === "loomy");
+      const current = (clis ?? []).find((c) => c.id === "loomy");
+      if (accounts.length > 0 && current && (current.model?.options.length ?? 0) === 0) {
+        void refreshModelsFor("loomy");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, cliId, loadLoomyVault]);
+
+  async function refreshLoomyAccounts() {
+    if (loomyAccountBusy) return;
+    setLoomyAccountBusy(true);
+    setLoomyAccountNotice(null);
+    const vault = await loadLoomyVault(true);
+    setLoomyAccountBusy(false);
+    if (!vault) {
+      setLoomyAccountNotice("refresh-failed");
+      return;
+    }
+    // 重新读取本机账号后，模型目录可能属于另一个账号：一并刷新。
+    void refreshModelsFor("loomy");
+  }
+
+  async function activateLoomyAccount(id: string) {
+    if (!loomyVault || id === loomyVault.activeId || loomyAccountBusy) return;
+    setLoomyAccountBusy(true);
+    setLoomyAccountNotice(null);
+    try {
+      const res = await fetch("/api/quick-config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "activate", id }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as LoomyVaultView;
+      setLoomyVault(data);
+      setLoomySwitcherOpen(false);
+      // 切换账号后模型目录随之变化：重新读取当前账号的模型列表。
+      void refreshModelsFor("loomy");
+    } catch {
+      setLoomyAccountNotice("switch-failed");
+    } finally {
+      setLoomyAccountBusy(false);
+    }
+  }
 
   async function openCliTui() {
     setTuiNotice(null);
@@ -727,6 +824,16 @@ export function ConfigForm() {
     ? [accountMethodLabel, accountOfCli.name ? null : t("config.accountNoName")].filter(Boolean).join(" · ")
     : "";
   const accountMonogram = (accountOfCli?.name?.trim()?.[0] ?? selectedCli?.name?.[0] ?? "?").toUpperCase();
+  // Loomy 引擎账号行：展示/切换的是密钥库里的 Loomy 多账号（使用中优先，否则第一个）。
+  const isLoomy = cliId === "loomy";
+  const loomyAccounts = loomyVault ? loomyVault.keys.filter((k) => k.provider === "loomy") : [];
+  const loomyActive = loomyVault
+    ? loomyVault.keys.find((k) => k.id === loomyVault.activeId && k.provider === "loomy") || loomyAccounts[0] || null
+    : null;
+  const loomyVaultLoading = isLoomy && loomyVault === null && !loomyVaultFailed;
+  const loomyModelBlocked = isLoomy && (loomyVaultLoading || loomyVaultFailed || loomyAccounts.length === 0);
+  // 未安装分组里有 OpenCode 时，Loomy 与它共用同一二进制，只留 OpenCode 一行可操作。
+  const missingRows = missing.filter((c) => c.id !== "loomy" || !missing.some((m) => m.id === "opencode"));
   // 检测时间戳的本地化显示（引擎头部与空态重检行共用）。
   const fmtChecked = (ms: number) =>
     new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en-US", { dateStyle: "short", timeStyle: "short" }).format(ms);
@@ -932,7 +1039,7 @@ export function ConfigForm() {
                           <span className="font-display text-[25px] leading-none text-landing">{headerCli.name}</span>
                           {headerCli.version && (
                             <span className="rounded-full border border-border bg-surface px-2.5 py-0.5 font-mono text-[11px] text-muted">
-                              v{headerCli.version}
+                              {headerCli.id === "loomy" ? `opencode v${headerCli.version}` : `v${headerCli.version}`}
                             </span>
                           )}
                         </div>
@@ -977,6 +1084,7 @@ export function ConfigForm() {
                               {missing.map((c) => (
                                 <option key={c.id} value={c.id}>
                                   {c.name}
+                                  {c.id === "loomy" ? ` — ${t("config.loomyNeedsOpencode")}` : ""}
                                 </option>
                               ))}
                             </optgroup>
@@ -993,7 +1101,18 @@ export function ConfigForm() {
                             {/* ADR-0097：指定目录生效时要说清「用的就是你那份」——
                                 否则填了目录却命中 PATH 里另一个时，界面两句都不说。 */}
                             {headerCli.pathSource === "custom" ? ` · ${t("config.cliDirFromCustom")}` : ""}
+                            {headerCli.id === "loomy" && (
+                              <span className="ml-1 rounded border border-border bg-surface px-1.5 py-px font-sans text-[10.5px] text-muted">
+                                {t("config.loomyRunsViaOpencode")}
+                              </span>
+                            )}
                           </p>
+                        )}
+                        {headerCli?.id === "loomy" && (
+                          <div className="mt-3 flex items-start gap-2 rounded-lg border border-brand/30 bg-brand-soft/40 px-3 py-2 text-xs leading-relaxed text-muted">
+                            <Sparkles className="mt-0.5 size-4 shrink-0 text-brand" />
+                            <span>{t("config.loomyEngineNote")}</span>
+                          </div>
                         )}
                         {/* ADR-0028：installed ≠ usable——headless 无输出的工具派发必败，就地警告。 */}
                         {selectedCli?.usable === false && (
@@ -1031,7 +1150,7 @@ export function ConfigForm() {
                                     装了但不在 PATH/常见目录（便携版、非默认盘、scoop）的用户
                                     以前只有「重装」一条路；现在填目录就能就地验。 */}
                                 <ul className="mt-2 grid gap-2">
-                                  {missing.map((c) => {
+                                  {missingRows.map((c) => {
                                     const check = dirChecks[c.id];
                                     const busy = check?.status === "testing";
                                     const choosing = picking[c.id] === true;
@@ -1040,7 +1159,14 @@ export function ConfigForm() {
                                     return (
                                       <li key={c.id} className="rounded-lg border border-border/60 bg-surface/30 p-2.5">
                                         <div className="flex items-center justify-between gap-2">
-                                          <span className="min-w-0 truncate text-xs font-medium text-muted">{c.name}</span>
+                                          <span className="min-w-0">
+                                            <span className="block truncate text-xs font-medium text-muted">{c.name}</span>
+                                            {c.id === "opencode" && (
+                                              <span className="mt-0.5 block text-[11px] leading-relaxed text-faint">
+                                                {t("config.loomyMissingOpencodeWhy")}
+                                              </span>
+                                            )}
+                                          </span>
                                           <a
                                             href={c.url}
                                             target="_blank"
@@ -1128,11 +1254,47 @@ export function ConfigForm() {
                       </div>
                       {/* 右列：模型（沿用 CLI 自带模型目录；无目录时如实说明而非留空） */}
                       <div>
-                        {selectedCli && selectedCli.model?.options.length > 0 && (
+                        {loomyVaultLoading && (
+                          <div className="flex items-center gap-2 text-sm text-muted">
+                            <Loader2 className="size-4 animate-spin" /> {t("config.accountLoading")}
+                          </div>
+                        )}
+                        {isLoomy && loomyVaultFailed && (
+                          <>
+                            <p className="rounded-xl border border-border bg-surface/50 p-4 text-[11px] leading-relaxed text-faint">
+                              {t("config.vaultLoadFailed")}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => void refreshLoomyAccounts()}
+                              disabled={loomyAccountBusy}
+                              className="mt-2 cursor-pointer rounded-lg border border-border bg-surface px-2.5 py-1 text-[11px] text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
+                            >
+                              {t("config.accountRetry")}
+                            </button>
+                          </>
+                        )}
+                        {isLoomy && !loomyVaultLoading && !loomyVaultFailed && loomyAccounts.length === 0 && (
+                          <>
+                            <span className="mb-1 block text-xs font-semibold uppercase tracking-[0.18em] text-muted">
+                              {t("config.model")}
+                            </span>
+                            <p className="mb-2 text-xs leading-relaxed text-faint">{t("config.loomyModelDesc")}</p>
+                            <select
+                              disabled
+                              aria-label={t("config.model")}
+                              className="w-full appearance-none rounded-xl border border-border bg-surface/60 px-4 py-3 text-sm text-faint"
+                            >
+                              <option value="">{t("config.loomyNeedAccount")}</option>
+                            </select>
+                            <p className="mt-2 text-[11px] leading-relaxed text-faint">{t("config.loomyNoAccountModelHint")}</p>
+                          </>
+                        )}
+                        {!loomyModelBlocked && selectedCli && selectedCli.model?.options.length > 0 && (
                           <>
                             <SelectField
                               label={t("config.model")}
-                              desc={t("config.modelDesc")}
+                              desc={isLoomy ? t("config.loomyModelDesc") : t("config.modelDesc")}
                               size="md"
                               value={picker?.model ?? model}
                               onChange={(v) => {
@@ -1142,7 +1304,9 @@ export function ConfigForm() {
                               }}
                             >
                               <option value="">
-                                {t("config.modelDefault", { model: selectedCli.model.default || t("config.modelAuto") })}
+                                {isLoomy
+                                  ? t("config.modelDefaultLoomy")
+                                  : t("config.modelDefault", { model: selectedCli.model.default || t("config.modelAuto") })}
                               </option>
                               {(picker?.options ?? selectedCli.model.options).map((o) => (
                                 <option key={o.id} value={o.id}>
@@ -1156,7 +1320,11 @@ export function ConfigForm() {
                               {selectedCli.model.flag && (
                                 <p className="inline-flex items-center gap-1 text-[11px] text-faint">
                                   <Sparkles className="size-3" />
-                                  <span className="font-mono">{t("config.modelFlag")} {selectedCli.model.flag}</span>
+                                  <span className="font-mono">
+                                    {isLoomy
+                                      ? `${selectedCli.model.flag} ${picker?.model || selectedCli.model.default || ""}`.trim()
+                                      : `${t("config.modelFlag")} ${selectedCli.model.flag}`}
+                                  </span>
                                 </p>
                               )}
                               {selectedCli.installed && (
@@ -1205,7 +1373,7 @@ export function ConfigForm() {
                             legitimately have none to show (not signed in / offline). Say
                             so instead of rendering nothing at all — a missing picker
                             with no explanation reads as a broken page. */}
-                        {selectedCli && selectedCli.model?.options.length === 0 && (
+                        {!loomyModelBlocked && selectedCli && selectedCli.model?.options.length === 0 && (
                           <>
                             <p className="rounded-xl border border-border bg-surface/50 p-4 text-[11px] leading-relaxed text-faint">
                               {t("config.modelUnavailable")}
@@ -1248,6 +1416,156 @@ export function ConfigForm() {
                         )}
                       </div>
                     </div>
+                    {/* Loomy 账号行：账号与密钥沿用「粘贴密钥」档里的 Loomy 多账号；
+                        点行切换即调 /api/quick-config activate，三处入口共用使用中账号。 */}
+                    {isLoomy && selectedCli?.installed && (
+                      <div className="border-t border-border px-5 py-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-x-[18px] gap-y-2.5">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              aria-hidden
+                              className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-surface-hover text-[11px] font-bold text-muted"
+                            >
+                              {loomyActive ? (loomyActive.name.trim()[0] || "L").toUpperCase() : "!"}
+                            </span>
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="text-[11px] text-faint">{t("config.loomyAccountLabel")}</span>
+                              <span
+                                aria-hidden
+                                className={cn(
+                                  "size-1.5 shrink-0 rounded-full",
+                                  loomyActive ? "bg-emerald-500" : "bg-amber-500",
+                                )}
+                              />
+                              <span className="text-[13.5px] font-semibold text-foreground">
+                                {loomyActive ? loomyActive.name : t("config.loomyNoAccount")}
+                              </span>
+                              <span className="text-[11.5px] text-faint">
+                                ·{" "}
+                                {loomyActive
+                                  ? [
+                                      loomyActive.accountLabel || loomyActive.masked,
+                                      loomyActive.source === "local"
+                                        ? t("config.loomyLocalSignedIn")
+                                        : t("config.loomyManualAdded"),
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")
+                                  : t("config.loomyNoAccountMeta")}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {loomyActive ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void refreshLoomyAccounts()}
+                                  disabled={loomyAccountBusy || rechecking}
+                                  className="cursor-pointer rounded-lg border border-transparent px-2 py-1 text-xs text-faint transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
+                                >
+                                  {loomyAccountBusy ? t("config.loomyRefreshingAccount") : t("config.loomyRefreshAccount")}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setLoomySwitcherOpen((v) => !v)}
+                                  className="cursor-pointer rounded-lg border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px]"
+                                >
+                                  {loomySwitcherOpen ? t("config.loomyCollapseAccount") : t("config.loomySwitchAccount")}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMode("key");
+                                  touch("mode");
+                                }}
+                                className="cursor-pointer rounded-lg border border-brand/55 bg-brand px-3 py-1 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-200 max-sm:min-h-[44px]"
+                              >
+                                {t("config.loomyGoAdd")}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {loomySwitcherOpen && loomyAccounts.length > 0 && (
+                          <div
+                            role="radiogroup"
+                            aria-label={t("config.loomySwitchAccount")}
+                            className="mt-2.5 overflow-hidden rounded-lg border border-border bg-surface"
+                          >
+                            {loomyAccounts.map((acc) => {
+                              const active = loomyActive?.id === acc.id;
+                              return (
+                                <button
+                                  key={acc.id}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  disabled={loomyAccountBusy}
+                                  onClick={() => void activateLoomyAccount(acc.id)}
+                                  className={cn(
+                                    "flex w-full items-start gap-2.5 border-b border-border px-3 py-2.5 text-left transition-colors last:border-b-0 disabled:opacity-60",
+                                    active ? "bg-brand-soft" : "hover:bg-brand/[0.04]",
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "mt-[3px] grid size-4 shrink-0 place-items-center rounded-full border-[1.5px]",
+                                      active ? "border-brand" : "border-border",
+                                    )}
+                                  >
+                                    {active && <span className="size-2 rounded-full bg-brand" />}
+                                  </span>
+                                  <span className="min-w-0 flex-1">
+                                    <span className="flex flex-wrap items-center gap-2">
+                                      <span className="text-sm font-semibold text-foreground">{acc.name}</span>
+                                      {active && (
+                                        <span className="rounded-full border-[1.5px] border-brand bg-surface px-2 py-px text-[10px] font-bold tracking-wider text-brand-text">
+                                          {t("config.vaultInUse")}
+                                        </span>
+                                      )}
+                                      {acc.source && (
+                                        <span className="rounded-full border border-border bg-surface px-2 py-px text-[10px] font-semibold tracking-wider text-muted">
+                                          {t(acc.source === "local" ? "config.loomySourceLocal" : "config.loomySourceManual")}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="mt-0.5 block font-mono text-xs text-muted">
+                                      {acc.accountLabel || acc.masked}
+                                      {acc.model && <span className="font-sans"> · {acc.model}</span>}
+                                    </span>
+                                  </span>
+                                </button>
+                              );
+                            })}
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px] text-faint">
+                              <span>{t("config.loomySwitchFoot")}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLoomySwitcherOpen(false);
+                                  setMode("key");
+                                  touch("mode");
+                                }}
+                                className="font-semibold text-brand-text hover:underline"
+                              >
+                                {t("config.loomyManageAccounts")}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        {loomyAccountNotice && (
+                          <p
+                            role="status"
+                            aria-live="polite"
+                            className="mt-2 text-[11.5px] leading-relaxed text-amber-700 dark:text-amber-400"
+                          >
+                            {t(loomyAccountNotice === "switch-failed" ? "config.loomySwitchFailed" : "config.loomyRefreshFailed")}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     {/* AI 引擎「当前账号」行（适配器驱动）：只有带账号适配器的引擎才
                         显示。账号是 CLI 自己的登录状态，页面只读身份、不存凭据；
                         切换账号在终端里走该 CLI 的官方 login，完成后回到这里刷新。 */}
@@ -1369,8 +1687,14 @@ export function ConfigForm() {
                     )}
                   </div>
                   <p className="mt-2 text-[11px] leading-relaxed text-faint">
-                    {t("config.cliWorksWith")} {t("config.bestOn1")}{" "}
-                    <span className="text-muted">Claude Code</span> {t("config.bestOn2")}
+                    {isLoomy ? (
+                      t("config.loomyEngineFoot")
+                    ) : (
+                      <>
+                        {t("config.cliWorksWith")} {t("config.bestOn1")}{" "}
+                        <span className="text-muted">Claude Code</span> {t("config.bestOn2")}
+                      </>
+                    )}
                   </p>
                 </>
               )}

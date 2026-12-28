@@ -7,6 +7,9 @@ import { loadOpencodeModels, resetOpencodeModelCache } from "./opencode-models.m
 import { loadQoderModels, resetQoderModelCache } from "./qoder-models.mjs";
 import { loadCodebuddyModels, resetCodebuddyModelCache } from "./codebuddy-models.mjs";
 import { loadClaudeModels } from "./claude-models.mjs";
+import { LOOMY_DEFAULT_MODEL } from "./loomy-local.mjs";
+import { clearLoomyRuntime, loadLoomyModelsFromRoot, normalizeLoomyModelId, prepareLoomyRuntime, resetLoomyModelCache } from "./loomy-runtime.mjs";
+import { careerOpsRoot } from "@/lib/career-ops";
 import { cliDisplayName } from "./cli-labels.mjs";
 import { cliSearchDirs, npmPrefixDirs, workbuddyBundledCliDirs } from "./cli-bin-dirs.mjs";
 import { cliDirsSignature, isInsideDir, normalizeCliDir, sanitizeCliDirs } from "./cli-dirs.mjs";
@@ -270,6 +273,13 @@ const MODELS: Record<string, ModelMeta> = {
       { id: "cmcc:auto", label: "cmcc:auto (legacy default)" },
     ],
   },
+  // Loomy 经本机 OpenCode 运行（自定义 provider 指向 Loomy 网关）。与 qoder-cn 同
+  // 一条纪律：目录来自当前使用中的 Loomy 账号（Loomy 网关 /models），静态表留空。
+  loomy: {
+    flag: "--model",
+    default: "",
+    options: [],
+  },
 };
 
 /**
@@ -306,6 +316,9 @@ export const KNOWN: CliSpec[] = [
   { id: "codex", name: cliDisplayName("codex"), bin: "codex", run: "codex exec", url: "https://github.com/openai/codex", args: (p) => ["exec", p], model: MODELS.codex, streamArgs: codexStreamArgs, parseEvent: parseCodexEvent, stderrIsFatal: isFatalCodexStderr },
   { id: "gemini", name: cliDisplayName("gemini"), bin: "gemini", run: "gemini -p", url: "https://github.com/google-gemini/gemini-cli", args: (p) => ["-p", p], model: MODELS.gemini },
   { id: "opencode", name: cliDisplayName("opencode"), bin: "opencode", run: "opencode run", url: "https://opencode.ai", args: (p) => ["run", p], model: MODELS.opencode, stderrIsFatal: isFatalOpenCodeStderr },
+  // Loomy：经本机 OpenCode 子进程运行，派发前由 resolveCli 生成 provider=loomy
+  // 的 opencode 配置并经 OPENCODE_CONFIG 注入；仓库里另有一份独立的 Loomy 密钥库账号。
+  { id: "loomy", name: cliDisplayName("loomy"), bin: "opencode", run: "opencode run", url: "https://opencode.ai", args: (p) => ["run", p], model: MODELS.loomy, stderrIsFatal: isFatalOpenCodeStderr },
   { id: "copilot", name: cliDisplayName("copilot"), bin: "copilot", run: "copilot -p", url: "https://docs.github.com/en/copilot/github-copilot-in-the-cli", args: (p) => ["-p", p], model: MODELS.copilot },
   { id: "qwen", name: cliDisplayName("qwen"), bin: "qwen", run: "qwen -p", url: "https://qwen.ai/qwencode", args: (p) => ["-p", p], model: MODELS.qwen },
   { id: "antigravity", name: cliDisplayName("antigravity"), bin: "agy", run: "agy -p", url: "https://antigravity.google", args: (p) => ["-p", p], model: MODELS.antigravity },
@@ -596,8 +609,15 @@ async function findBinFor(spec: CliSpec, customDir?: string | null): Promise<str
 // 一个引擎的完整检测：找二进制（含用户指定目录）+ `--version` 探针 + 模型目录。
 // 全量 sweep 与「单引擎模型刷新」共用这一条路径 —— 目录读取规则
 // （opencode/qoder 的 CLI 查询、claude 的 settings.json）只写这一份，不漂移。
+// Loomy 跑在本机 OpenCode 上：OpenCode 指定的安装目录对它同样有效。
+function customDirFor(cliId: string, customDirs: Record<string, string>): string | null {
+  const own = customDirs[cliId];
+  if (own) return own;
+  return cliId === "loomy" ? (customDirs.opencode ?? null) : null;
+}
+
 async function detectOneCli(c: CliSpec, customDirs: Record<string, string>): Promise<DetectedCli> {
-  const customDir = customDirs[c.id] ?? null;
+  const customDir = customDirFor(c.id, customDirs);
   const found = await findBinFor(c, customDir);
   const probe = found ? await probeCli(found) : null;
   const usable = probe ? probe.usable : undefined;
@@ -655,6 +675,24 @@ async function detectOneCli(c: CliSpec, customDirs: Record<string, string>): Pro
       model = { ...c.model, options: dynamic };
     }
   }
+  // Loomy 的模型目录来自当前使用中的 Loomy 账号（Loomy 网关 /models）：
+  // 与 qoder-cn 同一条纪律 —— 账号缺失 / 登录失效 / 网关不可达时留空，
+  // 配置页据此显示降级态或「读取不到模型」+ 刷新按钮，不编造清单。
+  if (c.id === "loomy" && found) {
+    const result = await loadLoomyModelsFromRoot(careerOpsRoot());
+    if (result.ok && result.models.length > 0) {
+      const options: ModelOption[] = result.models.map((m: { id: string; name?: string }) => ({
+        id: `loomy/${m.id}`,
+        label: m.name || m.id,
+      }));
+      const accountModel = normalizeLoomyModelId(result.account?.model) || LOOMY_DEFAULT_MODEL;
+      const defaultId = `loomy/${accountModel}`;
+      if (!options.some((o) => o.id === defaultId)) {
+        options.unshift({ id: defaultId, label: accountModel });
+      }
+      model = { ...c.model, options, default: defaultId };
+    }
+  }
   return {
     id: c.id,
     name: c.name,
@@ -694,6 +732,7 @@ export async function refreshSingleCliModels(cliId: string): Promise<DetectedCli
   if (cliId === "opencode") resetOpencodeModelCache();
   if (cliId === "qoder-cn") resetQoderModelCache();
   if (cliId === "codebuddy") resetCodebuddyModelCache();
+  if (cliId === "loomy") resetLoomyModelCache();
   const fresh = await detectOneCli(spec, readCustomCliDirs());
   // 在飞的全量 sweep 落地时会把整个缓存覆写一遍，先等它收尾再 splice，
   // 否则刚并回去的新目录会被旧 sweep 的完成值冲掉。
@@ -736,6 +775,7 @@ export async function detectClisCached({ refresh = false }: { refresh?: boolean 
     resetOpencodeModelCache();
     resetQoderModelCache();
     resetCodebuddyModelCache();
+    resetLoomyModelCache();
   }
   const running = detectClis();
   detectionInflight = running;
@@ -762,12 +802,21 @@ export async function detectClisCached({ refresh = false }: { refresh?: boolean 
 export async function resolveCli(id: string): Promise<{ spec: CliSpec; binPath: string } | null> {
   const spec = KNOWN.find((c) => c.id === id);
   if (!spec) return null;
+  // 非 Loomy 引擎派发前还原被 Loomy 注入的 OPENCODE_CONFIG，避免污染普通 OpenCode。
+  if (id !== "loomy") clearLoomyRuntime();
   // Same dir list as detection: a runtime the config page reports as installed
   // must also be resolvable for an actual dispatch, or the engine is selectable
   // and then fails at spawn (ADR-0052) — including the dir the user specified
   // (ADR-0097: detection and dispatch share one resolution path).
-  const binPath = await findBinFor(spec, readCustomCliDirs()[id]);
+  let binPath = await findBinFor(spec, readCustomCliDirs()[id]);
+  // Loomy 跑在本机 OpenCode 上：OpenCode 指定的安装目录对它同样有效（见 customDirFor）。
+  if (!binPath && id === "loomy") binPath = await findBinFor(spec, customDirFor(id, readCustomCliDirs()));
   if (!binPath) return null;
+  if (id === "loomy") {
+    // Loomy 需要密钥库里的使用中账号生成 opencode 配置；没有账号就不可派发。
+    const runtime = prepareLoomyRuntime(careerOpsRoot());
+    if (!runtime.ok) return null;
+  }
   return { spec, binPath };
 }
 
