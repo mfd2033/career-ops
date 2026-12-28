@@ -11,6 +11,7 @@ import {
   sessionResumeArgv,
   findOpencodeSessionByTitle,
   opencodeRunTitle,
+  usesOpencodeSessions,
 } from "@/lib/cli-session.mjs";
 
 /**
@@ -53,9 +54,9 @@ export async function POST(req: Request) {
   if (!canResumeSession(cliId)) {
     return NextResponse.json({ error: `Engine does not support session resume: ${cliId || "(none)"}` }, { status: 400 });
   }
-  // 只有 opencode 能按 runId 现场解析（标题埋在派发 argv 里）；其他引擎没有
-  // runId 这条路，缺 id 就是缺 id。
-  const canResolveByRunId = cliId === "opencode" && isValidSessionId(runId);
+  // 只有 opencode（含经它运行的 loomy）能按 runId 现场解析（标题埋在派发
+  // argv 里）；其他引擎没有 runId 这条路，缺 id 就是缺 id。
+  const canResolveByRunId = usesOpencodeSessions(cliId) && isValidSessionId(runId);
   if (!isValidSessionId(sessionId) && !canResolveByRunId) {
     return NextResponse.json({ error: "Invalid session id" }, { status: 400 });
   }

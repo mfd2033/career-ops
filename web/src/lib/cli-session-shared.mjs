@@ -29,12 +29,24 @@ export const SESSION_RESUME_ARGS = Object.freeze({
   claude: (sessionId) => ["--resume", sessionId],
   "qoder-cn": (sessionId) => ["-r", sessionId],
   opencode: (sessionId) => ["--session", sessionId],
+  // loomy 经本机 opencode 运行（OPENCODE_CONFIG 指向 Loomy provider），会话
+  // 同样存 opencode 会话库，恢复入口与 opencode 一致。
+  loomy: (sessionId) => ["--session", sessionId],
   codebuddy: (sessionId) => ["--resume", sessionId],
 });
 
 /** 该引擎是否支持恢复会话（前端按钮自守卫与后端 API 校验共用）。 */
 export function canResumeSession(cliId) {
   return typeof cliId === "string" && Object.hasOwn(SESSION_RESUME_ARGS, cliId);
+}
+
+/**
+ * 该引擎是否走 opencode 的会话机制：会话 id 靠派发时埋的 `--title` 在终态后
+ * `session list` 反查（运行中则凭 runId 现场反查），不走 claude 系的
+ * `--session-id` / init 帧。loomy 经 opencode 运行，同样适用。
+ */
+export function usesOpencodeSessions(cliId) {
+  return cliId === "opencode" || cliId === "loomy";
 }
 
 /**
@@ -68,8 +80,8 @@ export function sessionResumeArgv(cliId, binPath, sessionId) {
  * 纯逻辑放这里而不是组件里，好让 node --test 直接覆盖（组件里只剩委托）。
  *
  * - 排队中永不给：进程都没起，没有会话可恢复。
- * - 有 sessionId（claude/qoder-cn 的 init 帧、终态 opencode 的反查结果）→ 给。
- * - 运行中的 opencode 卡还没有 sessionId（它要等终态才 `session list` 反查），
+ * - 有 sessionId（claude/qoder-cn 的 init 帧、终态 opencode/loomy 的反查结果）→ 给。
+ * - 运行中的 opencode/loomy 卡还没有 sessionId（它要等终态才 `session list` 反查），
  *   但派发时已埋 `--title career-ops-<runId>`，服务端可凭 runId 现场解析，
  *   所以只要有 runId 也给。其余引擎运行中缺 id 一律不给：那是 init 帧还没到，
  *   给了也点不开。
@@ -82,7 +94,7 @@ export function canViewSession(job) {
   if (status !== "running" && status !== "done" && status !== "error") return false;
   if (!canResumeSession(job.cliId)) return false;
   if (typeof job.sessionId === "string" && job.sessionId) return true;
-  return status === "running" && job.cliId === "opencode" && isValidSessionId(job.runId);
+  return status === "running" && usesOpencodeSessions(job.cliId) && isValidSessionId(job.runId);
 }
 
 /**

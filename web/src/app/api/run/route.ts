@@ -39,7 +39,13 @@ import { appendRunRecord, updateRunRecord } from "@/lib/run-ledger.mjs";
 import { buildRunLedgerSteps } from "@/lib/run-steps.mjs";
 // 「查看 CLI 会话」（工作器卡片）：init 帧 session_id 提取（claude/qoder-cn）与
 // opencode 的 --title 反查。
-import { extractClaudeSessionId, findOpencodeSessionByTitle, opencodeRunTitle, canResumeSession } from "@/lib/cli-session.mjs";
+import {
+  extractClaudeSessionId,
+  findOpencodeSessionByTitle,
+  opencodeRunTitle,
+  canResumeSession,
+  usesOpencodeSessions,
+} from "@/lib/cli-session.mjs";
 
 // Feed the global concurrency pool the live configured size (app-config), re-read
 // on every dispatch so a config-page edit takes effect without restart.
@@ -351,11 +357,12 @@ export async function POST(req: Request) {
         ...blacklistGateLedgerFields(blacklistGate),
         steps: steps.length ? steps : undefined,
       });
-      // opencode：stdout 无会话 id，终态后凭派发时埋的 --title 反查，原地补进
-      // 台账行（绝不追加第二行同 id 记录——读取端按首行权威处理，重复行会让
-      // ledger-only 卡重复出现）并补发一次 session 事件。失败（未登录/无该子
-      // 命令/超时）按无会话处理：台账行没有 sessionId，按钮不显示，不重试。
-      if (cliId === "opencode") {
+      // opencode（含经它运行的 loomy）：stdout 无会话 id，终态后凭派发时埋的
+      // --title 反查，原地补进台账行（绝不追加第二行同 id 记录——读取端按首行
+      // 权威处理，重复行会让 ledger-only 卡重复出现）并补发一次 session 事件。
+      // 失败（未登录/无该子命令/超时）按无会话处理：台账行没有 sessionId，按钮
+      // 不显示，不重试。
+      if (usesOpencodeSessions(cliId)) {
         void findOpencodeSessionByTitle({ binPath, title: opencodeRunTitle(runId) })
           .then((found) => {
             if (!found) return;
@@ -603,11 +610,12 @@ async function runPipeline({
   // （实测 2026-11-09：无 --session-id 的 run 在 ~/.claude/projects 无 jsonl，
   // --resume 报 No conversation found）。显式指定服务端生成的 uuid 后会话落盘、
   // 终态后的 init 帧 session_id 与之一致，交互终端凭它 --resume / -r 恢复。
-  // opencode 走另一条路：stdout 纯文本（无 init 帧），埋 `--title career-ops-<runId>`
-  // 供终态后 `session list` 反查——只改 argv，不碰 stdout 契约；标题也落在
-  // opencode 自己的会话列表里，用户在 TUI 里同样可辨认。
+  // opencode（含经它运行的 loomy）走另一条路：stdout 纯文本（无 init 帧），
+  // 埋 `--title career-ops-<runId>` 供终态后 `session list` 反查——只改 argv，
+  // 不碰 stdout 契约；标题也落在 opencode 自己的会话列表里，用户在 TUI 里同样
+  // 可辨认。
   let dispatchArgs = args;
-  if (cliId === "opencode") {
+  if (usesOpencodeSessions(cliId)) {
     dispatchArgs = [...args, "--title", opencodeRunTitle(runId)];
   } else if (canResumeSession(cliId)) {
     dispatchArgs = [...args, "--session-id", randomUUID()];

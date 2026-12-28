@@ -9,6 +9,7 @@ import {
   SESSION_RESUME_ARGS,
   canViewSession,
   canResumeSession,
+  usesOpencodeSessions,
   isValidSessionId,
   sessionResumeArgv,
   extractClaudeSessionId,
@@ -22,6 +23,7 @@ import {
 describe("canResumeSession", () => {
   it("支持清单内的引擎", () => {
     for (const id of Object.keys(SESSION_RESUME_ARGS)) assert.equal(canResumeSession(id), true);
+    assert.equal(canResumeSession("loomy"), true, "loomy 经 opencode 运行，应支持会话恢复");
   });
   it("清单外 / 缺失返回 false", () => {
     assert.equal(canResumeSession("codex"), false);
@@ -53,6 +55,18 @@ describe("canViewSession（按钮自守卫）", () => {
   });
   it("运行中 opencode 无 sessionId 但有合法 runId → 显示（服务端按标题反查）", () => {
     assert.equal(canViewSession({ status: "running", cliId: "opencode", runId: RUN_ID }), true);
+    // loomy 经 opencode 运行，同样走 --title / runId 反查
+    assert.equal(canViewSession({ status: "running", cliId: "loomy", runId: RUN_ID }), true);
+  });
+  it("终态 loomy 反查到 sessionId 后显示", () => {
+    assert.equal(canViewSession({ status: "done", cliId: "loomy", sessionId: "ses_e405af519ffeZanSoMNrAmtzc4" }), true);
+    assert.equal(canViewSession({ status: "done", cliId: "loomy", runId: RUN_ID }), false);
+  });
+  it("usesOpencodeSessions：只有 opencode 与 loomy 为真", () => {
+    assert.equal(usesOpencodeSessions("opencode"), true);
+    assert.equal(usesOpencodeSessions("loomy"), true);
+    assert.equal(usesOpencodeSessions("claude"), false);
+    assert.equal(usesOpencodeSessions(undefined), false);
   });
   it("运行中 opencode 缺 runId / runId 非法 → 不显示", () => {
     assert.equal(canViewSession({ status: "running", cliId: "opencode" }), false);
@@ -171,6 +185,13 @@ describe("sessionResumeArgv", () => {
       "ses_e405af519ffeZanSoMNrAmtzc4",
     ]);
   });
+  it("loomy → --session（经 opencode 的同一恢复入口）", () => {
+    assert.deepEqual(sessionResumeArgv("loomy", BIN, "ses_e405af519ffeZanSoMNrAmtzc4"), [
+      BIN,
+      "--session",
+      "ses_e405af519ffeZanSoMNrAmtzc4",
+    ]);
+  });
   // 2026-11-16 实测闭环（v2.184.0）：--session-id 派发 + --resume 续聊记忆延续；
   // 阴性对照报 "No conversation found"，不静默新开。
   it("codebuddy → --resume", () => {
@@ -246,5 +267,19 @@ describe("findOpencodeSessionByTitle", () => {
   it("空参守卫", async () => {
     assert.equal(await findOpencodeSessionByTitle({ binPath: "", title: "x" }), null);
     assert.equal(await findOpencodeSessionByTitle({ binPath: BIN, title: "" }), null);
+  });
+});
+
+describe("loomy 会话接线守卫", () => {
+  it("派发与终端恢复路由用 usesOpencodeSessions 覆盖 loomy，不再只认 opencode 字面量", () => {
+    const runRoute = fs.readFileSync(new URL("../../src/app/api/run/route.ts", import.meta.url), "utf8");
+    const openRoute = fs.readFileSync(new URL("../../src/app/api/open-cli-session/route.ts", import.meta.url), "utf8");
+    assert.ok(
+      (runRoute.match(/if \(usesOpencodeSessions\(cliId\)\)/g) || []).length >= 2,
+      "run 路由的 --title 注入与终态会话反查都必须覆盖 loomy",
+    );
+    assert.equal(runRoute.includes('cliId === "opencode"'), false, "run 路由仍有只认 opencode 的分支");
+    assert.ok(openRoute.includes("usesOpencodeSessions(cliId)"), "open-cli-session 未覆盖 loomy 的 runId 解析");
+    assert.equal(openRoute.includes('cliId === "opencode"'), false, "open-cli-session 仍有只认 opencode 的分支");
   });
 });

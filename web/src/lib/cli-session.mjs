@@ -16,6 +16,7 @@ export {
   SESSION_RESUME_ARGS,
   canViewSession,
   canResumeSession,
+  usesOpencodeSessions,
   isValidSessionId,
   sessionResumeArgv,
   extractClaudeSessionId,
