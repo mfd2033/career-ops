@@ -38,6 +38,8 @@ import { spawnHeadlessCli, terminateCli } from "@/lib/spawn-cli.mjs";
 import { careerOpsRoot, readMemory, readInbox, readApplications, readScanDates, readMarketModesDir, listMarketModes } from "@/lib/career-ops";
 import { readAppConfig } from "@/lib/app-config";
 import { buildBatchPrompt } from "@/lib/run-prompts.mjs";
+// 报告表明职位已关闭/失效时，自动把对应 tracker 行状态改为 Expired。
+import { expireClosedReport } from "@/lib/closed-report-status.mjs";
 import { scheduleEvaluationCapture } from "@/lib/map/capture-runtime.mjs";
 // 任务卡可读标题（「公司 · 岗位」）：派发时从 pipeline 行带、完成后从报告回填。
 import { pipelineUrlLabels, reportJobLabel, trackerUrlLabels } from "@/lib/job-label.mjs";
@@ -611,6 +613,30 @@ export async function POST(req: Request) {
             send({ type: "text", text: `\u26A0\uFE0F merge-tracker: ${(err as Error).message}\n` });
           }
         };
+        // 报告表明职位已关闭/失效时，自动把对应 tracker 行状态改为 Expired（--report N
+        // 按报告链接定位，避开 tracker 行号与报告号分叉）。已由 worker 写成 Expired
+        // 的项在 set-status 里是幂等 no-op；状态写失败只记日志，不影响批量收尾。
+        const expireClosedReports = async () => {
+          if (okEntries.length === 0) return;
+          for (const entry of okEntries) {
+            try {
+              const closed = await expireClosedReport({
+                rootDir: root,
+                reportNum: String(entry.num).padStart(3, "0"),
+              });
+              if (closed.changed) {
+                send({
+                  type: "text",
+                  text: `\u2139\uFE0F 页面显示职位已关闭/失效，报告 #${entry.num} 的状态已自动更新为职位已失效（Expired）\n`,
+                });
+              } else if (closed.closed && closed.error) {
+                console.error(`[batch-evaluate] auto-expire report #${entry.num} failed: ${closed.error}`);
+              }
+            } catch (err) {
+              console.error(`[batch-evaluate] auto-expire report #${entry.num} crashed:`, err instanceof Error ? err.message : err);
+            }
+          }
+        };
         // Move the batch's successfully-evaluated rows out of pipeline.md's
         // Pendientes (into Procesadas, with their report links). Best-effort:
         // a failure only means those rows stay in the inbox for a later pass —
@@ -633,6 +659,7 @@ export async function POST(req: Request) {
           // workers finished, then release the reserved range so the numbers
           // are not held hostage until the stale GC.
           await mergeTrackerRows();
+          await expireClosedReports();
           await reconcilePipelineRows();
           await releaseReserved();
           send({ type: "error", msg: "Batch cancelled." });
@@ -640,6 +667,7 @@ export async function POST(req: Request) {
           ledgerEnd.msg = "Batch cancelled.";
         } else {
           await mergeTrackerRows();
+          await expireClosedReports();
           await reconcilePipelineRows();
           // Clean up reservation sentinels — completed slots already hold real
           // reports, so releasing the range only removes leftover placeholders.

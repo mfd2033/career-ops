@@ -120,3 +120,14 @@ test('a ticked-off entry is never re-reported', () => {
   assert.equal(status, 0, out);
   assert.match(out, /No pending pipeline entry is already in the tracker/);
 });
+
+test('a canonical Expired row is accepted (states.yml defines expired)', () => {
+  const expiredRow = `| 1 | 2026-10-29 | Acme | — | Project Manager | 3.0/5 | Expired | — | ❌ | [1](../reports/1-acme-a-2026-10-29.md) | fixture | https://example.com/jobs/1 |`;
+  const { status, out } = runFixture({
+    rows: [expiredRow],
+    reports: ['1-acme-a-2026-10-29.md'],
+  });
+  assert.match(out, /All statuses are canonical/);
+  assert.doesNotMatch(out, /Non-canonical status "Expired"/);
+  assert.equal(status, 0, out);
+});

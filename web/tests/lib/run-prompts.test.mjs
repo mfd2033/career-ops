@@ -247,6 +247,25 @@ test("buildPrompt: the evaluate prompt's TSV row carries all 10 fields, url last
   assert.match(prompt, /10 TAB-separated columns/);
 });
 
+test("buildPrompt: a closed posting is persisted as Expired, not Evaluated", () => {
+  // 评估时页面显示职位已关闭/失效：不得空跑，也不得以 Evaluated 入库；TSV 状态写
+  // Expired 并在结构化字段里留关闭证据，服务端据此兜底同步 tracker 状态。
+  const p = buildPrompt({ kind: "evaluate", input: "https://www.zhipin.com/job_detail/123.html", memory: "", today: "2026-12-28" });
+  assert.match(p, /POSTING CLOSED \/ EXPIRED/);
+  assert.match(p, /write `Expired` in the Status field/i);
+  assert.match(p, /NOT `Evaluated`/);
+  assert.match(p, /`posting_closed`/);
+  assert.match(p, /A live posting keeps `Evaluated`/);
+});
+
+test("buildBatchPrompt: inherits the closed-posting Expired instruction", () => {
+  const p = buildBatchPrompt("042", { input: "https://www.zhipin.com/job_detail/123.html", memory: "", today: "2026-12-28" });
+  assert.match(p, /POSTING CLOSED \/ EXPIRED/);
+  assert.match(p, /write `Expired` in the Status field/i);
+  assert.match(p, /`posting_closed`/);
+  assert.ok(!/POSTING CLOSED \/ EXPIRED[\s\S]*\{num\}/.test(p), "the instruction must not retain unresolved {num}");
+});
+
 test("buildPrompt: the evaluate prompt demands an EMPTY url field, never a placeholder", () => {
   // Given merge-tracker's parseTsvExtras drops "N/A"/"-" precisely so they can't
   // be misread as the row's LOCATION, and an unconditional template is one an

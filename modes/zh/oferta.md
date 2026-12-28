@@ -12,7 +12,7 @@
 2. 判定岗位状态：
    - **仍在招的证据**：标题/岗位名 + 真实岗位描述，或可操作的投递入口。
    - **已关闭的证据**：出现"已下线/已关闭/停止招聘/该职位已结束"，只剩导航与页脚、硬跳转到通用职位搜索页，或 404 / 410。
-3. 判断为已关闭时，**在维度 A 之前停下**：告诉候选人链接已失效；若条目来自 `data/pipeline.md`，把它标记为 `- [x] ~~公司 | 岗位~~ — oferta nieaktywna`。不生成评估、报告或简历。
+3. 判断为已关闭时，**在维度 A 之前停下**：告诉候选人链接已失效；若条目来自 `data/pipeline.md`，把它标记为 `- [x] ~~公司 | 岗位~~ — oferta nieaktywna`。不生成评估、报告或简历。**例外——无头 Web/批量运行**（`/api/run`、`/api/batch-evaluate`）：派发端仍要求落一份报告，让 tracker 行带上关闭状态。这类运行不要停下——照常完成评估并写出报告，把关闭证据写进 Legitimacy 行 / `hard_stops` / `discard_reasons`（`posting_closed`），并在 tracker 行的状态列写 `Expired`（不是 `Evaluated`）。
 4. 候选人贴的是 JD 文本（无 URL）时，无法验证存活 —— 说明这一点后继续，没有链接可查。
 
 这道门未处理完之前不要进入维度 A。此处抓到的页面快照会被维度 G 的新鲜度信号复用。
@@ -670,7 +670,7 @@
 - Via（有该列时）—— 中介/猎头公司；直投写 `—`。在 tracker 追加 TSV 里用带标签的额外字段：`via={Agency}`。
 - 岗位名
 - 评分：按维度平均（1-5）—— 先读 `modes/_custom.md` → `## Scoring Rules`，存在则在那里应用覆盖（中国口径见 `modes/zh/_shared.md` 的「中国大陆市场」段）。默认（缺失或未提及）：维度得分的平均值。
-- 状态：`Evaluated`
+- 状态：`Evaluated`（链接存活检查判定职位已关闭/失效时写 `Expired`）
 - PDF：❌（`auto-pipeline` 生成了 PDF 时写 ✅）
 - 报告：根目录相对链接 `[001](reports/001-company-2026-01-01.md)`（经 `merge-tracker.mjs` 合并时会归一成相对 tracker 目录的形式，如 `../reports/...`；见 #760）
 - 备注 —— pipeline 条目带 `| posted: {YYYY-MM-DD}` 段时（扫描器从 provider 的 `offer.postedAt` 写入，见 `modes/pipeline.md`），把它作为独立的尾部段带过来：`…; posted: 2026-08-07`。这是发布日进入 tracker 的唯一路径，仪表盘的 POSTED 列（岗位年龄、"这岗位还在推进吗"）就从这个备注读。逐字复制；条目没有该段时什么都别写，不要推断日期 —— 该列把缺失日期渲染为 `—`，而猜一个日期会把几个月前的旧岗报成新鲜岗。

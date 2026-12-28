@@ -28,6 +28,8 @@ import { buildPrompt, isShellSafeCompanyName, clampInlineJd, clampInlineEmployer
 import { jobLabel, reportJobLabel, evaluateDisplayTitle, trackerUrlLabels } from "@/lib/job-label.mjs";
 // 评估模式（CO-65）：profile.yml 的 language.modes_dir → 实际评估模式文件。
 import { resolveMarketMode } from "@/lib/market-modes.mjs";
+// 评估报告显示职位已关闭/失效时，自动把对应 tracker 行状态改为 Expired。
+import { expireClosedReport } from "@/lib/closed-report-status.mjs";
 import { hasCompletedReportForNum, buildReconcileArgs } from "@/lib/run-reconcile.mjs";
 import { scheduleEvaluationCapture } from "@/lib/map/capture-runtime.mjs";
 import { acquireTrackerWrite, releaseTrackerWrite } from "@/lib/core/run-registry";
@@ -1143,6 +1145,19 @@ async function runPipeline({
             // 预占号缺失（正常路径不会发生，派发前已拦下）。如实说明，不猜号；
             // 该收件箱行留给脚本自己的 `--from-tracker` 清扫。
             send({ type: "text", text: "\u26A0\uFE0F could not attribute one report number to this run — its inbox row (if any) stays pending; `node reconcile-pipeline.mjs --from-tracker` sweeps it up.\n" });
+          }
+          // 评估报告若表明职位已关闭/失效，自动把对应 tracker 行状态改为 Expired（#report）。
+          // 失败只记服务端日志，不把已落盘的评估变红。
+          if (num != null) {
+            const closed = await expireClosedReport({
+              rootDir: careerOpsRoot(),
+              reportNum: String(num).padStart(3, "0"),
+            });
+            if (closed.changed) {
+              send({ type: "text", text: `\n\u2139\uFE0F 页面显示职位已关闭/失效，报告 #${num} 的状态已自动更新为职位已失效（Expired）。\n` });
+            } else if (closed.closed && closed.error) {
+              console.error(`[run] auto-expire report #${num} failed: ${closed.error}`);
+            }
           }
         } catch (e) {
           send({ type: "text", text: `\u26A0\uFE0F reconcile-pipeline: ${e instanceof Error ? e.message : String(e)}\n` });

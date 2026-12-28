@@ -56,7 +56,7 @@ mkdirSync(REPORTS_DIR, { recursive: true });
 
 const CANONICAL_STATUSES = [
   'evaluated', 'applied', 'responded', 'interview',
-  'offer', 'rejected', 'discarded', 'skip', 'hired',
+  'offer', 'rejected', 'expired', 'discarded', 'skip', 'hired',
 ];
 
 const ALIASES = {
