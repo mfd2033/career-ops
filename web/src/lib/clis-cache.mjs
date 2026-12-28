@@ -12,7 +12,13 @@
 // preferences, this one holds a machine fact — clearing config must not lose
 // the detection record, and 8 CLIs' full model lists would bloat it.
 
+import { CLI_LABELS } from "./cli-labels.mjs";
+
 const STORAGE_KEY = "career-ops:clis";
+
+/** id → display name for every runtime KNOWN can spawn; its keys double as the
+ *  expected engine set a cached detection must cover. */
+const KNOWN_IDS = Object.keys(CLI_LABELS);
 
 /** @type {"career-ops:clis"} */
 export const CLIS_CACHE_KEY = STORAGE_KEY;
@@ -31,6 +37,11 @@ export function readClisCache() {
     // last time — validating them field-by-field here would just duplicate the
     // form's own fallbacks (missing optional fields render as absent).
     if (typeof v?.checkedAt !== "number" || !Array.isArray(v?.clis)) return null;
+    // 新增引擎（如 Loomy）后，旧版本写下的缓存必然缺这一项：继续当有效缓存用会
+    // 让新引擎永远不出现在 AI 工具下拉里（除非手动点「重新检测」）。引擎清单以
+    // CLI_LABELS 为唯一事实源，缺任意已知 id 即视为过期、回落为「未检测」。
+    const cachedIds = new Set(v.clis.map((c) => (c && typeof c.id === "string" ? c.id : "")));
+    if (!KNOWN_IDS.every((id) => cachedIds.has(id))) return null;
     return v;
   } catch {
     return null;

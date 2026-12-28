@@ -15,6 +15,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readClisCache, writeClisCache, CLIS_CACHE_KEY } from "../../src/lib/clis-cache.mjs";
+import { CLI_LABELS } from "../../src/lib/cli-labels.mjs";
+
+/** 覆盖当前全部 KNOWN 引擎的最小检测列表。 */
+function fullClis() {
+  return Object.keys(CLI_LABELS).map((id) => ({ id, installed: false, model: { options: [] } }));
+}
 
 /** Install a Map-backed localStorage stub and clean it up afterwards. */
 function withStorage(fn) {
@@ -33,12 +39,24 @@ function withStorage(fn) {
 
 test("a written detection reads back intact", () => {
   withStorage(() => {
-    const clis = [{ id: "claude", installed: true, path: "C:\\x\\claude.exe", model: { options: [] } }];
+    const clis = fullClis().map((c) =>
+      c.id === "claude" ? { ...c, installed: true, path: "C:\\x\\claude.exe" } : c,
+    );
     writeClisCache(clis);
     const read = readClisCache();
     assert.ok(read, "a successful write must be readable");
     assert.equal(typeof read.checkedAt, "number");
     assert.deepEqual(read.clis, clis);
+  });
+});
+
+test("a cached detection missing a newly added engine is stale — null so the page re-detects", () => {
+  withStorage(() => {
+    // 旧版本写入的缓存没有后加的引擎（例如 Loomy）：若仍当有效缓存使用，
+    // AI 工具下拉里永远看不到它，直到用户手动点「重新检测」。
+    const stale = fullClis().filter((c) => c.id !== "loomy");
+    localStorage.setItem(CLIS_CACHE_KEY, JSON.stringify({ checkedAt: Date.now(), clis: stale }));
+    assert.equal(readClisCache(), null, "缺少 KNOWN 引擎的旧缓存必须作废重检");
   });
 });
 
