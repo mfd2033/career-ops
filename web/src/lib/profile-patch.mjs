@@ -38,7 +38,7 @@
  *
  * @param {{
  *   name?: string; email?: string; location?: string; roles?: string[];
- *   compMin?: number; compMax?: number; compFloor?: number;
+ *   compMin?: number; compMax?: number | null; compFloor?: number;
  *   compPrefix?: string; compUnit?: string; currency?: string; remote?: string;
  *   dealBreakers?: string[]; locationFlexibility?: string; marketMode?: string;
  *   archetypes?: (string | {name: string; level?: string; fit?: string})[];
@@ -71,8 +71,11 @@ export function patchToProfile(patch, existingArchetypes = []) {
   const floor = toNumberOrNull(patch.compFloor);
   const prefix = typeof patch.compPrefix === "string" ? patch.compPrefix.trim() : "";
   const unit = typeof patch.compUnit === "string" ? patch.compUnit.trim() : "";
-  // 上下限必须成对写入 target_range：只有一端时宁可不写，也不留半截区间。
-  if (min !== null && max !== null) comp.target_range = formatCompRange(min, max, prefix, unit);
+  // 目标下限必填、上限可留空：上限缺省表示无上限，target_range 只写下限单值（如 "25K"）。
+  // 只有上限没有下限仍然不写（区间没有起点）。
+  if (min !== null) {
+    comp.target_range = max !== null ? formatCompRange(min, max, prefix, unit) : formatCompValue(min, prefix, unit);
+  }
   if (floor !== null) comp.minimum = formatCompValue(floor, prefix, unit);
   if (patch.currency) comp.currency = patch.currency;
   if (patch.remote) comp.location_flexibility = patch.remote;
@@ -150,13 +153,15 @@ export function extractCompensation(profile) {
   const raw = root.compensation;
   const comp = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const range = splitCompRange(comp.target_range);
+  // 单值（如 "25K"）= 只设下限、上限留空（无上限）；解析失败如实留空，不猜数字。
+  const single = range ? null : parseCompNumber(comp.target_range);
   const floor = parseCompNumber(comp.minimum);
   return {
-    compMin: range ? range.min : null,
+    compMin: range ? range.min : single ? single.num : null,
     compMax: range ? range.max : null,
     compFloor: floor ? floor.num : null,
-    compPrefix: range?.prefix || floor?.prefix || "",
-    compUnit: range?.unit || floor?.suffix || "",
+    compPrefix: range?.prefix || single?.prefix || floor?.prefix || "",
+    compUnit: range?.unit || (single ? single.suffix : floor?.suffix) || "",
   };
 }
 

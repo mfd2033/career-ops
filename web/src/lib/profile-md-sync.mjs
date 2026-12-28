@@ -136,7 +136,7 @@ function renumberInText(text, values) {
  * 段外内容逐字节保留（包括谈判话术等其他段落）。
  *
  * @param {string} markdown raw `modes/_profile.md`
- * @param {{ min?: number; max?: number; floor?: number; prefix?: string; unit?: string }} targets
+ * @param {{ min?: number; max?: number | null; floor?: number; prefix?: string; unit?: string }} targets
  * @returns {{ markdown: string; found: boolean }}
  */
 export function replaceCompTargetsSection(markdown, targets) {
@@ -175,13 +175,18 @@ export function replaceCompTargetsSection(markdown, targets) {
 
   // 新区间/新底线一律沿用旧值的逐字写法（连字符、`K`、`$` 都不动）：只存在两个数字
   // 时才按位重编，否则退回模板拼接（旧值是本卡管不了的自由文本）。
+  // 上限留空 = 无上限：目标薪资行写成单值并标注「（无上限）」。
+  const UNLIMITED_MARK = "（无上限）";
+  const stripUnlimitedMark = (text) => text.replace(/[（(]无上限[）)]/g, "");
   const dash = /[\u2013\u2014]/.test(oldRange.value) ? "\u2013" : "-";
   const newRange =
-    min === null || max === null
+    min === null
       ? null
-      : numbersIn(oldRange.value).length === 2
-        ? renumberInText(oldRange.value, [min, max])
-        : `${prefix}${min}${unit}${dash}${prefix}${max}${unit}`;
+      : max === null
+        ? `${prefix}${min}${unit}${UNLIMITED_MARK}`
+        : numbersIn(oldRange.value).length === 2
+          ? renumberInText(oldRange.value, [min, max])
+          : `${prefix}${min}${unit}${dash}${prefix}${max}${unit}`;
   const newFloor =
     floor === null
       ? null
@@ -193,7 +198,9 @@ export function replaceCompTargetsSection(markdown, targets) {
   const touched = new Set();
 
   if (rangeIdx !== -1 && newRange) {
-    const note = oldRange.note.replaceAll(oldRange.value, newRange);
+    // 注释统一去掉残留的「（无上限）」（新值自己会带）；上限从留空改回有限区间时
+    // 不会留下自相矛盾的旧标注。
+    const note = stripUnlimitedMark(oldRange.note).replaceAll(oldRange.value, newRange);
     next[rangeIdx] = `${rangeMatch[1]}目标薪资：${newRange}${note}`;
     touched.add(rangeIdx);
   }

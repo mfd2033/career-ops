@@ -138,6 +138,20 @@ test("replaceCompTargetsSection rewrites both anchor lines and keeps their notes
   assert.ok(markdown.includes("- 底线：22K（低于 22K 即 hard_stop"), markdown);
 });
 
+test("replaceCompTargetsSection marks an empty maximum as unlimited", () => {
+  const { markdown } = replaceCompTargetsSection(COMP_SAMPLE, { min: 30, max: null, floor: 22, unit: "K" });
+  assert.ok(markdown.includes("- 目标薪资：30K（无上限）（CNY/月，郑州）"), markdown);
+  // 段内其余行的旧区间文本也同步成新的单值标注
+  assert.ok(markdown.includes("低于目标 30K（无上限）、但 ≥ 22K 的区间"), markdown);
+});
+
+test("replaceCompTargetsSection clears the unlimited mark when a maximum is filled again", () => {
+  const unlimited = `## Your Comp Targets\n\n- 目标薪资：30K（无上限）（CNY/月，郑州）\n- 底线：22K\n`;
+  const { markdown } = replaceCompTargetsSection(unlimited, { min: 30, max: 35, floor: 22, unit: "K" });
+  assert.ok(markdown.includes("- 目标薪资：30K-35K（CNY/月，郑州）"), markdown);
+  assert.ok(!markdown.includes("无上限"), markdown);
+});
+
 test("replaceCompTargetsSection keeps the rest of the section numerically consistent", () => {
   const { markdown } = replaceCompTargetsSection(COMP_SAMPLE, { min: 30, max: 35, floor: 22, unit: "K" });
   // 触线规则与「低于目标」行里的旧数字跟着换，不留两个互相矛盾的底线

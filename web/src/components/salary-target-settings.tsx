@@ -5,9 +5,10 @@ import { Check, Loader2, Save } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n/context";
 
-// 薪资目标三项 → config/profile.yml 的 compensation（target_range / minimum）。
+// 薪酬三项 → config/profile.yml 的 compensation（target_range / minimum）。
 // 评估管线直接读 profile.yml，并以 minimum 作 hard_stop 底线（modes/zh/oferta.md），
 // 所以这三项一旦保存就作用于每一次评估，包括详情页的「重新评估」与 CLI。
+// 目标上限可留空：留空表示无上限，target_range 只写下限单值（如 "25K"）。
 // 保存时同时镜像 modes/_profile.md 的「## Your Comp Targets」段（服务端做），
 // 避免两个文件里的底线数字互相矛盾。
 //
@@ -85,16 +86,20 @@ export function SalaryTargetSettings() {
   useEffect(load, [load]);
 
   const save = async () => {
-    const nMin = Number(min);
-    const nMax = Number(max);
-    const nFloor = Number(floor);
-    const allNumber = [nMin, nMax, nFloor].every((n) => Number.isFinite(n) && n > 0);
-    if (min.trim() === "" || max.trim() === "" || floor.trim() === "" || !allNumber) {
+    const minTrim = min.trim();
+    const maxTrim = max.trim();
+    const floorTrim = floor.trim();
+    const nMin = Number(minTrim);
+    const nFloor = Number(floorTrim);
+    const nMax = maxTrim === "" ? null : Number(maxTrim);
+    const baseOk = minTrim !== "" && floorTrim !== "" && Number.isFinite(nMin) && nMin > 0 && Number.isFinite(nFloor) && nFloor > 0;
+    const maxOk = nMax === null || (Number.isFinite(nMax) && nMax > 0);
+    if (!baseOk || !maxOk) {
       setError(t("config.salaryRequired"));
       return;
     }
-    // 底线高于目标下限 = 自相矛盾的区间，服务端无从纠正，挡在提交前。
-    if (nFloor > nMin || nMin > nMax) {
+    // 底线高于目标下限、或填写了上限却低于下限 = 自相矛盾的区间，服务端无从纠正，挡在提交前。
+    if (nFloor > nMin || (nMax !== null && nMin > nMax)) {
       setError(t("config.salaryOrderError"));
       return;
     }
@@ -180,6 +185,7 @@ export function SalaryTargetSettings() {
                   step={1}
                   inputMode="numeric"
                   value={max}
+                  placeholder={t("config.salaryMaxPlaceholder")}
                   onChange={(e) => setMax(e.target.value)}
                   aria-label={t("config.salaryMax")}
                   className={cn(inputClass, "no-number-spin")}

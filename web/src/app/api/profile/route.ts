@@ -26,8 +26,10 @@ type ProfilePatch = {
   email?: string;
   location?: string;
   roles?: string[];
+  /** 目标下限；null 表示不写 target_range（目标上限可独立留空 = 无上限）。 */
   compMin?: number;
-  compMax?: number;
+  /** 目标上限；null/缺省 = 无上限（target_range 只写下限单值）。 */
+  compMax?: number | null;
   /** 薪资底线 → compensation.minimum（低于此值即 hard_stop）。 */
   compFloor?: number;
   /** 薪资书写格式（GET 从磁盘值解析后回传，保存时原样写回）。 */

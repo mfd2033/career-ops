@@ -133,8 +133,17 @@ test("salary: a legacy caller sending no format still writes the bare range", ()
   assert.deepEqual(out, { compensation: { target_range: "70000-95000" } });
 });
 
-test("salary: a lone bound never writes a half range", () => {
-  assert.deepEqual(patchToProfile({ compMin: 25 }), {});
+test("salary: an empty target maximum means no upper limit (single lower-bound value)", () => {
+  assert.deepEqual(patchToProfile({ compMin: 25, compMax: null, compFloor: 20, compUnit: "K" }), {
+    compensation: { target_range: "25K", minimum: "20K" },
+  });
+  // 上限缺省（不传）与显式 null 同义
+  assert.deepEqual(patchToProfile({ compMin: "25", compUnit: "K" }), {
+    compensation: { target_range: "25K" },
+  });
+});
+
+test("salary: a lone maximum never writes a range without a lower bound", () => {
   assert.deepEqual(patchToProfile({ compMax: 30 }), {});
 });
 
@@ -160,6 +169,19 @@ test("extractCompensation prefills the three fields from a real profile block", 
   assert.deepEqual(extractCompensation(profile), {
     compMin: 25,
     compMax: 30,
+    compFloor: 20,
+    compPrefix: "",
+    compUnit: "K",
+  });
+});
+
+test("extractCompensation prefills a single lower-bound target_range as unlimited", () => {
+  const profile = {
+    compensation: { target_range: "25K", currency: "CNY", minimum: "20K" },
+  };
+  assert.deepEqual(extractCompensation(profile), {
+    compMin: 25,
+    compMax: null,
     compFloor: 20,
     compPrefix: "",
     compUnit: "K",
