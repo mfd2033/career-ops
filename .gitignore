@@ -269,6 +269,8 @@ data/agent-inbox.md
 .codeartsdoer/
 # 桌面自动化 / UI 验收截图落盘目录
 .screenshots/
+# 安全扫描本地配置（机器本地，不入库）
+/.security/
 
 # 各 CLI 的技能分发目录：忽略目录内容，只放行 career-ops 技能本体与命令这类系统层
 # 子树。这些路径同时是 update-system.mjs SYSTEM_PATHS / BOOTSTRAP_PATHS 的同步面，
