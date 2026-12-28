@@ -31,6 +31,15 @@ import { pathToFileURL } from 'url';
 import { rejectPrivateOrInvalid } from './liveness-browser.mjs';
 import { normalizeJd, normalizeListing } from './browser-extract.mjs';
 import { isZhJobDetailUrl, isZhJobHost, looksLikeCaptchaWall } from './lib/zh-jobs.mjs';
+import {
+  boardOfZhHost,
+  canonicalZhJobUrl,
+  getZhAntibotProfile,
+  pickZhGapMs,
+  pickZhSettleMs,
+  pickZhWarmupDwellMs,
+  zhRiskControlReason,
+} from './lib/zh-antibot.mjs';
 import { CITY_NAMES } from './web/src/lib/browser-search.mjs';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -40,6 +49,8 @@ const DAEMON_PROBE_TIMEOUT_MS = 10_000; // `bsk status` is a local ping, not a f
 const COOPERATE_SYNC_TIMEOUT_MS = 20_000; // local sync; slowness means a stuck daemon
 // Fast re-sync attempts before handing the refusal back to the DOM poller.
 const COOPERATE_RETRIES = 3;
+
+const sleep = (ms) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
 
 /**
  * Find the first known Chinese city name inside a job-card text blob (方案1:
@@ -474,6 +485,16 @@ export async function extractWithBsk({ url, mode = 'jd', max = 200, maxChars = 1
     throw e;
   }
 
+  // 猎聘 / 前程无忧的详情抽取加拟人预热与停留：先落站内搜索页再进详情，详情页
+  // 导航后等页面渲染完再读，URL 顺带剥掉跟踪参数，降低触发账号风控 / 滑块验证的概率。
+  // 其余站点（zhipin/zhaopin 与 listing 模式）保持原有节奏不变。
+  const platform = boardOfZhHost(url);
+  const profile = mode === 'jd' ? getZhAntibotProfile(url) : null;
+  const targetUrl = profile ? canonicalZhJobUrl(url) : url;
+  const readOpts = profile
+    ? { pollIntervalMs: profile.pollIntervalMs, maxReads: profile.maxReads }
+    : undefined;
+
   let sessionId = '';
   try {
     const started = await runBsk(['session', 'start', '--json'], 15_000);
@@ -484,13 +505,21 @@ export async function extractWithBsk({ url, mode = 'jd', max = 200, maxChars = 1
       throw e;
     }
 
-    await runBsk(['navigate', url, '--session', sessionId, '--wait-until', 'domcontentloaded'], NAVIGATE_TIMEOUT_MS);
+    if (profile && profile.warmupUrl) {
+      await runBsk(['navigate', profile.warmupUrl, '--session', sessionId, '--wait-until', 'domcontentloaded'], NAVIGATE_TIMEOUT_MS);
+      await sleep(pickZhWarmupDwellMs(platform));
+      await navigateViaBsk(sessionId, targetUrl);
+      await sleep(pickZhSettleMs(platform));
+    } else {
+      await runBsk(['navigate', targetUrl, '--session', sessionId, '--wait-until', 'domcontentloaded'], NAVIGATE_TIMEOUT_MS);
+    }
 
-    const raw = await readDomReadyViaBsk(sessionId, mode, url);
+    const raw = await readDomReadyViaBsk(sessionId, mode, targetUrl, readOpts);
 
     // A captcha/login wall surfaced instead of the job body: hand the page to
     // the user for a manual solve, then re-read. At most one help round.
-    if (mode === 'jd' && looksLikeCaptchaWall(raw)) {
+    // zhRiskControlReason 兜住正文超过 400 字的猎聘账号风控页（「账号行为异常」）。
+    if (mode === 'jd' && (looksLikeCaptchaWall(raw) || zhRiskControlReason(targetUrl, raw))) {
       // request-help is a shared-tab action in the cooperate protocol too. Best
       // effort: when the sync is unavailable (old bsk) or yields no context (a
       // human already holds the tab) the plain call is still the right move —
@@ -506,15 +535,15 @@ export async function extractWithBsk({ url, mode = 'jd', max = 200, maxChars = 1
       if (sync.contextId) helpArgs.push('--context', sync.contextId);
       if (sync.observationId) helpArgs.push('--observation', sync.observationId);
       await runBsk(helpArgs, CAPTCHA_HELP_TIMEOUT_MS + 20_000);
-      const rawAfter = await readDomReadyViaBsk(sessionId, mode, url);
+      const rawAfter = await readDomReadyViaBsk(sessionId, mode, targetUrl, readOpts);
       return mode === 'listing'
-        ? listingWithCities(rawAfter, rawAfter.url || url, max)
-        : normalizeJd(rawAfter, rawAfter.url || url, maxChars);
+        ? listingWithCities(rawAfter, rawAfter.url || targetUrl, max)
+        : normalizeJd(rawAfter, rawAfter.url || targetUrl, maxChars);
     }
 
     return mode === 'listing'
-      ? listingWithCities(raw, raw.url || url, max)
-      : normalizeJd(raw, raw.url || url, maxChars);
+      ? listingWithCities(raw, raw.url || targetUrl, max)
+      : normalizeJd(raw, raw.url || targetUrl, maxChars);
   } finally {
     if (sessionId) {
       try {
@@ -569,9 +598,14 @@ async function navigateViaBsk(sessionId, url) {
  * 每读完一条立即回调 onResult（成功返回 normalizeJd 的 { url, title, text }；
  * 失败返回 { url, error, code }）。单条失败不中断整批；遇到验证码/登录墙不做
  * request-help（批量场景下交给调用方把该平台未读岗位标为「未匹配」）。
- * @param {{ urls: string[], maxChars?: number, onResult?: (r: object) => void }} opts
+ *
+ * 反爬节流：猎聘 / 前程无忧按站点档位做「站内预热 + 详情停留 + 相邻请求随机间隔」，
+ * 详情 URL 先去跟踪参数；任一站点一旦命中验证墙/账号风控，立即进入冷却并在同一批
+ * 里跳过该站后续 URL（仍按顺序回调结果，避免越重试越难恢复）。cautious=true 时用
+ * 更慢的保守间隔（批量存活核查用）；其余站点节奏不变。
+ * @param {{ urls: string[], maxChars?: number, onResult?: (r: object) => void, cautious?: boolean }} opts
  */
-export async function extractJdBatchWithBsk({ urls, maxChars = 12000, onResult }) {
+export async function extractJdBatchWithBsk({ urls, maxChars = 12000, onResult, cautious = false }) {
   const list = (Array.isArray(urls) ? urls : []).map((u) => String(u ?? '').trim()).filter(Boolean);
   if (list.length === 0) return;
   try {
@@ -584,6 +618,9 @@ export async function extractJdBatchWithBsk({ urls, maxChars = 12000, onResult }
   }
 
   let sessionId = '';
+  const warmedPlatforms = new Set();
+  const lastNavAt = new Map();
+  const blockedUntil = new Map();
   try {
     const started = await runBsk(['session', 'start', '--json'], 15_000);
     sessionId = parseSessionId(started.stdout);
@@ -592,8 +629,10 @@ export async function extractJdBatchWithBsk({ urls, maxChars = 12000, onResult }
       e.code = 'session_failed';
       throw e;
     }
-    for (const url of list) {
+    for (const rawUrl of list) {
       let result;
+      // 保持名为 url 的局部变量：导航仍走 navigateViaBsk(sessionId, url)（源码守卫锁定）。
+      let url = rawUrl;
       try {
         const guard = rejectPrivateOrInvalid(url);
         if (guard) {
@@ -606,11 +645,56 @@ export async function extractJdBatchWithBsk({ urls, maxChars = 12000, onResult }
           e.code = 'not_zh_job';
           throw e;
         }
-        await navigateViaBsk(sessionId, url);
-        const raw = await readDomReadyViaBsk(sessionId, 'jd', url);
-        result = looksLikeCaptchaWall(raw)
-          ? { url, error: '需要人工过验证', code: 'captcha_wall' }
-          : normalizeJd(raw, raw.url || url, maxChars);
+        const platform = boardOfZhHost(url);
+        const profile = getZhAntibotProfile(url);
+        if (profile) {
+          url = canonicalZhJobUrl(url);
+          if (Date.now() < (blockedUntil.get(platform) || 0)) {
+            result = {
+              url,
+              error: `${profile.label}已触发风控，冷却期内跳过该站后续请求以免加重验证`,
+              code: 'captcha_wall',
+              skippedByCooldown: true,
+            };
+            if (typeof onResult === 'function') onResult(result);
+            continue;
+          }
+          if (!warmedPlatforms.has(platform)) {
+            await navigateViaBsk(sessionId, profile.warmupUrl);
+            warmedPlatforms.add(platform);
+            lastNavAt.set(platform, Date.now());
+            await sleep(pickZhWarmupDwellMs(platform));
+          } else {
+            const gap = pickZhGapMs(platform, { cautious });
+            const wait = gap - (Date.now() - (lastNavAt.get(platform) || 0));
+            if (wait > 0) await sleep(wait);
+          }
+          await navigateViaBsk(sessionId, url);
+          lastNavAt.set(platform, Date.now());
+          await sleep(pickZhSettleMs(platform));
+          const raw = await readDomReadyViaBsk(sessionId, 'jd', url, {
+            pollIntervalMs: profile.pollIntervalMs,
+            maxReads: profile.maxReads,
+          });
+          const wallReason = looksLikeCaptchaWall(raw) ? 'captcha_or_login_wall' : zhRiskControlReason(url, raw);
+          if (wallReason) {
+            blockedUntil.set(platform, Date.now() + profile.riskCooldownMs);
+            result = {
+              url,
+              error: `${profile.label}弹出验证/风控（${wallReason}），需人工完成验证后再查`,
+              code: 'captcha_wall',
+              wall: wallReason,
+            };
+          } else {
+            result = normalizeJd(raw, raw.url || url, maxChars);
+          }
+        } else {
+          await navigateViaBsk(sessionId, url);
+          const raw = await readDomReadyViaBsk(sessionId, 'jd', url);
+          result = looksLikeCaptchaWall(raw)
+            ? { url, error: '需要人工过验证', code: 'captcha_wall' }
+            : normalizeJd(raw, raw.url || url, maxChars);
+        }
       } catch (err) {
         result = { url, error: (err && err.message) || String(err), code: (err && err.code) || 'bsk_extract_error' };
       }
@@ -857,7 +941,7 @@ export function shouldReloadListing({ mode, jobAnchors, attempt, maxAttempts }) 
   return mode === 'listing' && jobAnchors === 0 && attempt < (maxAttempts ?? 2) - 1;
 }
 
-async function readDomReadyViaBsk(sessionId, mode, targetUrl) {
+async function readDomReadyViaBsk(sessionId, mode, targetUrl, readOpts = {}) {
   // Single-source hunts surface this SPA staleness as "no results"; multi-source
   // hunts hide it because another board reliably fills the list. Reloading the
   // same URL once forces the SPA to re-request its list — cheap and observably
@@ -865,7 +949,7 @@ async function readDomReadyViaBsk(sessionId, mode, targetUrl) {
   // never loops forever.
   const attempts = 2;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const raw = await pollReadableDom(sessionId, mode);
+    const raw = await pollReadableDom(sessionId, mode, readOpts);
     const lUrl = typeof raw?.url === 'string' ? raw.url : '';
     const jobAnchors = mode === 'listing' ? zhListingAnchors(raw?.anchors ?? [], lUrl).length : -1;
     const staleFirstLoad = Boolean(targetUrl) && shouldReloadListing({ mode, jobAnchors, attempt, maxAttempts: attempts });
@@ -892,14 +976,18 @@ async function readDomReadyViaBsk(sessionId, mode, targetUrl) {
  * A window in which every read is empty/non-JSON throws `extract_failed`.
  * @param {string} sessionId
  * @param {'jd'|'listing'} mode
+ * @param {{ pollIntervalMs?: number, maxReads?: number }} [readOpts] 可选的轮询节奏
+ *   （猎聘/前程无忧走更慢的间隔与更少的读取次数，降低页面读取痕迹）
  * @returns {Promise<object>}
  */
-async function pollReadableDom(sessionId, mode) {
+async function pollReadableDom(sessionId, mode, { pollIntervalMs = DOM_READY_POLL_MS, maxReads = Infinity } = {}) {
   const deadline = Date.now() + DOM_READY_TIMEOUT_MS;
   let raw = null;
   let prev = -1;
   let lastRetryable = null;
-  while (Date.now() <= deadline) {
+  let reads = 0;
+  while (Date.now() <= deadline && reads < maxReads) {
+    reads += 1;
     let next;
     try {
       next = await readDomViaBsk(sessionId);
@@ -908,14 +996,14 @@ async function pollReadableDom(sessionId, mode) {
       // retry within the window instead of failing the whole extraction.
       if (e.code === 'extract_failed') {
         lastRetryable = e;
-        await new Promise((r) => setTimeout(r, DOM_READY_POLL_MS));
+        await sleep(pollIntervalMs);
         continue;
       }
       throw e;
     }
     // Empty evaluate output (readDomViaBsk returned null) → retry within window.
     if (!next) {
-      await new Promise((r) => setTimeout(r, DOM_READY_POLL_MS));
+      await sleep(pollIntervalMs);
       continue;
     }
     raw = next;
@@ -928,7 +1016,7 @@ async function pollReadableDom(sessionId, mode) {
     } else if (String(next?.text ?? '').trim().length > 0) {
       break; // a jd has text; done on first non-empty read
     }
-    await new Promise((r) => setTimeout(r, DOM_READY_POLL_MS));
+    await sleep(pollIntervalMs);
   }
   // The whole window produced no readable DOM (every attempt empty/non-JSON):
   // surface the failure explicitly rather than hand a null up to callers
@@ -1019,12 +1107,14 @@ export function listingWithCities(raw, baseUrl, max = 200) {
 
 const USAGE = `Usage:
   node bsk-extract.mjs <url> [--mode jd|listing] [--max N] [--max-chars N]
-  node bsk-extract.mjs --mode jd-batch [--max-chars N] < urls.txt
+  node bsk-extract.mjs --mode jd-batch [--max-chars N] [--cautious] < urls.txt
 
   --mode jd|listing  jd (default) returns { url, title, text }; listing returns { url, jobs }
   --mode jd-batch    read JD-detail URLs from stdin (one per line), emit one JSON line each
   --max N            listing: maximum postings to return (default 200)
   --max-chars N      jd: text cap (default 12000)
+  --cautious         jd-batch: slower liepin/51job pacing (25-50s / 15-30s gaps), for
+                     batch liveness checks where risk-control walls must be avoided
   --help, -h         Show this help
 
 Requires the bsk CLI + browser-skill extension connected (\`bsk status\`).`;
@@ -1040,11 +1130,13 @@ function main() {
   let mode = 'jd';
   let max = 200;
   let maxChars = 12000;
+  let cautious = false;
   for (let i = 0; i < args.length; i++) {
     const tok = args[i];
     if (tok === '--mode') mode = args[++i];
     else if (tok === '--max' && args[i + 1] !== undefined) max = Number(args[++i]);
     else if (tok === '--max-chars' && args[i + 1] !== undefined) maxChars = Number(args[++i]);
+    else if (tok === '--cautious') cautious = true;
     else if (typeof tok === 'string' && !tok.startsWith('-') && url === undefined) url = tok;
   }
   if (mode !== 'jd' && mode !== 'listing' && mode !== 'jd-batch') {
@@ -1064,6 +1156,7 @@ function main() {
       extractJdBatchWithBsk({
         urls,
         maxChars,
+        cautious,
         onResult: (result) => {
           process.stdout.write(`${JSON.stringify(result)}\n`);
         },
