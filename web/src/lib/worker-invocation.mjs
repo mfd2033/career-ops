@@ -29,9 +29,14 @@
  * 只能等满 30 分钟总阀（21:23 派发，21:53 才被杀，26 分钟零输出、零 token）。
  * `--print-logs --log-level ERROR` 是 opencode 自己 `run --help` 里的 flag，实测把同一条
  * 错误在 7 秒内镜像到 stderr，于是既有的分类器立刻停机。
+ *
+ * loomy 经本机同一个 opencode 二进制运行（OPENCODE_CONFIG 指向 Loomy provider），
+ * 错误同样只会写进 opencode 自己的日志文件；不镜像就重现「上游模型繁忙/额度耗尽时
+ * 任务干等十几分钟」的死法，因此按同样的 flag 处理。
  */
 const ENGINE_LOG_MIRROR_ARGS = {
   opencode: ["--print-logs", "--log-level", "ERROR"],
+  loomy: ["--print-logs", "--log-level", "ERROR"],
 };
 
 /**

@@ -80,18 +80,20 @@ test("单任务 /api/run：额度/限流失败在终态文案前加上可读提�
 // 进程又不退出。判定链再准也没原料可用 —— 单任务 run 就这么干等了 30 分钟总阀。
 // `--print-logs --log-level ERROR` 是 opencode 自己文档里的 flag，把 ERROR 行镜像到
 // stderr（实测 7 秒），于是既有的 classifyFatalStderr 立刻停机。
-test("OpenCode 派发把 ERROR 日志镜像到 stderr（否则额度错误无人可判）", () => {
+test("OpenCode / Loomy 派发都把 ERROR 日志镜像到 stderr（否则额度错误无人可判）", () => {
   // 真实 clis.ts 行现在走结构化事件流（streamArgs + parseEvent），日志镜像仍追加在
-  // argv 末尾，且不改变结构化判定。
-  const inv = resolveWorkerInvocation(
-    { id: "opencode", args: (p) => ["run", p], streamArgs: (p) => ["run", "--format", "json", p], parseEvent: () => null },
-    { kind: "evaluate", prompt: "PROMPT" },
-  );
-  assert.deepEqual(inv.args, ["run", "--format", "json", "PROMPT", "--print-logs", "--log-level", "ERROR"]);
-  assert.equal(inv.structured, true);
+  // argv 末尾，且不改变结构化判定。loomy 经本机同一 opencode 二进制运行，同样适用。
+  for (const id of ["opencode", "loomy"]) {
+    const inv = resolveWorkerInvocation(
+      { id, args: (p) => ["run", p], streamArgs: (p) => ["run", "--format", "json", p], parseEvent: () => null },
+      { kind: "evaluate", prompt: "PROMPT" },
+    );
+    assert.deepEqual(inv.args, ["run", "--format", "json", "PROMPT", "--print-logs", "--log-level", "ERROR"], id);
+    assert.equal(inv.structured, true, id);
+  }
 });
 
-test("日志镜像只作用于 opencode：其它引擎的 argv 一个字节都不多", () => {
+test("日志镜像只作用于 opencode/loomy：其它引擎的 argv 一个字节都不多", () => {
   const claude = resolveWorkerInvocation(
     { id: "claude", args: (p) => ["-p", p], streamArgsFor: ({ prompt }) => ["-p", prompt], parseEvent: () => null },
     { kind: "evaluate", prompt: "PROMPT" },
