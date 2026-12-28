@@ -448,25 +448,27 @@ test("poiKey 与 postedDaysAgo", () => {
   assert.equal(postedDaysAgo("", Date.now()), 0);
 });
 
-test("isJobMissingForMap：POI 全部未命中也算缺少地点，找到 POI 后不再算缺", () => {
+test("isJobMissingForMap：POI 未匹配或全部未命中也算缺少地点，找到 POI 后不再算缺", () => {
   const job = { id: "applied:1", layer: "applied", company: "河南晨帆智能科技有限公司", location: "郑州" };
   const variants = expandVariants([job]);
   const key = poiKey(job.company, "郑州");
   assert.equal(isJobUnlocated(job), false);
-  assert.equal(isJobMissingForMap(job, variants, {}), false);
+  // 地图页不再现场匹配：缓存里没有结果（pending）即归入缺少地点
+  assert.equal(isJobMissingForMap(job, variants, {}), true);
   assert.equal(isJobMissingForMap(job, variants, { [key]: null }), true);
   assert.equal(isJobMissingForMap(job, variants, { [key]: { lng: 1, lat: 2 } }), false);
   // 手动确认位置的岗位永不算缺少地点
   const manualJob = { ...job, manual: { lng: 113.6, lat: 34.7, location: "郑州" } };
   assert.equal(isJobMissingForMap(manualJob, expandVariants([manualJob]), { [key]: null }), false);
-  // 公司主键负缓存但详细地址兜底尚未查完时不算缺少地点；地址也确认未命中后才算缺
+  // 详细地址岗位只有地址或公司键命中才算已定位；两边都未命中（或仍待匹配）都算缺
   const detailedJob = { id: "applied:1933", layer: "applied", company: "前锦网络信息技术（上海）有限公司", location: "经开区第二十二大街与航海东路交叉口" };
   const detailedVariants = expandVariants([detailedJob]);
   const companyKey = poiKey(detailedJob.company, detailedJob.location);
   const addrKey = addressPoiKey(detailedJob.location);
-  assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: null }), false);
+  assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: null }), true);
   assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: null, [addrKey]: null }), true);
   assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: null, [addrKey]: { lng: 113.83, lat: 34.72 } }), false);
+  assert.equal(isJobMissingForMap(detailedJob, detailedVariants, { [companyKey]: { lng: 113.83, lat: 34.72 } }), true);
 });
 
 test("poiKeysToReset：地点变更时清掉旧负缓存", () => {

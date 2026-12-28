@@ -877,15 +877,16 @@ export function isJobUnlocated(job) {
 }
 
 /**
- * 「缺少地点」的完整口径（与地图页列表一致）：缺地点/公司名，或该岗位所有城市变体的
- * 公司 POI 都被高德判为未命中。用于自动补抓任务，避免前端列为缺少地点却永远不进队列。
+ * 「缺少地点」的完整口径（与地图页列表一致）：缺地点/公司名，或该岗位没有任何城市变体
+ * 命中公司 POI。未匹配（pending，地图页不再现场查询）与全部未命中也归入缺少地点。
+ * 用于自动补抓任务，避免前端列为缺少地点却永远不进队列。
  */
 export function isJobMissingForMap(job, variants, poiCache) {
   if (isJobUnlocated(job)) return true;
   const own = (Array.isArray(variants) ? variants : []).filter((v) => v && v.jobId === job.id && !v.manual);
   if (!own.length || !String(job.company ?? "").trim()) return false;
-  // 有任一城市变体命中坐标（含详细地址兜底）或仍在等待查询，就不算缺少地点。
-  return own.every((v) => poiLookupStatus(job.company, v.location, poiCache) === "not_found");
+  // 有任一城市变体命中坐标（含详细地址兜底）就不算缺少地点；待匹配或未命中都归缺少地点。
+  return own.every((v) => poiLookupStatus(job.company, v.location, poiCache) !== "found");
 }
 
 /**

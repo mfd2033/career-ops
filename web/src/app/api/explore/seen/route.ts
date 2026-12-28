@@ -4,6 +4,7 @@ import { recordSeenOffers, loadSeenUrlKeys, type SeenStatus } from "@/lib/core/p
 import { partitionNewOffers, loadScanMap, saveScanMap, scanIdempotencyPath } from "@/lib/scan-idempotency.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { normalizeUrl } from "@/lib/core/url-key.mjs";
+import { schedulePoiPrewarm } from "@/lib/map/poi-resolve.mjs";
 import type { DiscoveredOffer } from "@/lib/explore";
 
 export const runtime = "nodejs";
@@ -71,6 +72,10 @@ export async function POST(req: NextRequest) {
 
   const result = await recordSeenOffers(fresh, status);
   if (result.error) return Response.json({ seen: 0, error: result.error });
+  // 探索采集入库时预匹配 POI（缺公司/地点的岗位跳过，留给补抓阶段），地图页只读缓存。
+  if (status === "added") {
+    void schedulePoiPrewarm(careerOpsRoot(), fresh.map((o) => ({ company: o.company || "", location: o.location || "" })));
+  }
   if (ns) {
     if (!map.has(ns)) map.set(ns, new Set());
     for (const k of keysToAdd) map.get(ns)!.add(k);

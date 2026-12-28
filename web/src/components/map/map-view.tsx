@@ -50,10 +50,8 @@ import {
   formatKm,
   haversineKm,
   isJobMissingForMap,
-  nextPoiLookupKey,
   poiKeysToReset,
   poiLookupKeys,
-  poiLookupStatus,
   prefilterNearby,
   wgs84ToGcj02,
   normalizeMapLayer,
@@ -213,7 +211,6 @@ type EditModal = {
 };
 
 type FailModal = {
-  scope: "poi" | "route";
   message: string;
   info?: string;
   infocode?: string;
@@ -415,15 +412,12 @@ export function MapView() {
   const [missingOnly, setMissingOnly] = useState(false);
   const [removedOpen, setRemovedOpen] = useState(false);
   const [excluded, setExcluded] = useState<ExcludedJob[]>([]);
-  const [bannerDismissed, setBannerDismissed] = useState(false);
 
   const [origin, setOrigin] = useState<Origin | null>(null);
   const [geoStatus, setGeoStatus] = useState<"idle" | "requesting" | "ok" | "denied" | "unavailable">("idle");
 
   const [poiByKey, setPoiByKey] = useState<Record<string, PoiInfo | null>>({});
-  const [poiTick, setPoiTick] = useState(0);
   const [routeDisabled, setRouteDisabled] = useState(false);
-  const [poiDisabled, setPoiDisabled] = useState(false);
   const [routes, setRoutes] = useState<Record<string, RouteRec>>({});
 
   const [capture, setCapture] = useState<CaptureStatus>({ state: "idle", total: 0, completed: 0, succeeded: 0, failed: 0 });
@@ -466,10 +460,6 @@ export function MapView() {
 
   const poiByKeyRef = useRef<Record<string, PoiInfo | null>>({});
   poiByKeyRef.current = poiByKey;
-  const poiInFlightRef = useRef<Set<string>>(new Set());
-  const poiPumpingRef = useRef(false);
-  const poiDisabledRef = useRef(false);
-  const neededPoisRef = useRef<{ key: string; company: string; location: string }[]>([]);
 
   const variantsRef = useRef<Variant[]>([]);
   const routeCacheRef = useRef<Record<string, RouteRec>>({});
@@ -479,7 +469,6 @@ export function MapView() {
   const routePumpingRef = useRef(false);
   const routeDisabledRef = useRef(false);
   const prefilterSigRef = useRef("");
-  const poiLastRequestAtRef = useRef(0);
   const routeLastRequestAtRef = useRef(0);
   // 深链定位（/map?report=N）：定位完成后锁住地图中心，直到用户主动选点/选岗位/重新定位。
   const focusLockRef = useRef(false);
@@ -624,147 +613,9 @@ export function MapView() {
     setRoutes(fresh);
   }, []);
 
-  /* ── 变体、POI 匹配 ─────────────────────────────────────────────────── */
+  /* ── 变体与 POI 缓存读取 ───────────────────────────────────────────── */
+  // POI 坐标已在评估/探索/补抓阶段预匹配并写入服务端缓存，地图页只读缓存，不在浏览器现场匹配。
   const baseVariants = useMemo(() => expandVariants(jobs) as Variant[], [jobs]);
-
-  const scopedBase = useMemo(
-    () => filterVariants(baseVariants, { layers, windowDays, query, duration: 0 }) as Variant[],
-    [baseVariants, layers, windowDays, query],
-  );
-
-  const neededPois = useMemo(() => {
-    const map = new Map<string, { key: string; company: string; location: string }>();
-    for (const v of scopedBase) {
-      if (v.manual || v.destination || !v.location) continue;
-      // 没有公司名的岗位不猜 POI，留给未定位区补抓或补地点。
-      const keyword = v.company || "";
-      if (!keyword) continue;
-      const lookup = poiLookupKeys(keyword, v.location);
-      if (!lookup.length) continue;
-      // 取真正待查的键：详细地址键负缓存后要退回公司键，不能一直盯着已查过的地址键。
-      const key = nextPoiLookupKey(keyword, v.location, poiByKey);
-      if (!key) continue;
-      if (!map.has(key)) map.set(key, { key, company: keyword, location: v.location });
-    }
-    return [...map.values()];
-  }, [scopedBase, poiByKey]);
-
-  const poiStats = useMemo(() => {
-    const keys = new Set<string>();
-    const doneKeys = new Set<string>();
-    for (const v of scopedBase) {
-      if (v.manual || v.destination || !v.location) continue;
-      const keyword = v.company || "";
-      if (!keyword) continue;
-      const lookup = poiLookupKeys(keyword, v.location);
-      if (!lookup.length) continue;
-      const key = lookup[0];
-      keys.add(key);
-      if (poiLookupStatus(keyword, v.location, poiByKey) !== "pending") doneKeys.add(key);
-    }
-    return { total: keys.size, done: doneKeys.size };
-  }, [scopedBase, poiByKey]);
-
-  const pumpPoiQueue = useCallback(async () => {
-    if (poiPumpingRef.current || poiDisabledRef.current) return;
-    // 先改 ref 再提交 state：下一次循环立刻读得到新结果，不会在渲染提交前重复请求同一个键。
-    const storePoi = (key: string, value: PoiInfo | null) => {
-      poiByKeyRef.current = { ...poiByKeyRef.current, [key]: value };
-      setPoiByKey(poiByKeyRef.current);
-    };
-    poiPumpingRef.current = true;
-    try {
-      for (;;) {
-        if (poiDisabledRef.current) return;
-        const next = neededPoisRef.current.find(
-          (p) => !has(poiByKeyRef.current, p.key) && !poiInFlightRef.current.has(p.key),
-        );
-        if (!next) return;
-        poiInFlightRef.current.add(next.key);
-        try {
-          let r: Response | null = null;
-          let data: any = null;
-          for (let attempt = 0; attempt <= AMAP_QPS_RETRIES; attempt += 1) {
-            const wait = paceWait(poiLastRequestAtRef.current);
-            if (wait > 0) await sleepMs(wait);
-            poiLastRequestAtRef.current = Date.now();
-            r = await fetch("/api/map/poi/resolve", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ company: next.company, location: next.location }),
-            });
-            data = (await r.json().catch(() => null)) as any;
-            if (r.ok || !isAmapTransientLimit(data)) break;
-            await sleepMs(900 * (attempt + 1));
-          }
-          if (!r || !r.ok) {
-            if (r && (r.status === 409 || data?.code === "map_keys_missing" || String(data?.code || "").startsWith("amap"))) {
-              poiDisabledRef.current = true;
-              setPoiDisabled(true);
-              const retry = () => {
-                poiDisabledRef.current = false;
-                setPoiDisabled(false);
-                setFailModal(null);
-                setPoiTick((t) => t + 1);
-              };
-              setFailModal({
-                scope: "poi",
-                message: data?.error || "高德服务请求失败",
-                info: data?.info,
-                infocode: data?.infocode,
-                quota: Boolean(data?.quota),
-                time: clockNow(),
-                retry,
-              });
-              return;
-            }
-            storePoi(next.key, null);
-            continue;
-          }
-          const value: PoiInfo | null = data?.found && data.poi ? (data.poi as PoiInfo) : null;
-          storePoi(next.key, value);
-        } catch {
-          poiDisabledRef.current = true;
-          setPoiDisabled(true);
-          const retry = () => {
-            poiDisabledRef.current = false;
-            setPoiDisabled(false);
-            setFailModal(null);
-            setPoiTick((t) => t + 1);
-          };
-          setFailModal({
-            scope: "poi",
-            message: "高德服务网络异常，请检查网络后重试",
-            info: "network",
-            time: clockNow(),
-            retry,
-          });
-          return;
-        } finally {
-          poiInFlightRef.current.delete(next.key);
-        }
-      }
-    } finally {
-      poiPumpingRef.current = false;
-    }
-  }, []);
-
-  // 队列变了或重试后重新泵一次。poiTick 用于重试后即使队列没变也会重跑 effect。
-  const neededSignature = useMemo(() => neededPois.map((p) => p.key).join("\n"), [neededPois]);
-  useEffect(() => {
-    neededPoisRef.current = neededPois;
-    if (!config?.configured || mapLoadError) return;
-    void pumpPoiQueue();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [neededSignature, poiTick, config?.configured, mapLoadError]);
-
-  // 同一时间只允许一个阻断弹窗；POI 失败弹窗出现时不再弹新的。
-  useEffect(() => {
-    if (!config?.configured || mapLoadError) return;
-    if (neededPois.length === 0) return;
-    void pumpPoiQueue();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [poiByKey, config?.configured, mapLoadError]);
 
   const placedVariants = useMemo(() => {
     return baseVariants.map((v) => {
@@ -829,13 +680,6 @@ export function MapView() {
     () => (deepTargetJob ? baseVariants.filter((v) => v.jobId === deepTargetJob.id) : []),
     [baseVariants, deepTargetJob?.id],
   );
-  const deepTargetWaiting = useMemo(() => {
-    if (!deepTargetJob || poiDisabled) return false;
-    return deepTargetVariants.some((v) => {
-      if (v.manual || v.destination || !v.location || !v.company) return false;
-      return poiLookupStatus(v.company, v.location, poiByKey) === "pending";
-    });
-  }, [deepTargetJob?.id, deepTargetVariants, poiByKey, poiDisabled]);
 
   const unlocatedJobs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -855,8 +699,7 @@ export function MapView() {
     return out;
   }, [jobs, layers, windowDays, query, baseVariants, poiByKey]);
 
-  // 深链定位（/map?report=N）：目标岗位定位完成后才清除待处理标记，避免 POI 异步解析期间
-  // 误判为缺少地点；缺少地点时切到「缺少地点」列表并定位到对应卡片。
+  // 深链定位（/map?report=N）：已定位则聚焦点位；缺少地点时切到「缺少地点」列表并定位到对应卡片。
   useEffect(() => {
     deepHandledRef.current = "";
   }, [deepReportParam]);
@@ -883,7 +726,7 @@ export function MapView() {
       }
       return;
     }
-    // 确保目标岗位所在图层开启、没有筛选条件挡住定位，再等待 POI 匹配结果。
+    // 确保目标岗位所在图层开启、没有筛选条件挡住定位。
     const targetLayer = deepTargetJob.layer;
     if (!layers[targetLayer] || query.trim() || duration > 0 || missingOnly) {
       if (!layers[targetLayer]) setLayers((prev) => ({ ...prev, [targetLayer]: true }));
@@ -892,7 +735,6 @@ export function MapView() {
       if (missingOnly) setMissingOnly(false);
       return;
     }
-    if (deepTargetWaiting) return;
     const placedForTarget = placedVariants.filter((v) => v.jobId === deepTargetJob.id);
     if (!placedForTarget.some((v) => v.destination)) {
       deepHandledRef.current = deepReportParam;
@@ -920,7 +762,7 @@ export function MapView() {
     const label = [deepTargetJob.company, deepTargetJob.role].filter(Boolean).join(" · ") || "该岗位";
     showToast(`已定位到 ${label} 的工作地点`);
   }, [
-    deepReportParam, deepTargetJob, deepTargetWaiting, loading, loadError, config, mapLoadError,
+    deepReportParam, deepTargetJob, loading, loadError, config, mapLoadError,
     layers, query, duration, missingOnly, placedVariants, rowByJob, excluded, showToast,
   ]);
 
@@ -1002,7 +844,6 @@ export function MapView() {
               enqueueRoutesRef.current(remaining);
             };
             setFailModal({
-              scope: "route",
               message: data?.error || "高德驾车请求失败",
               info: data?.info,
               infocode: data?.infocode,
@@ -1029,7 +870,6 @@ export function MapView() {
             enqueueRoutesRef.current(remaining);
           };
           setFailModal({
-            scope: "route",
             message: "高德驾车服务网络异常，请检查网络后重试",
             info: err instanceof Error ? err.message : "network",
             time: clockNow(),
@@ -1644,7 +1484,6 @@ export function MapView() {
         if (s && typeof s.state === "string") {
           setCapture(s);
           if (action === "start") {
-            setBannerDismissed(false);
             if (s.total === 0) showToast("当前没有需要补抓的岗位");
           } else if (action === "pause" && s.state === "running") {
             showToast("正在暂停：当前任务结束后停止");
@@ -1832,7 +1671,6 @@ export function MapView() {
   };
   const exitMissingView = () => setMissingOnly(false);
   const locationBusy = geoStatus === "requesting";
-  const poiPending = poiStats.total > poiStats.done;
   const captureElapsedText = typeof capture.elapsedMs === "number" ? formatCaptureDuration(capture.elapsedMs) : null;
   const captureRemainingText = typeof capture.remainingMs === "number" ? formatCaptureDuration(capture.remainingMs) : null;
   const captureEtaText = capture.etaAt ? formatCaptureClock(capture.etaAt) : null;
@@ -1926,6 +1764,34 @@ export function MapView() {
         </div>
       );
     }
+    // 缺少地点的提示与补抓入口只在「缺少地点」视图里出现，进入地图页不展示匹配中提示。
+    if (missingOnly && missingCount > 0) {
+      return (
+        <div className="banner">
+          <span className="banner-icon"><MapPinOff className="ic" /></span>
+          <div className="banner-body">
+            <div className="banner-title">缺少地点 <span className="num">{missingCount}</span> 条</div>
+            <div className="banner-desc">
+              {lastRun ? (
+                <>
+                  补抓原帖后可定位到公司，并按驾车时长参与排序。上一轮补抓：成功 <span className="val num">{lastRun.succeeded}</span> 条
+                  {lastRun.failed ? <>，失败 <span className="val num">{lastRun.failed}</span> 条</> : null}
+                  {lastRunFinishedText ? <><span className="sep">·</span>{lastRunFinishedText} 完成</> : null}
+                </>
+              ) : (
+                "补抓原帖后可定位到公司，并按驾车时长参与排序。"
+              )}
+            </div>
+          </div>
+          <div className="banner-actions">
+            {lastRun ? (
+              <button type="button" className="btn btn-outline btn-sm" onClick={openResultModal}>查看结果</button>
+            ) : null}
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => void captureAction("start")}>开始补抓</button>
+          </div>
+        </div>
+      );
+    }
     if (!origin && !locationBusy && geoStatus !== "ok") {
       return (
         <div className="banner">
@@ -1948,63 +1814,6 @@ export function MapView() {
           <div className="banner-body">
             <div className="banner-title">正在获取你的位置…</div>
             <div className="banner-desc">首次打开需要浏览器授权；拒绝后仍可手动选择地点。</div>
-          </div>
-        </div>
-      );
-    }
-    if (poiDisabled && poiPending) {
-      return (
-        <div className="banner">
-          <span className="banner-icon"><Info className="ic" /></span>
-          <div className="banner-body">
-            <div className="banner-title">公司地址匹配已停用</div>
-            <div className="banner-desc">本次会话不再请求高德 POI；可以手动补地点，或刷新页面恢复自动匹配。</div>
-          </div>
-        </div>
-      );
-    }
-    if (poiPending) {
-      const pct = poiStats.total ? Math.round((poiStats.done / poiStats.total) * 100) : 0;
-      return (
-        <div className="banner">
-          <span className="banner-icon"><Loader2 className="ic animate-spin" /></span>
-          <div className="banner-body">
-            <div className="banner-title">正在匹配公司地址 <span className="num">{poiStats.done} / {poiStats.total}</span></div>
-            <div className="banner-desc">按公司名与城市匹配高德 POI，已缓存的不会重复请求。</div>
-            <div className="progress"><i style={{ width: `${pct}%` }} /></div>
-          </div>
-        </div>
-      );
-    }
-    if (!bannerDismissed && missingCount > 0) {
-      return (
-        <div className="banner">
-          <span className="banner-icon"><MapPinOff className="ic" /></span>
-          <div className="banner-body">
-            <div className={`banner-title${missingOnly ? "" : " has-link"}`}>
-              还有 {missingCount} 条岗位缺少地点
-              {!missingOnly ? (
-                <button type="button" className="banner-link" onClick={enterMissingView}>查看列表</button>
-              ) : null}
-            </div>
-            <div className="banner-desc">
-              {lastRun ? (
-                <>
-                  上一轮补抓：成功 <span className="val num">{lastRun.succeeded}</span> 条
-                  {lastRun.failed ? <>，失败 <span className="val num">{lastRun.failed}</span> 条</> : null}
-                  {lastRunFinishedText ? <><span className="sep">·</span>{lastRunFinishedText} 完成</> : null}
-                </>
-              ) : (
-                "补抓原帖后可定位到公司，并按驾车时长参与排序。"
-              )}
-            </div>
-          </div>
-          <div className="banner-actions">
-            {lastRun ? (
-              <button type="button" className="btn btn-outline btn-sm" onClick={openResultModal}>查看结果</button>
-            ) : null}
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => void captureAction("start")}>开始补抓</button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setBannerDismissed(true)}>稍后</button>
           </div>
         </div>
       );
@@ -2247,7 +2056,7 @@ export function MapView() {
                 {rows.length === 0 && unlocatedJobs.length > 0 && !loadError ? (
                   <div className="empty-box">
                     <MapPinOff className="ic" />
-                    <div className="empty-title">{poiPending ? "正在匹配岗位位置…" : "当前定位岗位都在缺少地点列表里"}</div>
+                    <div className="empty-title">当前没有可定位的岗位</div>
                     <div className="empty-desc">可以放宽筛选，或点筛选行「缺少地点」查看并补抓、补地点。</div>
                   </div>
                 ) : null}
@@ -2395,7 +2204,7 @@ export function MapView() {
   );
 
   const mapPanel = (
-    <section className={`map-panel${!loading && (missingOnly || (!poiPending && mapVariants.length === 0)) ? " no-pins" : ""}`} aria-label="岗位地图">
+    <section className={`map-panel${!loading && (missingOnly || mapVariants.length === 0) ? " no-pins" : ""}`} aria-label="岗位地图">
       <div className="amap-box" ref={mapElRef} />
       {!amapReady ? (
         <div className="map-loading-cover">
@@ -2444,9 +2253,9 @@ export function MapView() {
         <span className="lg-item"><span className="lg-dot" style={{ background: "var(--st-hired-dot)" }} />已入职</span>
       </div>
       <div className="map-empty-pill">
-        {missingOnly ? "缺少地点的岗位不在地图上显示" : poiPending ? "正在匹配岗位位置…" : "当前筛选下没有可定位的岗位"}
+        {missingOnly ? "缺少地点的岗位不在地图上显示" : "当前筛选下没有可定位的岗位"}
       </div>
-      {!missingOnly && !loading && !poiPending && rows.length === 0 ? (
+      {!missingOnly && !loading && rows.length === 0 ? (
         <div className="map-pins-empty">
           {unlocatedJobs.length > 0 ? "当前没有可定位的岗位，缺少地点的岗位在「缺少地点」列表里。" : "当前筛选条件下没有岗位。"}
         </div>
@@ -2493,9 +2302,7 @@ export function MapView() {
             <span className="modal-ic"><AlertTriangle className="ic" /></span>
             <h2 id="map-fail-title">高德服务请求失败</h2>
             <p className="modal-p">
-              {failModal.scope === "route"
-                ? "驾车计算已暂停，已成功的结果已缓存在浏览器里。"
-                : "公司地址匹配已暂停，已成功的结果已保留。"}
+              驾车计算已暂停，已成功的结果已缓存在浏览器里。
               {failModal.quota ? "当前配额或 Key 权限受限，处理后重试。" : "处理后点重试可继续剩余岗位。"}
             </p>
             <div className="modal-detail">
@@ -2509,17 +2316,12 @@ export function MapView() {
                 type="button"
                 className="btn btn-outline"
                 onClick={() => {
-                  if (failModal.scope === "route") {
-                    routeDisabledRef.current = true;
-                    setRouteDisabled(true);
-                    routeQueueRef.current = [];
-                    routeQueuedRef.current.clear();
-                  } else {
-                    poiDisabledRef.current = true;
-                    setPoiDisabled(true);
-                  }
+                  routeDisabledRef.current = true;
+                  setRouteDisabled(true);
+                  routeQueueRef.current = [];
+                  routeQueuedRef.current.clear();
                   setFailModal(null);
-                  showToast(failModal.scope === "route" ? "已停用本次会话的驾车计算" : "已停用本次会话的公司地址匹配");
+                  showToast("已停用本次会话的驾车计算");
                 }}
               >
                 关闭并停用本次会话此功能

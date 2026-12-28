@@ -6,6 +6,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { buildMapOverview } from "./map-overview.mjs";
 import { putFetchedLocation, putLastCaptureRun, readMapLocations, locationKey } from "./map-locations.mjs";
+import { prewarmPoiLocations } from "./poi-resolve.mjs";
 import { expandVariants, hasDetailedAddress, isJobMissingForMap, isJobUnlocated, normalizeMapLayer } from "./map-core.mjs";
 import {
   createCaptureManager,
@@ -181,6 +182,8 @@ export async function runCaptureTask(root, task) {
     throw new Error(`原帖未提取到${missing.join("、")}`);
   }
   const record = putFetchedLocation(root, url, { company, location, source, captureVersion: LOCATION_CAPTURE_VERSION });
+  // 补抓拿到公司名和地点后立刻预匹配 POI，地图页只读缓存；高德异常不影响补抓结果。
+  await prewarmPoiLocations(root, [{ company, location }], { minGapMs: 0 });
   return { company, location, source, record };
 }
 
@@ -280,8 +283,44 @@ export function buildEvaluationCaptureTask(root, { url, layer = "evaluated", com
 /** 评估完成后自动补抓单条岗位；跳过条件见 buildEvaluationCaptureTask。 */
 export async function captureAfterEvaluation(root, job) {
   const task = buildEvaluationCaptureTask(root, job);
-  if (!task) return { ok: false, skipped: true };
+  if (!task) {
+    // 已补抓过（或人工修正/移出）的岗位不再补抓；已有公司+地点但 POI 缓存缺失时顺手补齐。
+    const store = readMapLocations(root);
+    const key = locationKey(job?.url);
+    const fetched = key ? store.fetched?.[key] : null;
+    if (fetched?.location && !store.manual?.[key]?.location) {
+      const company = String(fetched.company || job?.company || "").trim();
+      if (company) await prewarmPoiLocations(root, [{ company, location: fetched.location }], { minGapMs: 0 });
+    }
+    return { ok: false, skipped: true };
+  }
   return captureOne(root, task);
+}
+
+/**
+ * 评估完成后按评估岗位 URL 兜底预匹配 POI：补抓失败或跳过时，报告/追踪表里已经有的
+ * 公司+地点也能写入地图缓存，避免进地图页才发现未匹配。
+ */
+export async function prewarmMapPoisForUrls(root, urls, opts = {}) {
+  const wanted = new Set((Array.isArray(urls) ? urls : []).map((url) => locationKey(url)).filter(Boolean));
+  if (wanted.size === 0) return { total: 0, found: 0, notFound: 0, cached: 0, failed: 0, stopped: "" };
+  let overview = { jobs: [] };
+  try {
+    overview = buildMapOverview(root, { days: 30 });
+  } catch {
+    overview = { jobs: [] };
+  }
+  const pairs = [];
+  for (const job of Array.isArray(overview.jobs) ? overview.jobs : []) {
+    if (job?.manual || !wanted.has(locationKey(job?.url))) continue;
+    const company = String(job.company || "").trim();
+    if (!company) continue;
+    const locations = Array.isArray(job.locations) && job.locations.length
+      ? job.locations
+      : job.location ? [job.location] : [];
+    for (const location of locations) pairs.push({ company, location });
+  }
+  return prewarmPoiLocations(root, pairs, opts);
 }
 
 /** 逐条自动补抓（串行，避免批量评估后同时拉起多个浏览器抓取）。 */
@@ -304,10 +343,13 @@ export async function captureAfterEvaluationMany(root, jobs) {
 export function scheduleEvaluationCapture(root, jobs) {
   const key = "__careerOpsEvaluationCaptureChain";
   const previous = globalScope[key] || Promise.resolve();
-  const next = previous.then(
-    () => captureAfterEvaluationMany(root, jobs),
-    () => captureAfterEvaluationMany(root, jobs),
-  );
+  const urls = (Array.isArray(jobs) ? jobs : []).map((job) => job?.url).filter(Boolean);
+  const run = async () => {
+    await captureAfterEvaluationMany(root, jobs);
+    // 补抓只覆盖原帖可读的岗位；报告/追踪表已有地点的岗位在这里补齐 POI。
+    if (urls.length > 0) await prewarmMapPoisForUrls(root, urls);
+  };
+  const next = previous.then(run, run);
   globalScope[key] = next.catch(() => {});
   return globalScope[key];
 }

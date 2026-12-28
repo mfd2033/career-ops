@@ -5,6 +5,7 @@ import { partitionNewOffers, loadScanMap, saveScanMap, scanIdempotencyPath } fro
 import { careerOpsRoot } from "@/lib/career-ops";
 import { normalizeUrl } from "@/lib/core/url-key.mjs";
 import { logOperation } from "@/lib/op-log-server";
+import { schedulePoiPrewarm } from "@/lib/map/poi-resolve.mjs";
 import type { DiscoveredOffer } from "@/lib/explore";
 
 export const runtime = "nodejs";
@@ -62,6 +63,9 @@ export async function POST(req: NextRequest) {
     error = error || r.error;
   }
   if (error) return Response.json({ added, error });
+
+  // 确认入管的岗位同时预匹配 POI（缺公司/地点的岗位由补抓阶段补齐），地图页只读缓存。
+  void schedulePoiPrewarm(careerOpsRoot(), newOffers.map((o) => ({ company: o.company || "", location: o.location || "" })));
 
   if (ns && keysToAdd.length) {
     if (!map.has(ns)) map.set(ns, new Set());

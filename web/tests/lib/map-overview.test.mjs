@@ -299,7 +299,11 @@ test("buildMapOverview：Evaluated 岗位进入已评估图层，并支持补抓
     assert.deepEqual(evaluated.find((j) => j.n === "108").locations, []);
     assert.equal(jobs.some((j) => j.n === "109"), false);
 
-    // 已评估岗位缺地点时进入补抓队列
+    // 已评估岗位缺地点或 POI 尚未匹配时进入补抓队列
+    assert.deepEqual(buildCaptureTasks(root).map((t) => t.url), ["https://x.test/apply/107", "https://x.test/apply/108"]);
+
+    // 短地点岗位预匹配命中 POI 后不再算缺少地点，只剩缺地点岗位待补抓
+    putAutoPoi(root, "宇通客车|郑州", { poiId: "A1", poiName: "宇通客车", city: "郑州市", district: "管城区", lng: 113.7, lat: 34.75 });
     assert.deepEqual(buildCaptureTasks(root).map((t) => t.url), ["https://x.test/apply/108"]);
 
     // 移出记录保留 evaluated 图层，并同时跳过总览与补抓
