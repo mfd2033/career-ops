@@ -81,10 +81,14 @@ test("单任务 /api/run：额度/限流失败在终态文案前加上可读提�
 // `--print-logs --log-level ERROR` 是 opencode 自己文档里的 flag，把 ERROR 行镜像到
 // stderr（实测 7 秒），于是既有的 classifyFatalStderr 立刻停机。
 test("OpenCode 派发把 ERROR 日志镜像到 stderr（否则额度错误无人可判）", () => {
-  const inv = resolveWorkerInvocation({ id: "opencode", args: (p) => ["run", p] }, { kind: "evaluate", prompt: "PROMPT" });
-  assert.deepEqual(inv.args, ["run", "PROMPT", "--print-logs", "--log-level", "ERROR"]);
-  // stdout 契约不变：仍是纯文本通道，不能被误标成结构化引擎。
-  assert.equal(inv.structured, false);
+  // 真实 clis.ts 行现在走结构化事件流（streamArgs + parseEvent），日志镜像仍追加在
+  // argv 末尾，且不改变结构化判定。
+  const inv = resolveWorkerInvocation(
+    { id: "opencode", args: (p) => ["run", p], streamArgs: (p) => ["run", "--format", "json", p], parseEvent: () => null },
+    { kind: "evaluate", prompt: "PROMPT" },
+  );
+  assert.deepEqual(inv.args, ["run", "--format", "json", "PROMPT", "--print-logs", "--log-level", "ERROR"]);
+  assert.equal(inv.structured, true);
 });
 
 test("日志镜像只作用于 opencode：其它引擎的 argv 一个字节都不多", () => {

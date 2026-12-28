@@ -18,6 +18,7 @@ import { isNodeScript, spawnTargetFor } from "./spawn-cli.mjs";
 import { claudeCliArgs } from "./claude-invocation.mjs";
 import { parseQoderEvent, qoderCliArgs } from "./qoder-invocation.mjs";
 import { codebuddyCliArgs, parseCodebuddyEvent } from "./codebuddy-invocation.mjs";
+import { opencodeStreamArgs, parseOpencodeEvent } from "./opencode-invocation.mjs";
 import { dropForeignModel } from "./model-ownership.mjs";
 
 // Server-only (node imports). The agnostic runtimes career-ops can delegate to
@@ -315,10 +316,14 @@ export const KNOWN: CliSpec[] = [
   { id: "claude", name: cliDisplayName("claude"), bin: "claude", run: "claude -p", url: "https://claude.ai/code", args: (p) => ["-p", p], streamArgsFor: claudeCliArgs, model: MODELS.claude, parseEvent: parseClaudeEvent, stderrIsFatal: isFatalClaudeStderr },
   { id: "codex", name: cliDisplayName("codex"), bin: "codex", run: "codex exec", url: "https://github.com/openai/codex", args: (p) => ["exec", p], model: MODELS.codex, streamArgs: codexStreamArgs, parseEvent: parseCodexEvent, stderrIsFatal: isFatalCodexStderr },
   { id: "gemini", name: cliDisplayName("gemini"), bin: "gemini", run: "gemini -p", url: "https://github.com/google-gemini/gemini-cli", args: (p) => ["-p", p], model: MODELS.gemini },
-  { id: "opencode", name: cliDisplayName("opencode"), bin: "opencode", run: "opencode run", url: "https://opencode.ai", args: (p) => ["run", p], model: MODELS.opencode, stderrIsFatal: isFatalOpenCodeStderr },
+  // opencode 与经它运行的 loomy：`args` 仍是纯文本 argv（信封/apply 等直接读文本
+  // 的入口依赖它），/api/run 与批量 worker 走 `streamArgs` + `parseEvent`，把
+  // `run --format json` 的 JSONL 事件还原成工具级步骤（原来纯文本输出在任务详情
+  // 页只剩 Status 行，看不到任何执行细节）。
+  { id: "opencode", name: cliDisplayName("opencode"), bin: "opencode", run: "opencode run", url: "https://opencode.ai", args: (p) => ["run", p], streamArgs: opencodeStreamArgs, parseEvent: parseOpencodeEvent, model: MODELS.opencode, stderrIsFatal: isFatalOpenCodeStderr },
   // Loomy：经本机 OpenCode 子进程运行，派发前由 resolveCli 生成 provider=loomy
   // 的 opencode 配置并经 OPENCODE_CONFIG 注入；仓库里另有一份独立的 Loomy 密钥库账号。
-  { id: "loomy", name: cliDisplayName("loomy"), bin: "opencode", run: "opencode run", url: "https://opencode.ai", args: (p) => ["run", p], model: MODELS.loomy, stderrIsFatal: isFatalOpenCodeStderr },
+  { id: "loomy", name: cliDisplayName("loomy"), bin: "opencode", run: "opencode run", url: "https://opencode.ai", args: (p) => ["run", p], streamArgs: opencodeStreamArgs, parseEvent: parseOpencodeEvent, model: MODELS.loomy, stderrIsFatal: isFatalOpenCodeStderr },
   { id: "copilot", name: cliDisplayName("copilot"), bin: "copilot", run: "copilot -p", url: "https://docs.github.com/en/copilot/github-copilot-in-the-cli", args: (p) => ["-p", p], model: MODELS.copilot },
   { id: "qwen", name: cliDisplayName("qwen"), bin: "qwen", run: "qwen -p", url: "https://qwen.ai/qwencode", args: (p) => ["-p", p], model: MODELS.qwen },
   { id: "antigravity", name: cliDisplayName("antigravity"), bin: "agy", run: "agy -p", url: "https://antigravity.google", args: (p) => ["-p", p], model: MODELS.antigravity },

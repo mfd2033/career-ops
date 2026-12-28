@@ -234,6 +234,21 @@ describe("extractClaudeSessionId", () => {
     assert.equal(extractClaudeSessionId("null"), null);
     assert.equal(extractClaudeSessionId("42"), null);
   });
+  it("opencode 结构化事件顶层 sessionID 可提取（首帧即可广播）", () => {
+    const sid = "ses_e405af519ffeZanSoMNrAmtzc4";
+    const events = [
+      { type: "step_start", sessionID: sid, part: { type: "step-start" } },
+      { type: "tool_use", sessionID: sid, part: { type: "tool", tool: "read" } },
+      { type: "text", sessionID: sid, part: { type: "text", text: "done" } },
+      { type: "error", sessionID: sid, error: { name: "UnknownError", data: { message: "boom" } } },
+    ];
+    for (const ev of events) assert.equal(extractClaudeSessionId(JSON.stringify(ev)), sid);
+  });
+  it("opencode 缺失 / 非法 sessionID 返回 null", () => {
+    assert.equal(extractClaudeSessionId(JSON.stringify({ type: "text", sessionID: "short" })), null);
+    assert.equal(extractClaudeSessionId(JSON.stringify({ type: "text", sessionID: 42 })), null);
+    assert.equal(extractClaudeSessionId(JSON.stringify({ type: "text", part: { text: "hi" } })), null);
+  });
 });
 
 describe("opencodeRunTitle", () => {

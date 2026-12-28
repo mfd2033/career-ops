@@ -37,8 +37,8 @@ import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE } from "@/lib/core
 import { registerRun, setCancelHandler, publish, completeRun, getRunBuffer } from "@/lib/core/run-events";
 import { appendRunRecord, updateRunRecord } from "@/lib/run-ledger.mjs";
 import { buildRunLedgerSteps } from "@/lib/run-steps.mjs";
-// 「查看 CLI 会话」（工作器卡片）：init 帧 session_id 提取（claude/qoder-cn）与
-// opencode 的 --title 反查。
+// 「查看 CLI 会话」（工作器卡片）：结构化事件 session id 提取（claude/qoder-cn 的
+// init 帧、opencode/loomy 的 sessionID）与 opencode 的 --title 终态兜底反查。
 import {
   extractClaudeSessionId,
   findOpencodeSessionByTitle,
@@ -282,7 +282,8 @@ export async function POST(req: Request) {
     : dispatchLabel || `${kind} ${input}`;
   let endRecorded = false;
   // 「查看 CLI 会话」：本次 run 的 CLI 会话 id。claude 系（claude/qoder-cn）在
-  // runPipeline 的 init 帧解析时写入；opencode 在终态后凭 --title 异步反查写入。
+  // runPipeline 的 init 帧解析时写入；opencode（含 loomy）在结构化事件首帧的
+  // sessionID 解析时写入（终态 --title 反查保留为兜底）。
   // holder 跨函数边界：runPipeline 是独立函数（写），recordEnd 读它落台账。
   // 缺失 = 引擎没给，卡片按钮不渲染。
   const sessionRef: { current?: string } = {};
@@ -357,19 +358,22 @@ export async function POST(req: Request) {
         ...blacklistGateLedgerFields(blacklistGate),
         steps: steps.length ? steps : undefined,
       });
-      // opencode（含经它运行的 loomy）：stdout 无会话 id，终态后凭派发时埋的
-      // --title 反查，原地补进台账行（绝不追加第二行同 id 记录——读取端按首行
-      // 权威处理，重复行会让 ledger-only 卡重复出现）并补发一次 session 事件。
+      // opencode（含经它运行的 loomy）：会话 id 正常由结构化事件的顶层 sessionID
+      // 在运行中捕获（见 processParsedLine）。这里只在没捕获到时凭派发时埋的
+      // --title 终态反查兜底，原地补进台账行（绝不追加第二行同 id 记录——读取端
+      // 按首行权威处理，重复行会让 ledger-only 卡重复出现）并补发一次 session 事件。
       // 失败（未登录/无该子命令/超时）按无会话处理：台账行没有 sessionId，按钮
       // 不显示，不重试。
       if (usesOpencodeSessions(cliId)) {
-        void findOpencodeSessionByTitle({ binPath, title: opencodeRunTitle(runId) })
-          .then((found) => {
-            if (!found) return;
-            publish(runId, { type: "session", sessionId: found });
-            updateRunRecord(careerOpsRoot(), runId, { sessionId: found });
-          })
-          .catch(() => {});
+        if (!sessionRef.current) {
+          void findOpencodeSessionByTitle({ binPath, title: opencodeRunTitle(runId) })
+            .then((found) => {
+              if (!found) return;
+              publish(runId, { type: "session", sessionId: found });
+              updateRunRecord(careerOpsRoot(), runId, { sessionId: found });
+            })
+            .catch(() => {});
+        }
       }
     } catch (e) {
       console.error("[run-ledger] append failed:", e instanceof Error ? e.message : e);
@@ -610,10 +614,10 @@ async function runPipeline({
   // （实测 2026-11-09：无 --session-id 的 run 在 ~/.claude/projects 无 jsonl，
   // --resume 报 No conversation found）。显式指定服务端生成的 uuid 后会话落盘、
   // 终态后的 init 帧 session_id 与之一致，交互终端凭它 --resume / -r 恢复。
-  // opencode（含经它运行的 loomy）走另一条路：stdout 纯文本（无 init 帧），
-  // 埋 `--title career-ops-<runId>` 供终态后 `session list` 反查——只改 argv，
-  // 不碰 stdout 契约；标题也落在 opencode 自己的会话列表里，用户在 TUI 里同样
-  // 可辨认。
+  // opencode（含经它运行的 loomy）走另一条路：结构化事件顶层自带 sessionID
+  // （运行中即可捕获），同时埋 `--title career-ops-<runId>` 供无事件/老版本时
+  // 终态 `session list` 反查兜底；标题也落在 opencode 自己的会话列表里，用户在
+  // TUI 里同样可辨认。
   let dispatchArgs = args;
   if (usesOpencodeSessions(cliId)) {
     dispatchArgs = [...args, "--title", opencodeRunTitle(runId)];
@@ -945,8 +949,9 @@ async function runPipeline({
     // it carries.
     const processParsedLine = (line: string) => {
       if (!spec.parseEvent) return;
-      // 会话 id 先于事件解析：init 帧每 run 只有一帧，提取到就定值并即时广播，
-      // 让本页签的卡片在终态前就带上 sessionId（终态才显示按钮，此处只是备好）。
+      // 会话 id 先于事件解析：claude 系的 init 帧每 run 只有一帧，opencode 系的
+      // sessionID 每行事件都重复出现；提取到就定值并即时广播（只在变化时发一次），
+      // 让本页签的卡片在终态前就带上 sessionId。
       const sid = extractClaudeSessionId(line);
       if (sid && sessionRef.current !== sid) {
         sessionRef.current = sid;

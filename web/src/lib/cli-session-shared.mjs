@@ -41,9 +41,10 @@ export function canResumeSession(cliId) {
 }
 
 /**
- * 该引擎是否走 opencode 的会话机制：会话 id 靠派发时埋的 `--title` 在终态后
- * `session list` 反查（运行中则凭 runId 现场反查），不走 claude 系的
- * `--session-id` / init 帧。loomy 经 opencode 运行，同样适用。
+ * 该引擎是否走 opencode 的会话机制：派发时埋 `--title career-ops-<runId>`，
+ * 会话 id 优先从 `--format json` 事件的顶层 `sessionID` 即时捕获（运行中即可得），
+ * 终态后/运行中兜底凭标题 `session list` 反查；不走 claude 系的 `--session-id`。
+ * loomy 经 opencode 运行，同样适用。
  */
 export function usesOpencodeSessions(cliId) {
   return cliId === "opencode" || cliId === "loomy";
@@ -80,8 +81,9 @@ export function sessionResumeArgv(cliId, binPath, sessionId) {
  * 纯逻辑放这里而不是组件里，好让 node --test 直接覆盖（组件里只剩委托）。
  *
  * - 排队中永不给：进程都没起，没有会话可恢复。
- * - 有 sessionId（claude/qoder-cn 的 init 帧、终态 opencode/loomy 的反查结果）→ 给。
- * - 运行中的 opencode/loomy 卡还没有 sessionId（它要等终态才 `session list` 反查），
+ * - 有 sessionId（claude/qoder-cn 的 init 帧、opencode/loomy 结构化事件的
+ *   sessionID 或终态反查结果）→ 给。
+ * - 运行中的 opencode/loomy 卡还没拿到 sessionId（首个事件尚未到达的瞬间），
  *   但派发时已埋 `--title career-ops-<runId>`，服务端可凭 runId 现场解析，
  *   所以只要有 runId 也给。其余引擎运行中缺 id 一律不给：那是 init 帧还没到，
  *   给了也点不开。
@@ -98,9 +100,11 @@ export function canViewSession(job) {
 }
 
 /**
- * 从 claude 系 stream-json 的 `system/init` 帧提取 session_id。
- * 非 JSON、其他帧、缺字段、格式不合法一律 null——调用方拿 null 就当「无会话」，
- * 不重试、不猜（同一 run 只有一帧 init，提取不到就是引擎没给）。
+ * 从结构化事件行提取会话 id：claude 系（claude/qoder-cn/codebuddy）看
+ * `system/init` 帧的 `session_id`；opencode（含 loomy）每条事件顶层都带
+ * `sessionID`（首帧 step_start 即可拿到，运行中就能广播）。
+ * 非 JSON、缺字段、格式不合法一律 null——调用方拿 null 就当「无会话」，
+ * 不重试、不猜。
  * @param {string} line - 子进程 stdout 的一行
  * @returns {string | null}
  */
@@ -112,9 +116,10 @@ export function extractClaudeSessionId(line) {
     return null;
   }
   if (!ev || typeof ev !== "object") return null;
-  if (ev.type !== "system" || ev.subtype !== "init") return null;
-  const id = ev.session_id;
-  return isValidSessionId(id) ? id : null;
+  if (ev.type === "system" && ev.subtype === "init") {
+    return isValidSessionId(ev.session_id) ? ev.session_id : null;
+  }
+  return isValidSessionId(ev.sessionID) ? ev.sessionID : null;
 }
 
 /** opencode 派发时埋的会话标题前缀；反查凭完整标题精确匹配。 */
