@@ -207,8 +207,17 @@ export function extractArchetypes(profile) {
 export const ARCHETYPE_FIT_VALUES = ["primary", "secondary", "adjacent"];
 
 /**
- * 把提交的原型条目归一成 {name, level, fit} 三元组：字符串条目（旧调用方）
- * 等价 {name}；对象条目取 name/level/fit 的字符串形态，缺失记空串。
+ * 职业画像等级的 UI 下拉预设（固定六项：不指定用空串表示，其余五项见下）。
+ * 服务端仍接受任意非空 level 文本（手编 profile.yml 的既有形态不受限）；
+ * 预设只约束网页下拉，且用户已确认不做旧值追加——加载时预设外的值显示为
+ * 「不指定」。存储值固定用中文，en/zh 只影响选项显示文案。
+ */
+export const ARCHETYPE_LEVEL_VALUES = ["初级", "中级", "高级", "资深", "专家"];
+
+/**
+ * 把提交的画像条目归一成 {name, level, fit}：字符串条目（旧调用方）等价
+ * {name}；对象条目取 name/level/fit 的字符串形态。level 用 null 区分「字段
+ * 缺失」（沿用旧值）与「显式空串」（清空旧值，对应 UI 的「不指定」）。
  * 空 name 由调用方丢弃——这里只做归一，不做取舍，永不 throw。
  */
 function normalizeArchetypeEntry(entry) {
@@ -217,11 +226,11 @@ function normalizeArchetypeEntry(entry) {
     const name = typeof n === "string" ? n.trim() : n == null ? "" : String(n).trim();
     return {
       name,
-      level: typeof entry.level === "string" ? entry.level.trim() : "",
+      level: typeof entry.level === "string" ? entry.level.trim() : null,
       fit: typeof entry.fit === "string" ? entry.fit.trim() : "",
     };
   }
-  return { name: String(entry ?? "").trim(), level: "", fit: "" };
+  return { name: String(entry ?? "").trim(), level: null, fit: "" };
 }
 
 /**
@@ -230,8 +239,9 @@ function normalizeArchetypeEntry(entry) {
  * entries; a name that still exists keeps its WHOLE old entry object as the
  * base (level/fit/unknown keys survive untouched), then the submission's
  * EXPLICIT fields override: a valid-enum `fit` replaces the disk fit, a
- * non-blank `level` replaces the disk level. A missing/invalid fit and a
- * blank/missing level keep the disk values (new names default to
+ * non-blank `level` replaces the disk level, and an EXPLICIT blank `level`
+ * removes it (UI's「不指定」); a missing `level`, a missing/invalid fit keep
+ * the disk values (new names default to
  * `fit: "primary"` with no level — that nuance stays hand-editable in
  * profile.yml). Entries may be bare name strings (legacy) or `{name, level?,
  * fit?}` objects. Names are trimmed, blank items dropped, duplicates deduped
@@ -274,7 +284,11 @@ export function reconcileArchetypes(existing, entries) {
     // 提交显式覆盖（ADR-0092）：UI 显示什么就存什么，未暴露的键原样保留。
     const next = { ...old };
     if (ARCHETYPE_FIT_VALUES.includes(fit)) next.fit = fit;
-    if (level) next.level = level;
+    // level 为 null = 提交里没带该字段，沿用旧值；空串 = 显式清空（「不指定」）。
+    if (level !== null) {
+      if (level) next.level = level;
+      else delete next.level;
+    }
     return next;
   });
 }

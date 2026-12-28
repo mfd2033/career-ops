@@ -80,6 +80,19 @@ test("reconcile：缺失/空白 level 与 fit 沿用磁盘旧值，未知键保�
   assert.deepEqual(out, [{ name: "技术经理", level: "资深", fit: "secondary", source: "手工" }]);
 });
 
+// 等级下拉的「不指定」会提交显式空串：必须真的清掉磁盘旧 level（此前空串与
+// 缺失同义，选「不指定」保存后会悄悄保留旧值）；缺失字段仍按未提供沿用旧值。
+test("reconcile：显式空 level 清空旧等级，缺失 level 仍沿用旧值", () => {
+  const existing = [{ name: "技术经理", level: "资深", fit: "secondary", source: "手工" }];
+  assert.deepEqual(reconcileArchetypes(existing, [{ name: "技术经理", level: "", fit: "secondary" }]), [
+    { name: "技术经理", fit: "secondary", source: "手工" },
+  ]);
+  assert.deepEqual(reconcileArchetypes(existing, [{ name: "技术经理", level: "   " }]), [
+    { name: "技术经理", fit: "secondary", source: "手工" },
+  ]);
+  assert.deepEqual(reconcileArchetypes(existing, [{ name: "技术经理" }]), existing);
+});
+
 test("reconcile：非法 fit（枚举外）按未提供处理——旧名字沿用磁盘值，新名字缺省 primary", () => {
   const out = reconcileArchetypes(EXISTING, [
     { name: "软件项目经理", fit: "stretch" },
