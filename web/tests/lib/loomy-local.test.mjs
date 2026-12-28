@@ -18,6 +18,7 @@ import {
   parseLoomyCredential,
   parseLoomyProfile,
   parseLoomySessionInput,
+  parseLoomyUserDataDirs,
   pickLoomyChatModels,
   readLoomyLocalAccount,
   resetLoomyLocalCache,
@@ -33,14 +34,17 @@ function encryptV10(masterKey, plain) {
   return Buffer.concat([Buffer.from("v10", "latin1"), nonce, body, cipher.getAuthTag()]);
 }
 
-function seedLoomy2x(home, masterKey, credentialObj, profileObj) {
-  const dir = join(home, ".loomy");
+function seedLoomyDir(dir, masterKey, credentialObj, profileObj) {
   mkdirSync(join(dir, "Cache", "official-models"), { recursive: true });
   mkdirSync(join(dir, "Cache", "auth"), { recursive: true });
   const enc = Buffer.concat([Buffer.from("DPAPI", "latin1"), Buffer.from("wrapped-master-key")]);
   writeFileSync(join(dir, "Local State"), JSON.stringify({ os_crypt: { encrypted_key: enc.toString("base64") } }), "utf8");
   writeFileSync(join(dir, "Cache", "official-models", "session.enc"), encryptV10(masterKey, JSON.stringify(credentialObj)));
   if (profileObj) writeFileSync(join(dir, "Cache", "auth", "profile.json"), JSON.stringify(profileObj), "utf8");
+}
+
+function seedLoomy2x(home, masterKey, credentialObj, profileObj) {
+  seedLoomyDir(join(home, ".loomy"), masterKey, credentialObj, profileObj);
 }
 
 test("maskPhone：保留前 3 后 4，已打码或非手机号原样返回", () => {
@@ -189,6 +193,70 @@ test("readLoomyLocalAccount：2.x 缺失时回落旧版 auth-session.json", () =
     resetLoomyLocalCache();
     rmSync(home, { recursive: true, force: true });
     rmSync(appData, { recursive: true, force: true });
+  }
+});
+
+test("parseLoomyUserDataDirs：从运行进程命令行抽 --user-data-dir 并去重", () => {
+  const lines = [
+    'Loomy.exe --type=renderer --user-data-dir="F:\\Temp\\loomy-package-qa-2" --lang=zh-CN',
+    "Loomy.exe --user-data-dir=F:\\Temp\\other --type=gpu",
+    'Loomy.exe --type=renderer --user-data-dir="F:\\Temp\\loomy-package-qa-2"',
+    "Loomy.exe --package-validation",
+    "",
+  ];
+  assert.deepEqual(parseLoomyUserDataDirs(lines), ["F:\\Temp\\loomy-package-qa-2", "F:\\Temp\\other"]);
+  assert.deepEqual(parseLoomyUserDataDirs(null), []);
+});
+
+test("readLoomyLocalAccount：优先读运行中 Loomy 指定的数据目录，缺失时回落默认目录", () => {
+  const home = mkdtempSync(join(tmpdir(), "loomy-home-"));
+  const custom = mkdtempSync(join(tmpdir(), "loomy-qa-"));
+  try {
+    resetLoomyLocalCache();
+    const masterKey = crypto.randomBytes(32);
+    const customSession = "b".repeat(32);
+    const dpapi = () => masterKey;
+    // 默认目录只有旧账号
+    seedLoomy2x(
+      home,
+      masterKey,
+      { account: { userId: "u-default" }, value: { userId: "u-default", session: SESSION } },
+      { account: { userId: "u-default" }, identity: { maskedPhone: "159****0753" }, profile: { nickname: "旧账号" } },
+    );
+    // 运行中实例的自定义目录是新账号
+    seedLoomyDir(
+      custom,
+      masterKey,
+      { account: { userId: "u-custom" }, value: { userId: "u-custom", session: customSession } },
+      { account: { userId: "u-custom" }, identity: { maskedPhone: "156****6215" }, profile: { nickname: "NK8146215" } },
+    );
+    const fromCustom = readLoomyLocalAccount({
+      home,
+      dataDirs: [custom, join(home, ".loomy")],
+      dpapi,
+      useCache: false,
+    });
+    assert.equal(fromCustom.userId, "u-custom");
+    assert.equal(fromCustom.session, customSession);
+    assert.equal(fromCustom.maskedPhone, "156****6215");
+    assert.equal(fromCustom.nickname, "NK8146215");
+    // 自定义目录不可用（未登录/文件缺失）时回落默认目录
+    const empty = mkdtempSync(join(tmpdir(), "loomy-empty-"));
+    try {
+      const fallback = readLoomyLocalAccount({
+        home,
+        dataDirs: [empty, join(home, ".loomy")],
+        dpapi,
+        useCache: false,
+      });
+      assert.equal(fallback.userId, "u-default");
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  } finally {
+    resetLoomyLocalCache();
+    rmSync(home, { recursive: true, force: true });
+    rmSync(custom, { recursive: true, force: true });
   }
 });
 

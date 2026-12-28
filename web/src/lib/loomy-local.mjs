@@ -8,6 +8,8 @@
 //   3. 明文是 JSON：{ version, account:{userId, serviceUrl}, checkedAt,
 //      value:{ userId, session(32 位十六进制), baseUrl, expiresAt } }；
 //   4. 昵称 / 打码手机号取自 ~/.loomy/Cache/auth/profile.json（账号匹配时）。
+//   5. 运行中的 Loomy 可能用 --user-data-dir 指定了别的数据目录（例如切换账号
+//      或包验证实例），优先读运行中进程的目录，找不到再回落 ~/.loomy。
 // 旧版（0.9.x）兜底：%APPDATA%/loomy/auth-session.json（明文 {session, userid, phone}）。
 //
 // 只读、永不抛：本机没装 Loomy / 未登录 / 非 Windows 一律返回 null。
@@ -220,69 +222,135 @@ function readLegacyAccount(home) {
 }
 
 let localCache = null;
+/** 运行中 Loomy 数据目录的短缓存（进程命令行查询要起 PowerShell，不能每次 GET 都查）。 */
+let runningDirsCache = { at: 0, dirs: [] };
+const RUNNING_DIRS_TTL_MS = 10_000;
+
+/** 从命令行里抽 --user-data-dir（带引号或不带引号），按出现顺序去重。 */
+export function parseLoomyUserDataDirs(commandLines) {
+  const dirs = [];
+  const re = /--user-data-dir=(?:"([^"]+)"|'([^']+)'|([^\s"]+))/g;
+  for (const line of Array.isArray(commandLines) ? commandLines : []) {
+    const text = String(line || "");
+    re.lastIndex = 0;
+    let match;
+    while ((match = re.exec(text))) {
+      const dir = str(match[1] || match[2] || match[3]);
+      if (dir && !dirs.includes(dir)) dirs.push(dir);
+    }
+  }
+  return dirs;
+}
+
+/** 查询运行中的 Loomy.exe 进程，返回它们的 --user-data-dir 列表（非 Windows 返回空）。 */
+function readRunningLoomyDirs() {
+  if (process.platform !== "win32") return [];
+  try {
+    const out = execFileSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_Process -Filter \"Name='Loomy.exe'\" | ForEach-Object { $_.CommandLine }",
+      ],
+      { encoding: "utf8", timeout: 8_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    return parseLoomyUserDataDirs(String(out || "").split(/\r?\n/));
+  } catch {
+    return [];
+  }
+}
+
+function runningLoomyDataDirs() {
+  const now = Date.now();
+  if (now - runningDirsCache.at < RUNNING_DIRS_TTL_MS) return runningDirsCache.dirs;
+  const dirs = readRunningLoomyDirs();
+  runningDirsCache = { at: now, dirs };
+  return dirs;
+}
+
+/** 本机 Loomy 数据目录候选：运行中的自定义目录优先，其次默认 ~/.loomy。 */
+function candidateLoomyDirs(opts) {
+  if (Array.isArray(opts.dataDirs)) return opts.dataDirs.map((d) => String(d)).filter(Boolean);
+  const home = opts.home || os.homedir();
+  const defaultDir = path.join(home, ".loomy");
+  // 显式传入 home 是测试/自定义隔离路径：不探测本机进程，避免串到真实账号。
+  if (opts.home || opts.discover === false) return [defaultDir];
+  const dirs = [];
+  for (const d of [...runningLoomyDataDirs(), defaultDir]) {
+    if (d && !dirs.includes(d)) dirs.push(d);
+  }
+  return dirs;
+}
+
+function loomyFiles(dir) {
+  return {
+    state: path.join(dir, "Local State"),
+    credential: path.join(dir, "Cache", "official-models", "session.enc"),
+    profile: path.join(dir, "Cache", "auth", "profile.json"),
+  };
+}
+
+function loomyDirSignature(dir) {
+  const files = loomyFiles(dir);
+  try {
+    return Object.values(files)
+      .map((f) => {
+        const s = fs.statSync(f);
+        return `${f}:${s.mtimeMs}:${s.size}`;
+      })
+      .join("|");
+  } catch {
+    return `${dir}:missing`;
+  }
+}
 
 /** 清空本机账号缓存（测试与手动重读用）。 */
 export function resetLoomyLocalCache() {
   localCache = null;
+  runningDirsCache = { at: 0, dirs: [] };
 }
 
 /**
  * 读取本机 Loomy 已登录账号。返回 { userId, session, baseUrl, expiresAt,
- * nickname, maskedPhone } 或 null。结果按文件 mtime/size 缓存，避免每次 GET
- * 都起一个 PowerShell。
+ * nickname, maskedPhone } 或 null。结果按数据目录与文件 mtime/size 缓存，
+ * 避免每次 GET 都起一个 PowerShell。
  *
- * @param {{ home?: string, dpapi?: (buf: Buffer) => Buffer | null, useCache?: boolean }} [opts]
+ * @param {{ home?: string, dataDirs?: string[], discover?: boolean, dpapi?: (buf: Buffer) => Buffer | null, useCache?: boolean }} [opts]
  */
 export function readLoomyLocalAccount(opts = {}) {
   const home = opts.home || os.homedir();
   const useCache = opts.useCache !== false;
-  const loomyDir = path.join(home, ".loomy");
-  const files = {
-    state: path.join(loomyDir, "Local State"),
-    credential: path.join(loomyDir, "Cache", "official-models", "session.enc"),
-    profile: path.join(loomyDir, "Cache", "auth", "profile.json"),
-  };
-  const sig = (() => {
-    try {
-      return Object.values(files)
-        .map((f) => {
-          const s = fs.statSync(f);
-          return `${f}:${s.mtimeMs}:${s.size}`;
-        })
-        .join("|");
-    } catch {
-      return "";
-    }
-  })();
+  const dirs = candidateLoomyDirs(opts);
+  const sig = dirs.map(loomyDirSignature).join("||");
   if (useCache && localCache && localCache.sig === sig) return localCache.account;
-  if (useCache && !sig) {
-    // 2.x 文件不全时仍可能命中旧版 auth-session.json：不缓存空签名。
-  }
   let account = null;
-  try {
-    const has2x = fs.existsSync(files.state) && fs.existsSync(files.credential);
-    if (has2x) {
+  for (const dir of dirs) {
+    try {
+      const files = loomyFiles(dir);
+      const has2x = fs.existsSync(files.state) && fs.existsSync(files.credential);
+      if (!has2x) continue;
       const dpapi = opts.dpapi || dpapiUnprotect;
-      const masterKey = readMasterKey(loomyDir, dpapi);
-      if (masterKey) {
-        const blob = fs.readFileSync(files.credential);
-        const plain = decryptLoomyV10(masterKey, blob);
-        const cred = plain ? parseLoomyCredential(plain) : null;
-        if (cred) {
-          let profile = { nickname: "", maskedPhone: "" };
-          try {
-            profile = parseLoomyProfile(fs.readFileSync(files.profile, "utf8"), cred.userId);
-          } catch {
-            /* profile.json 可能尚未生成 */
-          }
-          account = { ...cred, ...profile };
-        }
+      const masterKey = readMasterKey(dir, dpapi);
+      if (!masterKey) continue;
+      const blob = fs.readFileSync(files.credential);
+      const plain = decryptLoomyV10(masterKey, blob);
+      const cred = plain ? parseLoomyCredential(plain) : null;
+      if (!cred) continue;
+      let profile = { nickname: "", maskedPhone: "" };
+      try {
+        profile = parseLoomyProfile(fs.readFileSync(files.profile, "utf8"), cred.userId);
+      } catch {
+        /* profile.json 可能尚未生成 */
       }
+      account = { ...cred, ...profile };
+      break;
+    } catch {
+      /* 该目录不可读/解密失败：继续试下一个候选目录 */
     }
-    if (!account) account = readLegacyAccount(home);
-  } catch {
-    account = null;
   }
+  if (!account) account = readLegacyAccount(home);
   if (useCache) localCache = { sig, account };
   return account;
 }
