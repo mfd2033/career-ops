@@ -23,8 +23,8 @@ const TICK_MS = 30_000;
  * 管道页/报告详情页常驻的「投递时机」条（Kaneo CO-44 / ADR-0085）。
  *
  * `platforms` 传了值就只看这几个平台——报告详情页据此传该报告来源平台（
- * BOSS直聘 → ["boss"]），不再拿三平台的平均口径去套一份猎聘的职位；
- * 传空数组（来源不在三平台）时只说「没有已知规律」，不编。不传 = 全平台，
+ * BOSS直聘 → ["boss"]），不再拿全平台的平均口径去套一份猎聘的职位；
+ * 传空数组（来源不在四平台）时只说「没有已知规律」，不编。不传 = 全平台，
  * 即列表页的「今天该投哪些」视角。
  *
  * 时钟只在浏览器里算：服务端首帧渲染同高占位，避免 hydration 文案不一致，
@@ -33,8 +33,8 @@ const TICK_MS = 30_000;
 export function DeliveryTimeHint({ platforms }: { platforms?: string[] }) {
   const { t } = useI18n();
   const [now, setNow] = useState<Date | null>(null);
-  // 矩阵弹窗只在管道页（三平台视角）挂：传了 platforms 的报告详情页是单平台看
-  // 职位的视角，没有「三平台横向比」的需求。打开时把当时的 now 传进去，弹窗
+  // 矩阵弹窗只在管道页（全平台视角）挂：传了 platforms 的报告详情页是单平台看
+  // 职位的视角，没有「全平台横向比」的需求。打开时把当时的 now 传进去，弹窗
   // 「今天那一组 / 现在那一行」的高亮与常驻条同一时刻，不各自取表。
   const [matrixOpen, setMatrixOpen] = useState(false);
 
@@ -79,7 +79,7 @@ export function DeliveryTimeHint({ platforms }: { platforms?: string[] }) {
             </span>
 
             {summary.platforms.length === 0 ? (
-              // 来源不在三平台（ATS/公司官网/拉勾…）：如实说没有规律，
+              // 来源不在四平台（ATS/公司官网/拉勾…）：如实说没有规律，
               // 不拿别家的时段套上去。
               <span className="text-faint">{t("delivery.noSource")}</span>
             ) : singlePlatform ? (
@@ -91,7 +91,7 @@ export function DeliveryTimeHint({ platforms }: { platforms?: string[] }) {
                 <Badge tone={ACTION_TONE[summary.action]}>{t(`delivery.verdict.${summary.action}`)}</Badge>
               </>
             ) : (
-              // 多平台（列表页）：「今天该投哪些」的批量视角，三平台并列 + 下一段黄金。
+              // 多平台（列表页）：「今天该投哪些」的批量视角，四平台并列 + 下一段黄金。
               <>
                 <Badge tone={ACTION_TONE[summary.action]}>{t(`delivery.verdict.${summary.action}`)}</Badge>
 
@@ -133,7 +133,7 @@ export function DeliveryTimeHint({ platforms }: { platforms?: string[] }) {
         )}
       </div>
 
-      {/* 三平台矩阵弹窗：只在管道页（不传 platforms）挂，单平台详情页不出现。 */}
+      {/* 全平台矩阵弹窗：只在管道页（不传 platforms）挂，单平台详情页不出现。 */}
       {matrixOpen && now && !platforms && (
         <DeliveryMatrixDialog now={now} onClose={() => setMatrixOpen(false)} />
       )}

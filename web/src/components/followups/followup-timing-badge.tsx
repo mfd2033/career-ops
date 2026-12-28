@@ -19,7 +19,7 @@ const TICK_MS = 30_000;
  * 消息的黄金时段结论。与投递时机共用同一引擎（delivery-window.mjs）、同一套
  * 等级配色（LEVEL_TONE）与同一批文案键（delivery.*），不建第二份口径。
  *
- * postingUrl 缺失或来源不在三平台（ATS/公司官网/拉勾…）→ muted「—」加悬停
+ * postingUrl 缺失或来源不在四平台（ATS/公司官网/拉勾…）→ muted「—」加悬停
  * 说明，不静默消失（ADR-0085 的诚实降级原则）。SSR 首帧 now=null 走同一个
  * 「—」占位，行高不跳动。
  */

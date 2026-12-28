@@ -599,7 +599,7 @@ export function ReportView({
 
         {/* 投递时机（ADR-0085）：紧贴操作区下方——看过分数/建议就决定要不要投，
             时机信息就在决策点旁边。只看「这一份从哪个平台来的」：猎聘的职位
-            不会拿 Boss 的晚间时段来建议；来源不在三平台（ATS/官网…）时
+            不会拿 Boss 的晚间时段来建议；来源不在四平台（ATS/官网…）时
             如实说没有规律。跳过/放弃/拒绝（已做过决定）不渲染这一条。 */}
         {!deliveryHintHidden && (
           <DeliveryTimeHint platforms={deliveryPlatform ? [deliveryPlatform] : []} />

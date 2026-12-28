@@ -1,15 +1,16 @@
 // 投递时机（Kaneo CO-44 / ADR-0085）——把《投简历黄金时间指南-20261010》里
-// Boss直聘 / 猎聘 / 智联招聘 的时段矩阵做成一枚纯函数：给定「现在是几点」，
+// Boss直聘 / 猎聘 / 智联招聘 / 前程无忧 的时段矩阵做成一枚纯函数：给定「现在是几点」，
 // 回答「现在能不能投、投哪个平台、下一段黄金窗口在什么时候」。
 //
 // 三条口径说明：
 // 1. 矩阵是「时段 × 日型 → 等级」的查表，等级只有三值 best / ok / avoid；
 //    引擎不产出任何人类文案，文案全部走 i18n（clusters/delivery.ts）。
 // 2. 时间取 `Date` 的本地字段——本产品是本地优先单机应用，服务端与浏览器同机。
-// 3. 猎聘与智联共用一套矩阵：指南第三节原文即「规律一致，共用一张」。
+// 3. 猎聘与智联共用一套矩阵：指南第三节原文即「规律一致，共用一张」；
+//    前程无忧单列一张（见 51JOB_WINDOWS 的注释）。
 
-/** 平台 id，顺序即 UI 展示顺序。 */
-export const PLATFORMS = ["boss", "liepin", "zhaopin"];
+/** 平台 id，顺序即 UI 展示顺序（与 source-label.mjs 的 sourcePlatform 返回值一致）。 */
+export const PLATFORMS = ["boss", "liepin", "zhaopin", "51job"];
 
 /** 时段等级，从好到差。 */
 export const LEVELS = ["best", "ok", "avoid"];
@@ -48,10 +49,27 @@ const OUTBOUND_WINDOWS = [
   { start: 1080, end: 1440, levels: ["avoid", "avoid", "avoid", "avoid"] }, // 18:00–24:00
 ];
 
+// 数据来源：指南「信息来源」里前程无忧的口径——「9–11 点、14–16 点为 HR 集中
+// 处理简历时段，周三为最佳投递日」。它同属传统「投递→HR筛选」模式，因此沿用
+// 猎聘/智联那张表的骨架，只按前程无忧自己的两处事实改了两点：
+// 1. 上午黄金从 09:00 起（猎聘/智联从 09:30 起），因此 09:00–09:30 周一也是「可以」；
+// 2. 「周三为最佳投递日」落在「周二~周四」这一列（周三本来就在列内，不单独拆列）。
+const FIFTYONE_WINDOWS = [
+  { start: 0, end: 480, levels: ["avoid", "avoid", "avoid", "avoid"] }, // 00:00–08:00
+  { start: 480, end: 540, levels: ["avoid", "ok", "ok", "avoid"] }, // 08:00–09:00 刚上班
+  { start: 540, end: 660, levels: ["ok", "best", "ok", "avoid"] }, // 09:00–11:00 HR 集中处理简历
+  { start: 660, end: 720, levels: ["ok", "ok", "ok", "avoid"] }, // 11:00–12:00 上午活跃
+  { start: 720, end: 840, levels: ["avoid", "avoid", "avoid", "avoid"] }, // 12:00–14:00 午休
+  { start: 840, end: 960, levels: ["ok", "best", "ok", "avoid"] }, // 14:00–16:00 HR 集中处理简历
+  { start: 960, end: 1080, levels: ["ok", "ok", "avoid", "avoid"] }, // 16:00–18:00 收尾
+  { start: 1080, end: 1440, levels: ["avoid", "avoid", "avoid", "avoid"] }, // 18:00–24:00
+];
+
 const MATRIX = {
   boss: BOSS_WINDOWS,
   liepin: OUTBOUND_WINDOWS,
   zhaopin: OUTBOUND_WINDOWS,
+  "51job": FIFTYONE_WINDOWS,
 };
 
 /** 日型（mon / midweek / fri / weekend），按本地星期几。 */
@@ -120,13 +138,14 @@ function levelAtMinute(platform, dayType, minute) {
 }
 
 /**
- * 三平台合并矩阵（弹窗用）：行 = 所给平台时段边界的并集，列 = 四个日型，
- * 每格给「每个平台在该行该日型下的等级」——这样同一时刻三平台谁黄金谁避开
+ * 全平台合并矩阵（弹窗用）：行 = 所给平台时段边界的并集，列 = 四个日型，
+ * 每格给「每个平台在该行该日型下的等级」——这样同一时刻各平台谁黄金谁避开
  * 可以在同一行横向比，不必来回切两张表。
  *
- * 三平台边界不同（Boss 09:00 切、猎聘 09:30 切），并集必然多出几行；相邻两行在
- * **所有平台 × 所有日型** 下取值完全相同时合并（例：16:00–17:00 与 17:00–18:00），
- * 免得同一串等级在表里重复铺两行。未知平台 id 一律丢弃，不虚构一列全 avoid 的平台。
+ * 平台边界不同（Boss 09:00 切、猎聘/智联 09:30 切、前程无忧 09:00 切），并集必然
+ * 多出几行；相邻两行在**所有平台 × 所有日型** 下取值完全相同时合并（例：
+ * 16:00–17:00 与 17:00–18:00），免得同一串等级在表里重复铺两行。未知平台 id
+ * 一律丢弃，不虚构一列全 avoid 的平台。
  *
  * @param {string[]} [platformIds]
  * @returns {Array<{start: number, end: number, levels: Record<string, Array<"best"|"ok"|"avoid">>}>}

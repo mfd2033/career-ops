@@ -51,8 +51,8 @@ export function minutesOfDay(date: Date): number;
 export function formatMinutes(min: number): string;
 export function windowsFor(platform: string, dayType: DayType): MatrixWindow[];
 /**
- * 三平台合并矩阵（矩阵弹窗用）：行 = 所给平台时段边界的并集，相邻两行在所有
- * 平台 × 所有日型下取值相同则合并；`platformIds` 缺省为三个平台，未知 id 丢弃。
+ * 全平台合并矩阵（矩阵弹窗用）：行 = 所给平台时段边界的并集，相邻两行在所有
+ * 平台 × 所有日型下取值相同则合并；`platformIds` 缺省为全部四个平台，未知 id 丢弃。
  */
 export function matrixRows(platformIds?: string[]): CombinedMatrixRow[];
 export function windowAt(platform: string, date: Date): MatrixWindow;

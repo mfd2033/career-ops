@@ -9,7 +9,7 @@ import type { Application, InboxJob } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
 import { RowSlot } from "@/components/row-slot";
-// 投递时机常驻条（Kaneo CO-44 / ADR-0085）：把三平台黄金时间矩阵变成页头一句建议。
+// 投递时机常驻条（Kaneo CO-44 / ADR-0085）：把四平台黄金时间矩阵变成页头一句建议。
 import { DeliveryTimeHint, LEVEL_TONE } from "@/components/delivery-time-hint";
 import { canonStatus, fmtDuration, scoreTone, statusDot, checkupTone, CANONICAL_STATES } from "@/lib/format";
 // 批量改状态的失败文案沿用单选写回的同一套映射（ADR-0036）：不猜原因，能说清就说清。
@@ -1052,7 +1052,7 @@ const TrackerRow = memo(function TrackerRow({
         {row.reportSalary?.range ? formatSalaryRange(row.reportSalary.range) : "—"}
       </td>
       {/* 投递时机列（ADR-0085 修订）：该行来源平台在当前时刻的可投结论，与页头建议条同一
-          引擎同口径；非三平台来源（拉勾/ATS/公司官网）→「—」，悬停如实说明没有规律。
+          引擎同口径；非四平台来源（拉勾/ATS/公司官网）→「—」，悬停如实说明没有规律。
           仅在「已评估」tab 渲染该列。 */}
       {showDelivery && (
         <td className="whitespace-nowrap px-4 py-3" title={deliveryTitle}>

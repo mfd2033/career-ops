@@ -82,6 +82,12 @@ Accepted (2026-10-20)
   - 影响面：`web/src/components/delivery-time-hint.tsx`。组件两处挂载（管道页页头、报告详情页操作区）共用，详情页内容更短，收窄后同样按内容宽度收住。
   - 已知边界：条右缘不再与页头搜索框右缘对齐，宽屏下左侧是紧凑信息块、右侧留底色。原型对照见 `.scratch/proto/delivery-hint-align.html`（一次性，不进版本控制）。
 
+- **2026-12-28 — 矩阵增加前程无忧（51job）**：指南没有单独给前程无忧的四日型表，只在「信息来源」里有一句「9–11 点、14–16 点为 HR 集中处理简历时段，周三为最佳投递日」。按这句把它当作同属传统「投递→HR 筛选」的平台，以猎聘/智联那张矩阵为底，改两处：上午黄金提前到 09:00（09:00–09:30 周一是「可以」，猎聘/智联同时间是「避开」）；「周三最佳」落在周二~周四这一列，不单独拆日型。未点名的时段跟同族口径走（工作日白天可投，午休、晚间、周末避开），没有全给成「避开」，这个口径用户看过原型后确认过。
+  - 引擎：`PLATFORMS` 加 `"51job"`，新增 `FIFTYONE_WINDOWS`；平台边界并集没变，合并后仍是 12 行。`source-label.mjs` 的 `51job.com` 第三列由 `null` 改为 `"51job"`，详情页、管道页行级列、跟进时机徽章靠 `sourcePlatform()` 自动覆盖。
+  - 弹窗：四平台 × 四日型 = 16 个子列，弹窗 `max-w-3xl` → `max-w-5xl`，表格 `min-w-[640px]` → `min-w-[900px]`；矩阵子列头用短名「前程」，平台名与页头徽章用全名「前程无忧」。
+  - 文案：`delivery.ts` 新增 `delivery.matrix.platform.51job` / `delivery.platform.51job`，`delivery.noSource` / `delivery.tooltip` / `delivery.matrix.aria` 改成四平台口径，en/zh 同序。
+  - 影响面：`web/src/lib/delivery-window.mjs`、`web/src/lib/source-label.mjs`、`web/src/lib/i18n/clusters/delivery.ts`、`web/src/components/delivery-matrix-dialog.tsx`（另更新若干注释），测试 `web/tests/lib/delivery-window.test.mjs`。
+
 ## References
 
 - 需求来源：Kaneo 任务 CO-44（工作区 Nono工作室 / 项目 CareerOps），附件《投简历黄金时间指南-20261010》

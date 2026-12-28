@@ -16,10 +16,10 @@ import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
 
 /**
- * 投递黄金时间矩阵弹窗（ADR-0085 增量）：把 BOSS直聘 / 猎聘 / 智联招聘 三个平台
- * 收进同一张表——行 = 三平台时段边界的并集，列 = 四个日型 × 三个平台子列。
+ * 投递黄金时间矩阵弹窗（ADR-0085 增量）：把 BOSS直聘 / 猎聘 / 智联招聘 / 前程无忧
+ * 四个平台收进同一张表——行 = 各平台时段边界的并集，列 = 四个日型 × 四个平台子列。
  *
- * 为什么合成一张表：三个平台的规律要在同一时刻横向比较（周二 10:00 是 Boss 黄金
+ * 为什么合成一张表：四个平台的规律要在同一时刻横向比较（周二 10:00 是 Boss 黄金
  * 而猎聘只是「可以」），分成两张表就得来回对时间。行数据全部来自
  * `delivery-window.mjs` 的 `matrixRows()`，弹窗只负责摆放，不含第二套口径与文案。
  *
@@ -52,7 +52,7 @@ export function DeliveryMatrixDialog({ now, onClose }: { now: Date; onClose: () 
         role="dialog"
         aria-modal="true"
         aria-label={t("delivery.matrix.aria")}
-        className="max-h-[calc(100dvh-2rem)] w-full max-w-3xl overflow-y-auto rounded-2xl border border-border bg-surface p-5 shadow-xl"
+        className="max-h-[calc(100dvh-2rem)] w-full max-w-5xl overflow-y-auto rounded-2xl border border-border bg-surface p-5 shadow-xl"
       >
         <div className="flex items-start justify-between gap-4">
           <h2 className="font-display text-lg">{t("delivery.matrix.title")}</h2>
@@ -66,9 +66,10 @@ export function DeliveryMatrixDialog({ now, onClose }: { now: Date; onClose: () 
           </button>
         </div>
 
-        {/* 窄屏整体横滑：时段列与今天那一组仍要能同屏对齐比较，所以不拆表。 */}
+        {/* 窄屏整体横滑：时段列与今天那一组仍要能同屏对齐比较，所以不拆表。
+            四平台 × 四日型 = 16 个子列，桌面端也要给到 900px 才不挤成换行。 */}
         <div className="mt-3 overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-[11px]">
+          <table className="w-full min-w-[900px] border-collapse text-[11px]">
             <thead>
               <tr>
                 <th

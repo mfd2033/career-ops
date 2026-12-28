@@ -6,16 +6,16 @@
 // BROWSER_LABEL / ATS_LABEL（扫描来源 ID → label）是两套正交映射，
 // 各自独立，避免耦合。
 //
-// 第三列是「投递时机」平台 id（ADR-0085）：只有 Boss直聘 / 猎聘 / 智联 有
-// 时段矩阵，其余来源（拉勾、ATS、公司官网）为 null——报告详情页据此判断
-// 该不该给这条建议，而不是拿三平台的平均值套在别处。
+// 第三列是「投递时机」平台 id（ADR-0085）：Boss直聘 / 猎聘 / 智联 / 前程无忧
+// 有各自的时段矩阵，其余来源（拉勾、ATS、公司官网）为 null——报告详情页据此判断
+// 该不该给这条建议，而不是拿别家的口径套在未知来源上。
 
 /** 已知平台域名后缀 → [展示标签, 投递时机平台 id（无矩阵为 null）]。按特异性降序、无交叉重叠。 */
 const HOST_LABELS = [
   ["zhipin.com", "BOSS直聘", "boss"],
   ["liepin.com", "猎聘", "liepin"],
   ["zhaopin.com", "智联招聘", "zhaopin"],
-  ["51job.com", "前程无忧", null],
+  ["51job.com", "前程无忧", "51job"],
   ["lagou.com", "拉勾", null],
   ["greenhouse.io", "Greenhouse", null],
   ["lever.co", "Lever", null],
@@ -68,12 +68,12 @@ export function sourceLabel(url) {
 /**
  * 将职位 URL 解析为「投递时机」平台 id（ADR-0085）。
  *
- * - Boss直聘 → "boss"；猎聘 → "liepin"；智联招聘 → "zhaopin"
+ * - Boss直聘 → "boss"；猎聘 → "liepin"；智联招聘 → "zhaopin"；前程无忧 → "51job"
  * - 其余已知来源（拉勾、ATS…）与未知域名 → null：这些来源没有时段矩阵，
  *   调用方应据此隐藏建议或明说「该来源没有已知规律」，而不是套用别家的口径。
  *
  * @param {string | null | undefined} url 职位原始 URL
- * @returns {"boss" | "liepin" | "zhaopin" | null}
+ * @returns {"boss" | "liepin" | "zhaopin" | "51job" | null}
  */
 export function sourcePlatform(url) {
   const entry = knownHost(url);

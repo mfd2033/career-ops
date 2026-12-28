@@ -22,15 +22,15 @@ export const en: Dict = {
   "delivery.clock": "{weekday} {time}",
   // 单平台（报告详情页）额外一行：当前时段几点到几点，回答「还能投多久」。
   "delivery.windowNow": "current window {start}–{end}",
-  // 报告来源不在这三个平台（ATS/公司官网…）时如实说没有规律，不套用别家口径。
-  "delivery.noSource": "No known delivery-time pattern for this posting's source",
+  // 报告来源不在这些平台（ATS/公司官网…）时如实说没有规律，不套用别家口径。
+  "delivery.noSource": "This posting's source is not one of BOSS Zhipin / Liepin / Zhaopin / 51job — no delivery-time pattern available",
   // 判定依据 + 数据来源：悬停 title 用，短句写清「为什么现在能投/不能投」。
-  "delivery.tooltip": "Judged from the Boss Zhipin / Liepin / Zhaopin golden-hour matrix (guide dated 2026-10-10). Boss Zhipin is chat-first, so evenings 20:00–22:00 and weekends work too; Liepin and Zhaopin are apply-then-screen, so aim for Tue–Thu 09:30–11:00 and 14:00–16:00 on workdays. The same conclusion applies to follow-up messages.",
+  "delivery.tooltip": "Judged from the Boss Zhipin / Liepin / Zhaopin / 51job golden-hour matrix (guide dated 2026-10-10). Boss Zhipin is chat-first, so evenings 20:00–22:00 and weekends work too; Liepin and Zhaopin are apply-then-screen, so aim for Tue–Thu 09:30–11:00 and 14:00–16:00 on workdays; 51job is also apply-then-screen, with HR processing resumes mainly 09:00–11:00 and 14:00–16:00, Wednesday the best day. The same conclusion applies to follow-up messages.",
 
   // ── 矩阵弹窗（delivery-matrix-dialog.tsx） ──
   "delivery.matrix.open": "Open the golden-hour matrix",
   "delivery.matrix.title": "Golden-hour matrix",
-  "delivery.matrix.aria": "Golden-hour matrix for BOSS Zhipin, Liepin and Zhaopin",
+  "delivery.matrix.aria": "Golden-hour matrix for BOSS Zhipin, Liepin, Zhaopin and 51job",
   "delivery.matrix.close": "Close",
   "delivery.matrix.colTime": "Time",
   "delivery.matrix.today": "today",
@@ -42,11 +42,13 @@ export const en: Dict = {
   "delivery.matrix.platform.boss": "Boss",
   "delivery.matrix.platform.liepin": "Liepin",
   "delivery.matrix.platform.zhaopin": "Zhaopin",
+  "delivery.matrix.platform.51job": "51job",
 
   // ── 平台名（与 source-label.mjs 的域名映射保持同一套展示名） ──
   "delivery.platform.boss": "BOSS Zhipin",
   "delivery.platform.liepin": "Liepin",
   "delivery.platform.zhaopin": "Zhaopin",
+  "delivery.platform.51job": "51job",
 
   // ── 星期（delivery.clock / delivery.when.other 用） ──
   "delivery.weekday.sun": "Sunday",
@@ -77,15 +79,15 @@ export const zh: Dict = {
   "delivery.clock": "{weekday} {time}",
   // 单平台（报告详情页）额外一行：当前时段几点到几点，回答「还能投多久」。
   "delivery.windowNow": "当前窗口 {start}–{end}",
-  // 报告来源不在这三个平台（ATS/公司官网…）时如实说没有规律，不套用别家口径。
-  "delivery.noSource": "该职位来源不在 Boss直聘/猎聘/智联，暂无投递时段规律",
+  // 报告来源不在这些平台（ATS/公司官网…）时如实说没有规律，不套用别家口径。
+  "delivery.noSource": "该职位来源不在 Boss直聘/猎聘/智联/前程无忧，暂无投递时段规律",
   // 判定依据 + 数据来源
-  "delivery.tooltip": "按 BOSS直聘/猎聘/智联 的投递黄金时间矩阵判断（指南 2026-10-10）：BOSS直聘是直聊模式，晚间 20:00–22:00 与周末同样有效；猎聘/智联是投递→筛选模式，只认工作日周二~周四 09:30–11:00、14:00–16:00。跟进消息的发送时机同此结论。",
+  "delivery.tooltip": "按 BOSS直聘/猎聘/智联/前程无忧 的投递黄金时间矩阵判断（指南 2026-10-10）：BOSS直聘是直聊模式，晚间 20:00–22:00 与周末同样有效；猎聘/智联是投递→筛选模式，只认工作日周二~周四 09:30–11:00、14:00–16:00；前程无忧同为投递→筛选模式，HR 集中在 09:00–11:00、14:00–16:00 处理简历，周三为最佳投递日。跟进消息的发送时机同此结论。",
 
   // ── 矩阵弹窗（delivery-matrix-dialog.tsx） ──
   "delivery.matrix.open": "查看投递黄金时间矩阵",
   "delivery.matrix.title": "投递黄金时间矩阵",
-  "delivery.matrix.aria": "BOSS直聘、猎聘、智联招聘投递黄金时间矩阵",
+  "delivery.matrix.aria": "BOSS直聘、猎聘、智联招聘、前程无忧投递黄金时间矩阵",
   "delivery.matrix.close": "关闭",
   "delivery.matrix.colTime": "时段",
   "delivery.matrix.today": "今天",
@@ -97,11 +99,13 @@ export const zh: Dict = {
   "delivery.matrix.platform.boss": "BOSS",
   "delivery.matrix.platform.liepin": "猎聘",
   "delivery.matrix.platform.zhaopin": "智联",
+  "delivery.matrix.platform.51job": "前程",
 
   // ── 平台名（与 source-label.mjs 的域名映射保持同一套展示名） ──
   "delivery.platform.boss": "BOSS直聘",
   "delivery.platform.liepin": "猎聘",
   "delivery.platform.zhaopin": "智联招聘",
+  "delivery.platform.51job": "前程无忧",
 
   // ── 星期 ──
   "delivery.weekday.sun": "周日",

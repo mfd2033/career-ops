@@ -675,7 +675,7 @@ function FollowupRow({
             <span className="tabular-nums">{e.silenceDays}</span>
           )}
         </td>
-        {/* 跟进时机（ADR-0102）：该行来源平台当前发跟进消息的结论；来源不在三平台 →「—」。 */}
+        {/* 跟进时机（ADR-0102）：该行来源平台当前发跟进消息的结论；来源不在四平台 →「—」。 */}
         <td className="whitespace-nowrap px-2.5 py-3">
           <FollowupTimingBadge postingUrl={e.postingUrl} />
         </td>
