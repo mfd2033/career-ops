@@ -8697,7 +8697,13 @@ try {
     [['applied', 7, null, 0], 'overdue', 'applied past applied_first → overdue'],
     [['applied', 3, null, 0], 'waiting', 'applied within window → waiting'],
     [['applied', 30, null, 2], 'cold', 'applied at max follow-ups → cold'],
-    [['responded', 0, null, 0], 'urgent', 'responded before responded_initial → urgent'],
+    // 回复当天不计入待跟进（用户 2026-12-28 决策）：计时起点是回复日，
+    // 当天 waiting，到期日（responded_initial 天后）起 urgent，超过
+    // responded_subsequent 转 overdue。
+    [['responded', 0, null, 0], 'waiting', 'responded on reply day → waiting (not due yet)'],
+    [['responded', 1, null, 0], 'urgent', 'responded at responded_initial → urgent'],
+    [['responded', 2, null, 0], 'urgent', 'responded within subsequent window → urgent'],
+    [['responded', 3, null, 0], 'overdue', 'responded past responded_subsequent → overdue'],
     [['interview', 1, null, 0], 'overdue', 'interview past thank-you window → overdue'],
     [['responded', 5, 1, 1], 'waiting', 'responded: logged follow-up clears overdue'],
     [['responded', 5, 3, 1], 'overdue', 'responded: re-overdue responded_subsequent days after last touch'],

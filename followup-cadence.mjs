@@ -398,6 +398,25 @@ export function resolveAppliedDate(app, statusLogText = '') {
   return { appliedDate: app?.date ?? null, appDateSource: 'evaluation-date-fallback' };
 }
 
+// 每条申请最近一次进入 Responded 的日期（status-log 追加式账本，取最新一条）。
+// responded 状态的跟进计时以回复日为起点，而不是申请日：当天回复当天进 urgent、
+// 或很早申请今天才回复直接 overdue，都是把两个事件混成了一个时间轴。
+export function respondedDatesFromStatusLog(statusLogText = '') {
+  const dates = new Map();
+  if (typeof statusLogText !== 'string' || !statusLogText.trim()) return dates;
+  for (const line of statusLogText.replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n')) {
+    const cells = line.split('\t');
+    if (cells.length < 4) continue;
+    const num = parseInt(cells[0], 10);
+    const date = String(cells[1] ?? '').trim();
+    if (!Number.isFinite(num) || !isRealCalendarDate(date)) continue;
+    if (normalizeStatus(cells[3]) !== 'responded') continue;
+    const prev = dates.get(num);
+    if (prev === undefined || date > prev) dates.set(num, date);
+  }
+  return dates;
+}
+
 export function daysBetween(d1, d2) {
   return Math.floor((d2 - d1) / (1000 * 60 * 60 * 24));
 }
@@ -736,9 +755,12 @@ export function computeUrgency(status, daysSinceApp, daysSinceLastFollowup, foll
     if (daysSinceLastFollowup !== null) {
       return daysSinceLastFollowup >= CADENCE.responded_subsequent ? 'overdue' : 'waiting';
     }
-    if (daysSinceApp < CADENCE.responded_initial) return 'urgent';
+    // daysSinceApp 对 responded 行传入的是「距回复日」的天数（见 analyzeFromContent）。
+    // 回复当天未到期 → waiting；到期日次日起 urgent；超过后续节奏 → overdue。
+    // 旧行为（当天 urgent）会让刚回复的申请立刻出现在首页待跟进里。
+    if (daysSinceApp < CADENCE.responded_initial) return 'waiting';
     if (daysSinceApp >= CADENCE.responded_subsequent) return 'overdue';
-    return 'waiting';
+    return 'urgent';
   }
   if (status === 'interview') {
     if (daysSinceLastFollowup !== null) {
@@ -797,6 +819,7 @@ export function analyzeFromContent(trackerContent, followupsContent = '', status
   }
 
   const now = today();
+  const respondedDates = respondedDatesFromStatusLog(statusLogContent);
   const entries = [];
 
   for (const app of apps) {
@@ -812,6 +835,12 @@ export function analyzeFromContent(trackerContent, followupsContent = '', status
     if (!appDate) continue;
 
     const daysSinceApp = daysBetween(appDate, now);
+    // responded 行的计时起点是回复日；无账本记录（旧数据）退回申请日，保持原口径。
+    const respondedDate = normalized === 'responded' ? respondedDates.get(app.num) ?? null : null;
+    const cadenceAnchorDate = respondedDate ?? appliedDate;
+    const cadenceAnchor = parseDate(cadenceAnchorDate);
+    if (!cadenceAnchor) continue;
+    const daysSinceCadenceAnchor = daysBetween(cadenceAnchor, now);
     const appFollowups = followupsByApp.get(app.num) || [];
     const followupCount = appFollowups.length;
 
@@ -836,8 +865,8 @@ export function analyzeFromContent(trackerContent, followupsContent = '', status
       (normalized === 'applied' || normalized === 'interview') &&
       silenceDays >= CADENCE.freeze_threshold_days;
 
-    let urgency = computeUrgency(normalized, daysSinceApp, daysSinceLastFollowup, followupCount);
-    let nextFollowupDate = computeNextFollowupDate(normalized, appliedDate, lastFollowupDate, followupCount);
+    let urgency = computeUrgency(normalized, daysSinceCadenceAnchor, daysSinceLastFollowup, followupCount);
+    let nextFollowupDate = computeNextFollowupDate(normalized, cadenceAnchorDate, lastFollowupDate, followupCount);
 
     // A pinned next-date takes precedence over the computed cadence (explicit
     // user intent — it even revives a cold application) until a follow-up
@@ -867,6 +896,7 @@ export function analyzeFromContent(trackerContent, followupsContent = '', status
       date: app.date,
       appliedDate,
       appDateSource,
+      respondedDate,
       company: app.company,
       // Intermediary channel (#1596): agency name when the application went
       // through an intermediary, null for a direct application (the tracker's

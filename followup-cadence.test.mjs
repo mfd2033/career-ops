@@ -188,6 +188,31 @@ eq(
   false,
 );
 
+// 回复当天不进待跟进：responded 的计时起点是「回复日」（status-log 里进入
+// Responded 的日期），不是申请日。当天回复 → waiting，次日到期才 urgent；
+// 很早申请、今天才回复的行也不应立刻 overdue。
+{
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const oldAppliedRespondedToday = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 9 | 2026-05-01 | Acme | Eng | 4.5/5 | Responded | ✅ | ❌ | note |',
+  ].join('\n');
+  const statusLog = [
+    '9\t2026-05-01\tEvaluated\tApplied\tweb\t',
+    `9\t${todayIso}\tApplied\tResponded\tweb\t`,
+  ].join('\n');
+  const [entry] = analyzeFromContent(oldAppliedRespondedToday, '', statusLog).entries;
+  eq('responded today: urgency is waiting on reply day', entry.urgency, 'waiting');
+  eq('responded today: respondedDate comes from status-log', entry.respondedDate, todayIso);
+  eq(
+    'responded today: next follow-up is replyDate + responded_initial',
+    entry.nextFollowupDate,
+    addDays(parseDate(todayIso), DEFAULT_CADENCE.responded_initial),
+  );
+}
+
 // Hired aliases from templates/states.yml must normalize to 'hired'. Before
 // this, 'Accepted'/'Contratado' normalized to themselves, so stats/funnel/
 // company-history consumers looking for 'hired' silently dropped those rows.

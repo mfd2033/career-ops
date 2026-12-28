@@ -49,6 +49,8 @@ export type CadenceEntry = {
   num: number;
   date: string;
   appliedDate: string;
+  /** 最近一次进入 Responded 的日期（status-log；无记录为 null）；responded 节奏以它为起点。 */
+  respondedDate?: string | null;
   company: string;
   role: string;
   status: "applied" | "responded" | "interview";
