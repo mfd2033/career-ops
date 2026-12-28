@@ -313,6 +313,7 @@ const LAYER_LEAK_BASELINE = new Set([
   'tests/zhaopin-url-cache.test.mjs -> extension/site-zhaopin.js',
   'tests/checkup-ledger.test.mjs -> lib/log-checkup.mjs',
   'tests/login-check.test.mjs -> lib/login-check.mjs',
+  'tests/zh-antibot.test.mjs -> lib/zh-antibot.mjs',
   'tests/zh-collect.test.mjs -> zh-collect.mjs',
   'tests/zh-salary-parse-parity.test.mjs -> bsk-extract.mjs',
   'url-key.mjs -> local/dedup-params.mjs',

@@ -71,6 +71,7 @@ jobs:
           lib/log-checkup.mjs
           lib/login-check.mjs
           lib/search-discovery.mjs
+          lib/zh-antibot.mjs
           lib/zh-jobs.mjs
           log-eval-timing.mjs
           parse-inbound.mjs
