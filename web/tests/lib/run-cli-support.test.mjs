@@ -28,6 +28,7 @@ import {
   persistRunOutcome,
   RUN_SILENCE_MS,
   silenceStopMessage,
+  usageLimitHint,
   withModelFlag,
 } from "../../src/lib/run-cli-support.mjs";
 import { createCvEnvelopeFilter } from "../../src/lib/cv-envelope.mjs";
@@ -806,4 +807,42 @@ test("failureLedgerMsg: 只有原因时逐字保留（ADR-0030 门禁文案不�
   assert.equal(failureLedgerMsg(one, {}), one);
   assert.equal(failureLedgerMsg(one), one);
   assert.ok(failureLedgerMsg("m".repeat(2000), {}).length <= 800);
+});
+
+// ── 模型使用量/限流：任务页必须说清「是什么、何时恢复、下一步」 ───────────────
+// 2026-12-28 实捕（CodeBuddy hy4.1-flash）：任务页只显示 error_during_execution，
+// 实际是 429「您的使用量已超出频率限制，将在 2026-12-29 11:02:22 UTC+8 重置」。
+const REAL_429_LINE = "429 您的使用量已超出频率限制，将在 2026-12-29 11:02:22 UTC+8 重置，您也可以切换其他模型继续使用。";
+
+test("failureEvidence: 认得 CodeBuddy 中文 429 限流正文（实捕行）", () => {
+  assert.match(failureEvidence(`一些工具回显\n${REAL_429_LINE}`), /使用量已超出频率限制/);
+});
+
+test("classifyFatalStderr: 中文频率限制措辞也归入额度类", () => {
+  assert.equal(classifyFatalStderr(REAL_429_LINE)?.category, "usage");
+  assert.equal(classifyFatalStderr("您的使用量已超出频率限制，请稍后再试")?.category, "usage");
+});
+
+test("usageLimitHint: 429 文案给出限流结论、重置时刻与可行动的下一步", () => {
+  const hint = usageLimitHint(`\n${REAL_429_LINE}`);
+  assert.match(hint, /频率限制（429）/);
+  assert.match(hint, /2026-12-29 11:02:22 UTC\+8/);
+  assert.match(hint, /切换其他模型/);
+});
+
+test("usageLimitHint: 没有重置时刻时不编造时间，仍说明额度问题与下一步", () => {
+  const hint = usageLimitHint("429 Too Many Requests");
+  assert.match(hint, /频率限制（429）/);
+  assert.doesNotMatch(hint, /\d{4}-\d{2}-\d{2}/);
+  assert.match(hint, /切换其他模型/);
+  assert.match(usageLimitHint("credit balance is too low"), /额度或使用量已用尽/);
+});
+
+test("usageLimitHint: 普通正文、成功文案与报告号里的 429 不误判", () => {
+  assert.equal(usageLimitHint("一切正常，正在写入报告"), "");
+  assert.equal(usageLimitHint("wrote reports/429-acme-2026-12-28.md"), "");
+  assert.equal(usageLimitHint("Authentication successful. Welcome!"), "");
+  assert.equal(usageLimitHint(""), "");
+  assert.equal(usageLimitHint(undefined), "");
+  assert.equal(usageLimitHint(null), "");
 });

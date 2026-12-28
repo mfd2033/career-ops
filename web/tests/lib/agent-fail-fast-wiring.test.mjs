@@ -69,6 +69,12 @@ test("单任务 /api/run：死因随终态落账（含 pdf 分支）", () => {
   assert.match(RUN, /stoppedReason \? `\$\{stoppedReason\} — \$\{outcome\.message\}` : outcome\.message/);
 });
 
+test("单任务 /api/run：额度/限流失败在终态文案前加上可读提示", () => {
+  assert.match(RUN, /import \{[^}]*usageLimitHint[^}]*\} from "@\/lib\/run-cli-support\.mjs"/s);
+  assert.match(RUN, /const quotaHint = usageLimitHint\(evidence\);/);
+  assert.match(RUN, /msg: current \? `\$\{quotaHint\} ｜ \$\{current\}` : quotaHint/);
+});
+
 // 2026-11-09 实测：opencode 免费额度耗尽时，`stream error … Free usage limit reached`
 // 只写进 ~/.local/share/opencode/log/opencode.log，子进程的 stdout/stderr 始终为空，
 // 进程又不退出。判定链再准也没原料可用 —— 单任务 run 就这么干等了 30 分钟总阀。

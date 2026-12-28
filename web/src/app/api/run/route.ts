@@ -10,7 +10,7 @@ import { after } from "next/server";
 import { resolveCli, dropCrossEngineModel } from "@/lib/clis";
 import { cliDisplayName } from "@/lib/cli-labels.mjs";
 import { resolveWorkerInvocation } from "@/lib/worker-invocation.mjs";
-import { accumulateTokens, authExpiredHint, blacklistGateLedgerFields, checkupArtifactRowCount, checkupArtifactTodayForTracker, classifyFatalStderr, fatalStopMessage, makeCheckupHtmlProbe, detectBlacklistGate, failureEvidence, failureLedgerMsg, isFatalGenericStderr, persistRunOutcome, PERSISTENCE_GATED_KINDS, RUN_SILENCE_MS, silenceStopMessage, withModelFlag } from "@/lib/run-cli-support.mjs";
+import { accumulateTokens, authExpiredHint, usageLimitHint, blacklistGateLedgerFields, checkupArtifactRowCount, checkupArtifactTodayForTracker, classifyFatalStderr, fatalStopMessage, makeCheckupHtmlProbe, detectBlacklistGate, failureEvidence, failureLedgerMsg, isFatalGenericStderr, persistRunOutcome, PERSISTENCE_GATED_KINDS, RUN_SILENCE_MS, silenceStopMessage, withModelFlag } from "@/lib/run-cli-support.mjs";
 import { spawnHeadlessCli, terminateCli } from "@/lib/spawn-cli.mjs";
 import { careerOpsRoot, readMemory, findReportFile, readInbox, readScanDates, findCheckupTarget, readApplications, rootScript, readMarketModesDir, listMarketModes, type InboxJob } from "@/lib/career-ops";
 import { checkupDispatchText } from "@/lib/checkup-request.mjs";
@@ -740,11 +740,22 @@ async function runPipeline({
       // 认证失效是唯一「用户一步操作即可自愈」的常见终态，而 CLI 把死因只写在
       // stdout 正文里（result 行字段皆空），裸 subtype 对读者不可读。命中就把
       // /login 指引拼进一句话原因——publish 在前，实时卡片与账本同源同文案。
-      const hint = authExpiredHint(`${stderrTail}\n${stdoutTail}`);
+      const evidence = `${String(obj.msg ?? "")}\n${stderrTail}\n${stdoutTail}`;
+      const hint = authExpiredHint(evidence);
       if (hint) {
         const base = String(obj.msg ?? "").trim();
         if (base && !base.includes(hint)) obj = { ...obj, msg: `${base}｜${hint}` };
         else if (!base) obj = { ...obj, msg: hint };
+      }
+      // 模型使用量/额度失败：把「超出频率限制（429）+ 重置时刻 + 下一步」放到最前面。
+      // 不能只靠追加——裸 `error_during_execution` 或英文 fatal 文案会把 2 行错误栏
+      // 占满，用户仍看不出是额度问题（2026-12-28 CodeBuddy 429 实测）。
+      const quotaHint = usageLimitHint(evidence);
+      if (quotaHint) {
+        const current = String(obj.msg ?? "").trim();
+        if (!current.includes(quotaHint)) {
+          obj = { ...obj, msg: current ? `${quotaHint} ｜ ${current}` : quotaHint };
+        }
       }
     }
     if (obj.type === "done") {

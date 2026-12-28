@@ -133,7 +133,7 @@ const FATAL_AUTH_STDERR_RE =
  * 在 Codex 叫 `quota`/`429`。只写 quota|rate limit 会漏掉 OpenCode 这一整类
  * （2026-11-03 实测：免费模型耗尽后任务挂了 61 分钟且未判失败）。 */
 const FATAL_QUOTA_STDERR_RE =
-  /quota|rate[ -]?limit|usage limit|free usage|free tier|credit balance|insufficient (?:funds|balance|credits?|quota)|out of credits?|payment required|subscribe to (?:keep going|continue)|\b402\b|\b429\b/i;
+  /quota|rate[ -]?limit|usage limit|free usage|free tier|credit balance|insufficient (?:funds|balance|credits?|quota)|out of credits?|payment required|subscribe to (?:keep going|continue)|\b402\b|\b429\b|频率限制|使用量已超出|额度已用尽|配额已用尽|配额不足/i;
 // Only a retry the CLI ANNOUNCES AS IN PROGRESS ("retrying", "retry in 5s",
 // "will retry") — a bare /retry/ would also match terminal wording like
 // "do not retry" or "retry limit exhausted" and silence a genuine failure.
@@ -539,8 +539,23 @@ export function parseClaudeEvent(line) {
     if (ev.is_error === true || (typeof ev.subtype === "string" && ev.subtype.startsWith("error"))) {
       // `result` carries the final text and is empty on failure, so it is only a
       // fallback; the subtype names the failure when no diagnostic is supplied.
+      // CodeBuddy 把真实死因（如 429「使用量已超出频率限制」）放在 `errors[0]` /
+      // `errors_info[0].details` 里，而 `error` / `result` 都是空的；不接这两个
+      // 字段，账本与任务页就只剩裸 `error_during_execution` 一条哑巴错误。
+      const firstErrorText = Array.isArray(ev.errors)
+        ? ev.errors.find((item) => typeof item === "string" && item.trim())
+        : undefined;
+      const errorInfo = Array.isArray(ev.errors_info)
+        ? ev.errors_info.find((item) => item && typeof item === "object" && (
+            (typeof item.details === "string" && item.details.trim()) ||
+            (typeof item.message === "string" && item.message.trim())
+          ))
+        : undefined;
+      const infoText = errorInfo ? (errorInfo.details || errorInfo.message) : undefined;
       const diagnostic =
         (typeof ev.error === "string" && ev.error) ||
+        firstErrorText ||
+        infoText ||
         (typeof ev.result === "string" && ev.result) ||
         (typeof ev.subtype === "string" && ev.subtype) ||
         "Claude failed before finishing";
@@ -945,7 +960,7 @@ export function persistRunOutcome({ kind, cleanExit, sawError, emittedText, pers
  *  2026-10-07 补认证段：CodeBuddy 登录态失效时，死因正文（`Authentication required.
  *  Please use /login command…`）同样只走 stdout，而 result 行的 error/result 字段皆空，
  *  账本只剩裸 subtype `error_during_execution` 一条哑巴错误——不加这段，信号永远进不了账本。 */
-const FAILURE_EVIDENCE_RE = /API Error|敏感|refus|rate[ -]?limit|overloaded|\bquota\b|\bError:|timeout|ECONN|\bauthenticat(?:ion|e) (?:required|failed|expired)\b|not authenticated|\/login command/i;
+const FAILURE_EVIDENCE_RE = /API Error|敏感|refus|rate[ -]?limit|overloaded|\bquota\b|\bError:|timeout|ECONN|\bauthenticat(?:ion|e) (?:required|failed|expired)\b|not authenticated|\/login command|频率限制|使用量已超出|额度已用尽|429\s*(?:您|Too Many|rate)/i;
 
 /** 认证失效信号（闭集）。#1974 的教训照旧生效：只匹配失败搭配，不匹配裸 auth/login——
  *  「Authentication successful」这类正常正文绝不能被判成过期，否则六条运行里五条被误标。
@@ -965,6 +980,36 @@ const AUTH_EXPIRED_RE = /\bauthenticat(?:ion|e) (?:required|failed|expired)\b|no
 export function authExpiredHint(text) {
   if (typeof text !== "string" || !AUTH_EXPIRED_RE.test(text)) return "";
   return "检测到 CLI 登录态失效：请在 WorkBuddy / CodeBuddy 交互界面执行 /login 重新授权，再重试本任务。";
+}
+
+/** 额度/限流失败信号（比 FATAL_QUOTA_STDERR_RE 收紧了裸 429：不把 `reports/429-x.md`
+ *  这类报告号当成限流）。 */
+const USAGE_LIMIT_HINT_RE =
+  /(?:^|[^\w/])429(?![\d-])|too many requests|rate[ -]?limit|usage limit|free usage|credit balance|insufficient (?:funds|balance|credits?|quota)|out of credits?|payment required|subscribe to (?:keep going|continue)|频率限制|使用量已超出|额度已用尽|配额已用尽|配额不足/i;
+/** 429 文案里的重置时刻（如 `将在 2026-12-29 11:02:22 UTC+8 重置`）。 */
+const RESET_TIME_RE = /(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:\s*(?:UTC|GMT)?[+-]\d{1,2}(?::?\d{2})?)?)/;
+
+/**
+ * 从失败 run 的尾料里识别「模型使用量/额度用尽或限流」，返回用户能直接照做的中文提示。
+ *
+ * 为什么单独一条：CodeBuddy 的 429 在页面上原先只剩 `error_during_execution`，
+ * 用户看不出是模型额度问题，也不知道等多久、能换什么。文案把三件事说清——是什么
+ * （频率限制 429 / 额度用尽）、什么时候恢复（能解析到重置时刻就带上）、现在能做什么
+ * （等重置重试，或换模型）。纯函数，route 在 error 终态处调用。
+ *
+ * @param {string | null | undefined} text - stderr + agent 可见正文 + 错误消息的合并文本
+ * @returns {string} 中文指引串；未命中返回空串
+ */
+export function usageLimitHint(text) {
+  if (typeof text !== "string" || !text || !USAGE_LIMIT_HINT_RE.test(text)) return "";
+  const resetMatch = text.match(RESET_TIME_RE);
+  const reset = resetMatch ? resetMatch[1].replace(/\s+/g, " ").trim() : "";
+  const isRateLimit = /(?:^|[^\w/])429(?![\d-])|too many requests|rate[ -]?limit|频率限制/i.test(text);
+  const cause = isRateLimit ? "模型使用量超出频率限制（429）" : "模型额度或使用量已用尽";
+  if (reset) {
+    return `${cause}，将在 ${reset} 重置。可等待重置后重试，或在「配置」页切换其他模型继续使用。`;
+  }
+  return `${cause}。可等待额度恢复后重试，或在「配置」页切换其他模型继续使用。`;
 }
 
 /**

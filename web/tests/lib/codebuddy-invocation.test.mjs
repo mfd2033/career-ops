@@ -122,6 +122,20 @@ test("a failed done line still reports the tokens it burned", () => {
   assert.ok(!("costUsd" in ev));
 });
 
+test("a 429 result surfaces the real quota message instead of bare error_during_execution", () => {
+  // 2026-12-28 实捕：CodeBuddy 频率限制时 result 的 error/result 都为空，真实死因只在
+  // errors / errors_info.details 里；丢掉它，任务页就只剩哑巴 subtype。
+  const quota = "429 您的使用量已超出频率限制，将在 2026-12-29 11:02:22 UTC+8 重置，您也可以切换其他模型继续使用。";
+  const ev = parseCodebuddyEvent(line({
+    type: "result", subtype: "error_during_execution", is_error: true, result: "",
+    errors: [quota],
+    errors_info: [{ status: 429, code: 6004, category: "quota", details: quota, extra: { resetAt: 1798513342 } }],
+    usage: { input_tokens: 0, output_tokens: 0 }, total_cost_usd: 0,
+  }));
+  assert.equal(ev.error, quota);
+  assert.ok(!("costUsd" in ev));
+});
+
 test("a CLI error line is surfaced, not dropped as no output", () => {
   // 2.191.3 在 Agent 模板缺失时只输出这一行并以 0 退出。丢掉它，终态就会
   // 误报「CLI 没有输出」，用户根本看不到真实死因。
