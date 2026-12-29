@@ -367,7 +367,23 @@ export const KNOWN: CliSpec[] = [
   // 见 qwenwork-runtime.mjs。`--approval-mode auto-edit` 允许落盘（evaluate/pdf 要写
   // 报告），shell 仍需审批、headless 下不可用——这一「无逐工具白名单」的边界与非
   // Claude 引擎同属 #2507，不在本次半修。
-  { id: "qwenwork", name: cliDisplayName("qwenwork"), bin: "cli.js", fallbackDirs: () => qwenworkRuntimeDirs(), run: "node cli.js -p", url: "https://qwenwork.cn", args: (p) => ["-p", p, "--approval-mode", "auto-edit"], model: MODELS.qwenwork },
+  // 千问办公（QwenWorkCN）的 qwen-code 支持 `-o stream-json`（Claude Code 兼容
+  // 的 JSONL：system/init、assistant(tool_use/text)、result），故 worker 路径用
+  // streamArgs 打开结构化输出、parseEvent 复用 parseClaudeEvent 还原工具步骤。
+  // args 仍保留纯文本 argv——信封/apply 等直接读文本的入口依赖它。合并前
+  // qwenwork 只发纯文本，任务详情页看不到任何工具步骤（2026-12-29 #2196）。
+  {
+    id: "qwenwork",
+    name: cliDisplayName("qwenwork"),
+    bin: "cli.js",
+    fallbackDirs: () => qwenworkRuntimeDirs(),
+    run: "node cli.js -p",
+    url: "https://qwenwork.cn",
+    args: (p) => ["-p", p, "--approval-mode", "auto-edit"],
+    streamArgs: (p) => ["-p", p, "--approval-mode", "auto-edit", "-o", "stream-json"],
+    parseEvent: parseClaudeEvent,
+    model: MODELS.qwenwork,
+  },
 ];
 
 function searchDirs(): string[] {

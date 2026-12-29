@@ -33,6 +33,7 @@ import { expireClosedReport } from "@/lib/closed-report-status.mjs";
 import { hasCompletedReportForNum, buildReconcileArgs } from "@/lib/run-reconcile.mjs";
 import { scheduleEvaluationCapture } from "@/lib/map/capture-runtime.mjs";
 import { acquireTrackerWrite, releaseTrackerWrite } from "@/lib/core/run-registry";
+import { appsIncludeReport, ensureEvaluateTrackerRow } from "@/lib/core/tracker-merge-guard.mjs";
 import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE } from "@/lib/core/concurrency-pool";
 import { registerRun, setCancelHandler, publish, completeRun, getRunBuffer } from "@/lib/core/run-events";
 import { appendRunRecord, updateRunRecord } from "@/lib/run-ledger.mjs";
@@ -1150,6 +1151,30 @@ async function runPipeline({
           // 诚实门已确认 reports/{num}-*.md 落盘（persisted），所以它就是本 run 的号。
           const num = reservedReportNum;
           if (num != null) reconciledReportNum = String(num);
+          // 收尾兜底（2026-12-29 #2196）：模型的 prompt 要求写完 TSV 后跑
+          // `node merge-tracker.mjs`，但引擎执行不确定会漏跑；run 的 done 判定只看
+          // reports/{num}-*.md 是否落盘，不校验 tracker 合并，于是「报告在、追踪器
+          // 查不到这一行」，用户看到「评估半天没结果」。报告已落盘后强制校验：追踪器
+          // 无本号就补跑一次 merge-tracker（幂等、按号去重、自带文件锁），让报告与
+          // 追踪器一致再发 done。失败只发提示文本，不把已落盘的评估变红。
+          if (num != null) {
+            await ensureEvaluateTrackerRow({
+              num,
+              hasRow: () => appsIncludeReport(readApplications(), num),
+              runMerge: () =>
+                new Promise<{ ok?: boolean; error?: string }>((resolve) => {
+                  execFile(
+                    process.execPath,
+                    [path.join(careerOpsRoot(), "merge-tracker.mjs")],
+                    { cwd: careerOpsRoot(), timeout: 60_000 },
+                    (err, _stdout, stderr) => {
+                      resolve({ ok: !err, error: err ? (String(stderr ?? "").trim() || err.message) : undefined });
+                    },
+                  );
+                }),
+              note: (text) => send({ type: "text", text: `\n${text}\n` }),
+            });
+          }
           const args = buildReconcileArgs({ kind, input, num });
           if (args) {
             send({ type: "status", label: "Reconciling pipeline.md..." });

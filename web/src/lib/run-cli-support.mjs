@@ -50,6 +50,15 @@ export function summarizeToolInput(name, input) {
     Grep: "pattern",
     TodoWrite: null,
     Task: null,
+    // qwen-code（含 QwenWorkCN 捆绑版）的工具名与 Claude 不同：read_file、
+    // grep_search、glob、web_fetch、run_shell_command…… 只补这组最常用的主参数，
+    // 让 qwenwork 的工具步骤也能带出可读摘要（否则步骤只剩一个裸工具名）。
+    read_file: "file_path",
+    write_file: "file_path",
+    edit_file: "file_path",
+    grep_search: "query",
+    web_fetch: "url",
+    run_shell_command: "command",
   };
   const key = Object.prototype.hasOwnProperty.call(PRIMARY_KEYS, name) ? PRIMARY_KEYS[name] : null;
   if (!key) return null;
