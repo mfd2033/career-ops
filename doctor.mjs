@@ -682,7 +682,12 @@ async function onboardingState(root) {
   // postinstall 一旦被跳过（--ignore-scripts / CI / 拷贝旧 node_modules），浏览器缺失会
   // 静默潜伏，直到用户点「生成定制简历」才在 run 台账深处撞上 browserType.launch 报错。
   // 这里把 checkPlaywright（会真 launch headless-shell）接进 warnings，让 agent 冷启动即可发现。
-  const pwCheck = await checkPlaywright();
+  //
+  // 例外：CLI 解析失败（active_cli='unknown'，如 --cli/env 给了无效值）时跳过。此时
+  // CLI 解析层已产出唯一且更紧要的警告，用户先要做的是修 CLI 值；再叠加 chromium 缺失
+  // 警告既跑一次无意义的浏览器 launch，又会破坏「无效 CLI 场景 warnings 恰好一条 CLI
+  // 警告」的契约（tests/playwright-mcp-detection #10/#11）。其余场景照常检查。
+  const pwCheck = activeCli === 'unknown' ? null : await checkPlaywright();
   const warnings = [
     ...(cliWarning ? [cliWarning] : []),
     ...(mcpCheck?.warn ? [`${mcpCheck.label}\n→ ${[].concat(mcpCheck.fix || []).join('\n  ')}`] : []),
