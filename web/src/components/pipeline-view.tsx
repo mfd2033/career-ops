@@ -30,7 +30,7 @@ import { windowAt } from "@/lib/delivery-window.mjs";
 import type { DeliveryLevel } from "@/lib/delivery-window.mjs";
 import { InboxTriage } from "@/components/inbox/inbox-triage";
 import { useJobs } from "@/components/jobs/job-store";
-import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
+import { useEvalEngineMenu, type EvalEngineChoice, type EvalEnginePick } from "@/components/eval-engine-menu";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n/context";
 import { useUnknownEmployerPolicy } from "@/lib/use-unknown-employer";
@@ -280,7 +280,7 @@ export function PipelineView({
   // runs. When it finishes it emits co-job-done → router.refresh() picks up
   // the new scores / statuses / report bodies in one refresh.
   const { startJob } = useJobs();
-  const evalMenu = useEvalEngineMenu();
+  const evalMenu = useEvalEngineMenu("evaluate");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [urlMap, setUrlMap] = useState<Record<string, string> | null>(null);
   const [urlMapLoading, setUrlMapLoading] = useState(false);
@@ -364,7 +364,7 @@ export function PipelineView({
     return () => window.removeEventListener("co-job-done", onDone);
   }, [lastBatchId, router, fetchSuggests]);
 
-  const reevaluateSelected = useCallback((choice: EvalEngineChoice = null) => {
+  const reevaluateSelected = useCallback((choice: EvalEngineChoice | EvalEnginePick[] = null) => {
     if (selected.size === 0 || !urlMap || urlMapLoading) return;
     const targets = [...selected].filter((n) => urlMap[n]);
     if (targets.length === 0) return;
@@ -378,7 +378,7 @@ export function PipelineView({
       urls: targets.map((n) => urlMap[n]),
       page: "/pipeline",
       batchId,
-      ...(choice ?? {}),
+      ...(Array.isArray(choice) ? { engines: choice } : (choice ?? {})),
     });
     // Clear selection + reset URL cache so the next cycle refetches fresh.
     setSelected(new Set());
@@ -692,7 +692,7 @@ export function PipelineView({
               </button>
               <button
                 type="button"
-                onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => reevaluateSelected(choice))}
+                onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => reevaluateSelected(choice), reevaluableCount)}
                 disabled={needSelection || reevaluableCount === 0 || urlMapLoading || urlMap === null}
                 aria-label={t("jobs.evalMenuToggle")}
                 title={t("jobs.evalMenuToggle")}

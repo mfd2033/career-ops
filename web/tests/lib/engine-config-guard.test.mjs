@@ -189,24 +189,27 @@ test("/api/config reconciles model against cliId on write, whoever the client is
 // ── 决议 4：三条派发路由在拼 argv 前清洗模型 ─────────────────────────────────
 
 test("every dispatch route drops a cross-engine model before building argv", () => {
-  for (const [label, src] of [["/api/run", RUN_ROUTE], ["/api/batch-evaluate", BATCH_EVAL], ["/api/batch-checkup", BATCH_CHECKUP]]) {
-    assert.ok(src.includes("dropCrossEngineModel(cliId,"), `${label} 少了跨引擎脏模型守卫`);
-  }
+  assert.ok(RUN_ROUTE.includes("dropCrossEngineModel(cliId,"), "/api/run 少了跨引擎脏模型守卫");
   // 单任务：账本与池快照读的都是清洗后的值，不谎报一个从未生效的模型（ADR-0043）
   assert.ok(RUN_ROUTE.includes("model: knownModel || undefined,"), "run 账本又记起了原始请求值");
   assert.ok(RUN_ROUTE.includes("model: knownModel,"), "runPipeline / 并发池没拿到清洗后的模型");
-  // 批量：变量名即证据 —— 原始请求值只能当守卫的输入，不能再往下游传
+  // 批量：多工具时按每个工具清洗它自己的模型（不能拿一个 model 变量套给所有 worker）；
+  // 原始请求只经 readRequestedEngines 读入，并在 resolve 循环里立刻过守卫，下游只见清洗后的值。
   for (const [label, src] of [["/api/batch-evaluate", BATCH_EVAL], ["/api/batch-checkup", BATCH_CHECKUP]]) {
-    assert.ok(src.includes("const model = dropCrossEngineModel(cliId, requestedModel);"), `${label} 的清洗点变了`);
+    assert.ok(src.includes("const requestedEngines = readRequestedEngines(body);"), `${label} 没有走共享的请求解析`);
     assert.ok(
-      src.includes('const requestedModel = typeof body.model === "string" ? body.model : "";'),
-      `${label} 的原始模型不再走守卫输入`,
+      src.includes('model: dropCrossEngineModel(pick.cliId, pick.model || ""),'),
+      `${label} 的逐工具清洗点变了`,
     );
-    // 原始值只允许出现两次：声明 + 守卫输入。多一处就是有人把它接下去了。
+    // 未清洗的 pick.model 只允许出现一次（守卫输入）；下游不得再读它。
     assert.equal(
-      (src.match(/\brequestedModel\b/g) ?? []).length,
-      2,
+      (src.match(/\bpick\.model\b/g) ?? []).length,
+      1,
       `${label} 里未清洗的原始模型被第三处读了 —— 它只能当守卫的输入`,
+    );
+    assert.ok(
+      src.includes("resolvedEngines.push({") && src.includes("const engine = engineForIndex("),
+      `${label} 必须按项取用已清洗的引擎`,
     );
   }
 });

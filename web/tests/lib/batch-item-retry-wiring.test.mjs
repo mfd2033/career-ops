@@ -45,14 +45,15 @@ test("重试按钮派发独立 evaluate worker：input = 子项 URL", () => {
 test("单项重试不透传父批量引擎快照，改由 startJob 解析最新设置", () => {
   assert.doesNotMatch(BUTTON, /cliId|model/, "重试按钮不得再携带父批量引擎值");
   assert.match(BUTTON, /\.\.\.\(choice \?\? \{\}\)/, "用户临时选定的工具须透传给 startJob");
-  assert.match(STORE, /retryJob: \(job: Job, choice\?: EvalEngineChoice\) => void/, "retryJob 须支持显式工具覆盖");
+  assert.match(STORE, /retryJob: \(job: Job, choice\?: EvalEngineChoice \| EvalEnginePick\[\], engineOffset\?: number\) => void/, "retryJob 须支持显式工具覆盖");
   assert.match(
     STORE,
-    /const engine = choice\?\.cliId\s*\?\s*\{ cliId: choice\.cliId, model: choice\.model \|\| undefined \}\s*:\s*await resolveEngineFallback\(\);/,
+    /const engines = Array\.isArray\(choice\)\s*\?\s*choice\.length > 0\s*\?\s*choice\s*:\s*await resolveEngineFallback\(\)\s*:\s*choice\?\.cliId\s*\?\s*\[\{ cliId: choice\.cliId/,
     "未选工具时仍取派发这一刻的最新设置",
   );
-  assert.doesNotMatch(STORE, /opts\.cliId \?/, "startJob 不得再按传参快照分支");
-  assert.doesNotMatch(STORE, /local\.cliId \?/, "retryJob 不得再沿用卡上快照");
+  // 显式覆盖只来自派发入口（单条菜单的 cliId 或批量菜单的 engines），不再回读卡上快照。
+  assert.doesNotMatch(STORE, /local\.cliId\s*\?/, "retryJob 不得再沿用卡上快照");
+  assert.doesNotMatch(STORE, /reset\.cliId\s*\?/, "retryJob 不得沿用重置卡上的旧引擎");
 });
 
 test("i18n：单项重试文案在 en/zh 两份字典里键完全对齐", () => {

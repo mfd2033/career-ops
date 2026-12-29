@@ -29,7 +29,8 @@ import { appendRunRecord } from "@/lib/run-ledger.mjs";
 import { buildRunLedgerSteps } from "@/lib/run-steps.mjs";
 import { buildBatchLedgerRecord } from "@/lib/batch-ledger.mjs";
 import { buildBatchChildRecord } from "@/lib/batch-child-ledger.mjs";
-import { resolveCli, dropCrossEngineModel } from "@/lib/clis";
+import { resolveCli, dropCrossEngineModel, type CliSpec } from "@/lib/clis";
+import { readRequestedEngines, engineForIndex } from "@/lib/batch-engines.mjs";
 import { withModelFlag, isFatalGenericStderr, classifyFatalStderr, fatalStopMessage, parseReservationOutput } from "@/lib/run-cli-support.mjs";
 import { resolveWorkerInvocation } from "@/lib/worker-invocation.mjs";
 import { isReservedReportFile } from "@/lib/report-files.mjs";
@@ -70,7 +71,7 @@ const WORKER_SILENCE_MS = 900_000;
 const execFileAsync = promisify(execFile);
 
 export async function POST(req: Request) {
-  let body: { urls?: unknown; cliId?: unknown; model?: unknown; jdText?: unknown; company?: unknown };
+  let body: { urls?: unknown; cliId?: unknown; model?: unknown; engines?: unknown; engineOffset?: unknown; jdText?: unknown; company?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -92,21 +93,39 @@ export async function POST(req: Request) {
     return new Response(JSON.stringify({ error: "jdText is only valid with exactly one URL" }), { status: 400 });
   }
   const company = typeof body.company === "string" ? body.company : "";
-  const cliId = typeof body.cliId === "string" ? body.cliId : "";
-  const requestedModel = typeof body.model === "string" ? body.model : "";
-  const resolved = cliId ? await resolveCli(cliId) : null;
-  if (!resolved) {
-    return new Response(JSON.stringify({ error: `CLI '${cliId}' not found` }), {
+  // 多工具批量：body.engines 可带多个 {cliId, model}（按菜单顺序轮流分给各项任务）；
+  // 旧调用方只带 {cliId, model} 时退回单工具路径，行为不变。
+  const requestedEngines = readRequestedEngines(body);
+  const resolvedEngines: Array<{ cliId: string; model: string; spec: CliSpec; binPath: string }> = [];
+  for (const pick of requestedEngines) {
+    const resolved = await resolveCli(pick.cliId);
+    if (!resolved) {
+      return new Response(JSON.stringify({ error: `CLI '${pick.cliId}' not found` }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    // ADR-0073 决议 4：跨引擎脏模型守卫，与 /api/run 同一道——必须按每个工具
+    // 清洗它自己的模型（不能拿一个 model 变量套给所有 worker）。清洗后的值
+    // 同时用于 argv、并发池快照与台账/子台账。
+    resolvedEngines.push({
+      cliId: pick.cliId,
+      model: dropCrossEngineModel(pick.cliId, pick.model || ""),
+      spec: resolved.spec,
+      binPath: resolved.binPath,
+    });
+  }
+  if (resolvedEngines.length === 0) {
+    return new Response(JSON.stringify({ error: "CLI '' not found" }), {
       status: 404,
       headers: { "Content-Type": "application/json" },
     });
   }
-  const { spec, binPath } = resolved;
-  // ADR-0073 决议 4：跨引擎脏模型守卫，与 /api/run 同一道。扩展与旧镜像可能带来一个
-  // 不属于本引擎的模型（那次 `claude + hy3`），拼进 argv 就是必败的 run。
-  // 清洗后的值同时用于 argv、并发池快照与台账/子台账：批量侧不另发 status，
-  // 丢弃这件事由「引擎行只显运行时、不显模型」诚实表达（ADR-0043 决议 4）。
-  const model = dropCrossEngineModel(cliId, requestedModel);
+  // 重试多张卡时，后一张卡的分配顺位接着前一张继续数（客户端传累计项数）。
+  const engineOffset =
+    typeof body.engineOffset === "number" && Number.isFinite(body.engineOffset)
+      ? Math.max(0, Math.trunc(body.engineOffset))
+      : 0;
   const root = careerOpsRoot();
   // Same completeness + CV gates as /api/run's evaluate kind.
   for (const f of ["modes/oferta.md", "cv.md"]) {
@@ -308,7 +327,10 @@ export async function POST(req: Request) {
             // ADR-0049：收集逐工具事件供子台账持久化（T03 消费）。
             const collectedEvents: Array<{type: string, name?: string, detail?: string, ts?: number}> = [];
             const url = urls[i];
-            const poolHandle = acquire({ url, title: dispatchedLabel(url), reportNum: num, source: "batch", cliId, model: model || undefined });
+            // 本轮这一项实际分到的工具与模型（round-robin，跨工具各自独立清洗）。
+            const engine = engineForIndex(resolvedEngines, i, engineOffset) ?? resolvedEngines[0];
+            const { spec, binPath } = engine;
+            const poolHandle = acquire({ url, title: dispatchedLabel(url), reportNum: num, source: "batch", cliId: engine.cliId, model: engine.model || undefined });
             poolHandles.add(poolHandle);
             const postedAt = inboxPostedAt.get(url) ?? scanDates.get(url);
             // 内联 JD/雇主名只对唯一 URL(扩展详情页单评估)有意义;多 URL 时
@@ -336,7 +358,7 @@ export async function POST(req: Request) {
             const args = withModelFlag(
               invocation.args,
               spec.model,
-              model,
+              engine.model,
             );
             const finish = (outcome: { cleanExit: boolean; sawError: boolean; verdict: string | null; errMsg: string | null; cancelled?: boolean }) => {
               // close 事件可能在人工/看门狗停机之后才到达——只认第一次，否则池槽会被
@@ -363,7 +385,14 @@ export async function POST(req: Request) {
               child.stderr?.setEncoding("utf-8");
               // ADR-0049 决议 5：spawn 后立即宣告 item-running，让客户端建立
               // reportNum→行映射，后续 tool 事件凭 itemKey 路由到正确卡片。
-              send({ type: "item-running", reportNum: num, url, label: dispatchedLabel(url) });
+              send({
+                type: "item-running",
+                reportNum: num,
+                url,
+                label: dispatchedLabel(url),
+                cliId: engine.cliId,
+                ...(engine.model ? { model: engine.model } : {}),
+              });
               // ADR-0094：停机阀。三道触发源（致命错误行 / 静默过久 / 总时长）共用一个出口：
               // 写清原因 → 终止整棵进程树 → 交给 close 收尾（finish 幂等）。
               const stopNow = (reason: string) => {
@@ -529,6 +558,9 @@ export async function POST(req: Request) {
                   // ADR-0046：子项计时（成功项才有真实起点），供卡片「时长」与子台账行同值。
                   const itemEndedMs = Date.now();
                   const itemStartedMs = itemOk && outcome.startedMs ? outcome.startedMs : undefined;
+                  // 本项实际分到的工具（与 evaluateOne 内同一套 round-robin 取法），供事件、
+                  // 登记表、子台账与终态台账记录逐项归属。
+                  const engine = engineForIndex(resolvedEngines, i, engineOffset) ?? resolvedEngines[0];
                   send({
                     type: "item",
                     url: urls[i],
@@ -539,6 +571,8 @@ export async function POST(req: Request) {
                     startedAt: itemStartedMs,
                     finishedAt: itemStartedMs != null ? itemEndedMs : undefined,
                     reason,
+                    cliId: engine.cliId,
+                    ...(engine.model ? { model: engine.model } : {}),
                   });
                   // ADR-0049：折叠收集到的逐工具事件为步骤时间线（供子台账 + 登记表）。
                   const itemSteps = itemOk && outcome.collectedEvents.length > 0
@@ -556,6 +590,8 @@ export async function POST(req: Request) {
                     finishedAt: itemStartedMs != null ? itemEndedMs : undefined,
                     reason,
                     ...(itemSteps?.length ? { steps: itemSteps } : {}),
+                    cliId: engine.cliId,
+                    ...(engine.model ? { model: engine.model } : {}),
                   });
                   // ADR-0046：成功子项即时写一条独立子台账行（不等批量终态），
                   // 使其能被 /jobs/[id] 当独立工作器打开。fire-and-forget，失败不反噬 run。
@@ -568,8 +604,8 @@ export async function POST(req: Request) {
                         label: itemLabel,
                         startedAt: outcome.startedMs || runStartedAt,
                         finishedAt: itemEndedMs,
-                        cliId,
-                        model,
+                        cliId: engine.cliId,
+                        model: engine.model,
                         reportNum: num,
                         steps: itemSteps,
                       }));
@@ -723,8 +759,9 @@ export async function POST(req: Request) {
             total: urls.length,
             status: ledgerEnd.status,
             msg: ledgerEnd.msg,
-            cliId,
-            model,
+            cliId: resolvedEngines[0]?.cliId,
+            model: resolvedEngines[0]?.model,
+            engines: resolvedEngines.map((e) => ({ cliId: e.cliId, ...(e.model ? { model: e.model } : {}) })),
             items: getBatchItems(batchId) ?? [],
           }));
         } catch (e) {

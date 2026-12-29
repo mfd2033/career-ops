@@ -1,6 +1,9 @@
 "use client";
 
 import type { Job } from "@/components/jobs/job-store";
+import type { EvalEnginePick } from "@/components/eval-engine-menu";
+import { EngineSplitBox } from "@/components/engine-split-box";
+import { retryItemCount } from "@/lib/job-retry.mjs";
 import { useI18n } from "@/lib/i18n/context";
 
 /** 批量工作器动作的一次确认请求；scope 区分「所选」与「全部」两套文案。 */
@@ -8,6 +11,8 @@ export type WorkerBatchConfirmRequest = {
   kind: "stop" | "retry";
   scope: "selected" | "all";
   targets: Job[];
+  /** 批量菜单勾选的工具组合；缺省 = 走配置页当前设置，不展示分配框。 */
+  engines?: EvalEnginePick[];
 };
 
 // ADR-0103 修订 5/6：批量停止与批量重试的二次确认弹窗（所选、页内全部、侧栏全部
@@ -26,7 +31,7 @@ export function WorkerBatchConfirmDialog({
   const { t } = useI18n();
   if (!request || request.targets.length === 0) return null;
 
-  const { kind, scope, targets } = request;
+  const { kind, scope, targets, engines } = request;
   const n = targets.length;
   const all = scope === "all";
 
@@ -80,6 +85,12 @@ export function WorkerBatchConfirmDialog({
         </h3>
         <p className="mt-2 text-sm text-muted">{t("jobs.batchRetryConfirmBody")}</p>
         <p className="mt-1 text-xs text-faint">{t("jobs.batchRetryConfirmAfter")}</p>
+        {engines && engines.length > 0 && (
+          <EngineSplitBox
+            engines={engines}
+            totalItems={targets.reduce((sum, job) => sum + retryItemCount(job), 0)}
+          />
+        )}
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"

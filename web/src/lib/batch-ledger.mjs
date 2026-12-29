@@ -25,12 +25,21 @@ export const BATCH_LEDGER_ITEMS_CAP = 100;
  *   msg?: string,               // 终态文案（取消/全失败原因），截断到 800
  *   cliId?: string,
  *   model?: string,
+ *   engines?: Array<{ cliId?: string, model?: string }>, // 多工具批量：本次派发用到的工具与模型（有序）
  *   items?: object[],           // getBatchItems 的逐项快照（写入序）
  * }} meta
  * @returns {object} 可直接交给 appendRunRecord 的记录
  */
-export function buildBatchLedgerRecord({ batchId, kind, title, input, startedAt, total, status, msg, cliId, model, items }) {
+export function buildBatchLedgerRecord({ batchId, kind, title, input, startedAt, total, status, msg, cliId, model, engines, items }) {
   const snapshot = Array.isArray(items) ? items.slice(0, BATCH_LEDGER_ITEMS_CAP) : [];
+  const engineList = Array.isArray(engines)
+    ? engines
+        .filter((e) => e && typeof e.cliId === "string" && e.cliId)
+        .map((e) => (typeof e.model === "string" && e.model ? { cliId: e.cliId, model: e.model } : { cliId: e.cliId }))
+    : [];
+  const firstEngine = engineList[0];
+  const headCliId = cliId || firstEngine?.cliId || "";
+  const headModel = model || firstEngine?.model || "";
   return {
     id: batchId,
     kind,
@@ -41,8 +50,10 @@ export function buildBatchLedgerRecord({ batchId, kind, title, input, startedAt,
     finishedAt: Date.now(),
     // ADR-0043 运行引擎同口径：派发时请求的运行时/模型，空值不占位（读取端按
     // 「未记录」处理，不回填）。
-    cliId: cliId || undefined,
-    model: model || undefined,
+    cliId: headCliId || undefined,
+    model: headModel || undefined,
+    // 多工具批量：保留完整的「工具 · 模型」列表（单工具旧记录不写这个字段）。
+    ...(engineList.length > 1 ? { engines: engineList } : {}),
     msg: msg ? String(msg).slice(0, 800) : undefined,
     total: Number(total) || 0,
     items: snapshot,

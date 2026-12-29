@@ -6,7 +6,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { History } from "lucide-react";
 import { useJobs, type Job } from "@/components/jobs/job-store";
-import type { EvalEngineChoice } from "@/components/eval-engine-menu";
+import type { EvalEngineChoice, EvalEnginePick } from "@/components/eval-engine-menu";
 import { WorkerCard, pillTone, TONE } from "@/components/jobs/worker-card";
 import { RetryJobButton } from "@/components/jobs/retry-job-button";
 import { StopJobButton } from "@/components/jobs/stop-job-button";
@@ -17,7 +17,7 @@ import { WorkerAllActionButtons } from "@/components/jobs/worker-all-actions";
 import { WorkerBatchConfirmDialog, type WorkerBatchConfirmRequest } from "@/components/jobs/worker-batch-confirm-dialog";
 import { pickTrayJobs } from "@/lib/tray-jobs.mjs";
 import { mergeWorkerList } from "@/lib/jobs-filter.mjs";
-import { canRetryJob } from "@/lib/job-retry.mjs";
+import { canRetryJob, retryItemCount } from "@/lib/job-retry.mjs";
 import { canStopJob, isJobActive } from "@/lib/job-stop.mjs";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
@@ -61,7 +61,7 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
   const [fit, setFit] = useState(TRAY_LIMIT);
   // 侧栏「全部停止 / 全部重试」的待确认类型（ADR-0103 修订 6）；null = 无弹窗。
   const [confirmKind, setConfirmKind] = useState<"stop" | "retry" | null>(null);
-  const [confirmChoice, setConfirmChoice] = useState<EvalEngineChoice>(null);
+  const [confirmChoice, setConfirmChoice] = useState<EvalEngineChoice | EvalEnginePick[]>(null);
 
   // 按可用高度重算可完整显示的张数：量 ghost 里每张真实高度累加，
   // 直到超出可见列表 clientHeight。是否保留进行中卡的下限在渲染处（visibleCount）处理。
@@ -117,7 +117,12 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
     : [];
   const confirmRequest: WorkerBatchConfirmRequest | null =
     confirmKind && confirmTargets.length > 0
-      ? { kind: confirmKind, scope: "all", targets: confirmTargets }
+      ? {
+          kind: confirmKind,
+          scope: "all",
+          targets: confirmTargets,
+          engines: confirmKind === "retry" && Array.isArray(confirmChoice) ? confirmChoice : undefined,
+        }
       : null;
   const confirmAll = () => {
     if (!confirmKind) return;
@@ -126,9 +131,13 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
     setConfirmKind(null);
     setConfirmChoice(null);
     const targets = merged.filter(kind === "stop" ? canStopJob : canRetryJob);
+    let engineOffset = 0;
     for (const job of targets) {
       if (kind === "stop") cancelJob(job.id);
-      else retryJob(job, choice);
+      else {
+        retryJob(job, choice, engineOffset);
+        engineOffset += retryItemCount(job);
+      }
     }
   };
   // 进行中卡永不裁掉（activeCount 下限）。只要还有卡数据就不因“放得下几张”而卸载

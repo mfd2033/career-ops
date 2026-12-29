@@ -8,7 +8,7 @@ import { useI18n } from "@/lib/i18n/context";
 import { useJobTiming } from "@/lib/eval-duration-client";
 import { useCheckupReport } from "@/lib/checkup-report-client";
 import { goBackOr } from "@/lib/nav-history";
-import { formatRunEngine } from "@/lib/cli-labels.mjs";
+import { formatRunEngines } from "@/lib/cli-labels.mjs";
 import { fmtStartedAt } from "@/lib/started-at.mjs";
 import { ledgerCardFields } from "@/lib/ledger-display.mjs";
 import { fmtDuration } from "@/lib/format";
@@ -42,6 +42,8 @@ type RunLedgerEntry = {
   // ADR-0043 运行引擎：本功能前的记录没有这两个字段 → 「未记录」。
   cliId?: string;
   model?: string;
+  // 多工具批量台账行：完整工具组合（旧行无此字段，回退 cliId/model）。
+  engines?: { cliId: string; model?: string }[];
   // ADR-0045 决议 2/6：批量台账行的逐项快照与选中总数；旧行/单次 run 无此
   // 字段，按「无逐项数据」处理，不回填。
   items?: JobItem[];
@@ -162,7 +164,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
     // duration, reason — plus, when the ledger carries it, the reconstructed
     // step stream (ADR-0047: single-run steps now persist at terminal time).
     const e = ledgerEntry;
-    const ledgerEngine = formatRunEngine(e.cliId, e.model);
+    const ledgerEngine = formatRunEngines(e.engines, e.cliId, e.model);
     // ADR-0051 补丁（方案 A）：同历史页——服务端兜底标题在读取端派生成可读标题，
     // 否则扩展/CLI 发起的任务页会拿「evaluate <url>」当 H1，而下面一行又重复一遍 url。
     const display = ledgerCardFields({ kind: e.kind, input: e.input, title: e.title, page: e.page, t });
@@ -289,7 +291,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
   }
 
   // ADR-0043 决议 5：所有状态都显示运行引擎；缺失即明说「未记录」。
-  const jobEngine = formatRunEngine(job.cliId, job.model);
+  const jobEngine = formatRunEngines(job.engines, job.cliId, job.model);
   // ADR-0044 诚实时间链：排队于 → 始于 → 止于，缺段省略、不回填。
   //  - 本地卡 startedAt 是派发时刻（含排队段），占槽后才有 runningStartedAt；
   //    池源卡 startedAt 本就是真实执行起点，enqueuedAt 另携带入队时刻。

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Check, AlertTriangle, Loader2, Trash2, Clock, ChevronRight, Square } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
-import type { EvalEngineChoice } from "@/components/eval-engine-menu";
+import type { EvalEngineChoice, EvalEnginePick } from "@/components/eval-engine-menu";
 import { pillTone } from "@/components/jobs/worker-pills";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
@@ -14,7 +14,7 @@ import { doneDurationSeconds, useJobTiming } from "@/lib/eval-duration-client";
 import { ReportNumLink } from "@/components/report-num-link";
 import { CheckupReportChip } from "@/components/checkup-report-chip";
 import { useCheckupReport } from "@/lib/checkup-report-client";
-import { formatRunEngine } from "@/lib/cli-labels.mjs";
+import { formatRunEngines } from "@/lib/cli-labels.mjs";
 import { batchSummary } from "@/lib/batch-summary.mjs";
 import { mergeBatchItems, shouldPollBatch } from "@/lib/batch-live.mjs";
 import { BatchItemList } from "@/components/jobs/batch-item-list";
@@ -28,7 +28,7 @@ import { RemoveJobButton } from "@/components/jobs/remove-job-button";
 import { CliSessionButton } from "@/components/jobs/cli-session-button";
 import { PostingLinkButton } from "@/components/jobs/posting-link-button";
 import { jobPostingUrl } from "@/lib/job-posting-url.mjs";
-import { canRetryJob } from "@/lib/job-retry.mjs";
+import { canRetryJob, retryItemCount } from "@/lib/job-retry.mjs";
 import { canStopJob, isStopped, jobStatusLabelKey } from "@/lib/job-stop.mjs";
 import { actionableJobIds, filterJobsByBucket, jobFilterCounts, mergeWorkerList, retryableJobIds, shiftRangeIds, stoppableJobIds } from "@/lib/jobs-filter.mjs";
 import type { Job, JobItem } from "@/components/jobs/job-store";
@@ -69,7 +69,7 @@ export default function JobsHistory() {
   const [receipt, setReceipt] = useState<{ kind: "stop" | "retry"; n: number } | null>(null);
   // 筛选行右侧「全部停止 / 全部重试」的待确认类型（ADR-0103 修订 6）；null = 无弹窗。
   const [allRequestKind, setAllRequestKind] = useState<"stop" | "retry" | null>(null);
-  const [allChoice, setAllChoice] = useState<EvalEngineChoice>(null);
+  const [allChoice, setAllChoice] = useState<EvalEngineChoice | EvalEnginePick[]>(null);
 
   // Server run ledger (ADR-0027 follow-up): terminated runs dispatched outside
   // this browser (API, script, another tab) exist only in the server ledger.
@@ -135,10 +135,16 @@ export default function JobsHistory() {
 
   // 批量重试 = 逐张复用 retryJob（原卡复用、ADR-0095 scoped 计划、引擎取派发
   // 这一刻的最新设置）。不合并成一张新批量卡：原卡才是失败证据的载体。
-  const retrySelected = (ids: string[], choice: EvalEngineChoice = null) => {
+  const retrySelected = (ids: string[], choice: EvalEngineChoice | EvalEnginePick[] = null) => {
     const byId = new Map(visible.map((job) => [job.id, job]));
     const targets = ids.map((id) => byId.get(id)).filter((job): job is Job => !!job && canRetryJob(job));
-    for (const job of targets) retryJob(job, choice);
+    // 多张卡一起重试时，后一张卡接着前一张的累计项数继续轮流分配工具——
+    // 整批任务才真正平均分给所选工具（与菜单/确认弹窗的分配预览同一口径）。
+    let engineOffset = 0;
+    for (const job of targets) {
+      retryJob(job, choice, engineOffset);
+      engineOffset += retryItemCount(job);
+    }
     setSelected(new Set());
     setAnchorId(null);
     setReceipt({ kind: "retry", n: targets.length });
@@ -167,7 +173,7 @@ export default function JobsHistory() {
         .filter((job): job is Job => !!job),
     );
   };
-  const retryAllVisible = (choice: EvalEngineChoice = null) => retrySelected(retryableJobIds(visible), choice);
+  const retryAllVisible = (choice: EvalEngineChoice | EvalEnginePick[] = null) => retrySelected(retryableJobIds(visible), choice);
   const confirmAll = () => {
     const kind = allRequestKind;
     const choice = allChoice;
@@ -181,6 +187,7 @@ export default function JobsHistory() {
         kind: allRequestKind,
         scope: "all",
         targets: allRequestKind === "stop" ? visible.filter(canStopJob) : visible.filter(canRetryJob),
+        engines: allRequestKind === "retry" && Array.isArray(allChoice) ? allChoice : undefined,
       }
     : null;
 
@@ -331,7 +338,7 @@ function JobsRow({
   // its own column, so a bare "#N" subtitle is suppressed instead of duplicated.
   const subtitleIsNum = !!j.subtitle && /^#\d+$/.test(j.subtitle);
   // ADR-0043 运行引擎：列表里缺失不占位（详情页才写「未记录」）。
-  const engine = formatRunEngine(j.cliId, j.model);
+  const engine = formatRunEngines(j.engines, j.cliId, j.model);
   const engineText = engine ? t("jobs.runEngine", { engine }) : null;
   // ADR-0044 始于：优先真实执行起点（本地卡排队后落的 runningStartedAt），
   // 否则回退 startedAt；ledger-only 行的 startedAt 来自服务端台账。缺失不占位。

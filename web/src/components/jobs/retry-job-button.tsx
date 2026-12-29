@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { useJobs, type Job } from "@/components/jobs/job-store";
-import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
+import { useEvalEngineMenu, type EvalEngineChoice, type EvalEnginePick } from "@/components/eval-engine-menu";
+import { EngineSplitBox } from "@/components/engine-split-box";
 import { useI18n } from "@/lib/i18n/context";
 import { batchRetryPlan, canRetryJob } from "@/lib/job-retry.mjs";
 import { cn } from "@/lib/cn";
@@ -26,9 +27,11 @@ export function RetryJobButton({
 }) {
   const { retryJob } = useJobs();
   const { t } = useI18n();
-  const evalMenu = useEvalEngineMenu();
+  // 单任务保持单选菜单；批量卡（本轮要重跑 > 1 项）用可多选 + 逐工具选模型的批量菜单。
+  const singleMenu = useEvalEngineMenu();
+  const batchMenu = useEvalEngineMenu("retry");
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice>(null);
+  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice | EvalEnginePick[]>(null);
   if (!canRetryJob(job)) return null;
   // 重跑条数：ADR-0095 批量评估取「本轮失败/无结论子集」，其余（单任务、
   // checkup 批量、无 items 的旧卡）仍是 urls/ns 全量（与派发二分同口径）。
@@ -37,7 +40,7 @@ export function RetryJobButton({
   const n = failedOnly ? failedOnly.retry.length : (job.urls?.length ?? job.ns?.length ?? 0);
   const needsConfirm = n > 1;
 
-  const requestRetry = (choice: EvalEngineChoice = null) => {
+  const requestRetry = (choice: EvalEngineChoice | EvalEnginePick[] = null) => {
     if (needsConfirm) {
       setPendingChoice(choice);
       setConfirmOpen(true);
@@ -74,7 +77,11 @@ export function RetryJobButton({
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            evalMenu.toggleAt(e.currentTarget, (choice) => requestRetry(choice));
+            if (needsConfirm) {
+              batchMenu.toggleAt(e.currentTarget, (choice) => requestRetry(choice), n);
+            } else {
+              singleMenu.toggleAt(e.currentTarget, (choice) => requestRetry(choice));
+            }
           }}
           title={t("jobs.evalMenuRetryToggle")}
           aria-label={t("jobs.evalMenuRetryToggle")}
@@ -97,6 +104,9 @@ export function RetryJobButton({
                 ? t("jobs.retryFailedOnlyBody", { n, kept: failedOnly.kept.length })
                 : t("jobs.retryConfirmBody", { n })}
             </p>
+            {Array.isArray(pendingChoice) && pendingChoice.length > 0 && (
+              <EngineSplitBox engines={pendingChoice} totalItems={n} />
+            )}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
@@ -123,7 +133,8 @@ export function RetryJobButton({
           </div>
         </div>
       )}
-      {evalMenu.node}
+      {singleMenu.node}
+      {batchMenu.node}
     </>
   );
 }

@@ -5,7 +5,8 @@ import Link from "next/link";
 import { ChevronDown, Coins, Settings, Sparkles, X } from "lucide-react";
 import { CompanyLogo } from "@/components/company-logo";
 import { CostHint } from "@/components/cost/cost-hint";
-import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
+import { useEvalEngineMenu, type EvalEngineChoice, type EvalEnginePick } from "@/components/eval-engine-menu";
+import { EngineSplitBox } from "@/components/engine-split-box";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
 import { openableUrl } from "@/lib/inbox-url.mjs";
@@ -37,13 +38,13 @@ export function ShortlistTray({
   hasCli: boolean;
   onRemove: (url: string) => void;
   onClear: () => void;
-  onScore: (choice: EvalEngineChoice) => void;
+  onScore: (choice: EvalEngineChoice | EvalEnginePick[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice>(null);
+  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice | EvalEnginePick[]>(null);
   const { t } = useI18n();
-  const evalMenu = useEvalEngineMenu();
+  const evalMenu = useEvalEngineMenu("evaluate");
   if (items.length === 0) return null;
 
   const n = items.length;
@@ -79,16 +80,16 @@ export function ShortlistTray({
                       </span>
                     )}
                     <button
-                    type="button"
-                    onClick={() => onRemove(it.url)}
-                    aria-label={`Remove ${it.company}`}
-                    className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
-                  >
-                    <X className="size-4" />
+                      type="button"
+                      onClick={() => onRemove(it.url)}
+                      aria-label={`Remove ${it.company}`}
+                      className="inline-flex items-center justify-center rounded-md p-1 text-faint transition-colors hover:text-foreground max-sm:min-h-[44px] max-sm:min-w-[44px]"
+                    >
+                      <X className="size-4" />
                     </button>
-                    </li>
-                    );
-                    })}
+                  </li>
+                );
+              })}
             </ul>
           )}
 
@@ -127,10 +128,14 @@ export function ShortlistTray({
                   <button
                     type="button"
                     onClick={(e) =>
-                      evalMenu.toggleAt(e.currentTarget, (choice) => {
-                        setPendingChoice(choice);
-                        setConfirming(true);
-                      })
+                      evalMenu.toggleAt(
+                        e.currentTarget,
+                        (choice) => {
+                          setPendingChoice(choice);
+                          setConfirming(true);
+                        },
+                        n,
+                      )
                     }
                     title={t("jobs.evalMenuToggle")}
                     aria-label={t("jobs.evalMenuToggle")}
@@ -141,7 +146,22 @@ export function ShortlistTray({
                   </button>
                 </span>
               ) : (
-                <ConfirmScore n={n} costText={costText} hasCli={hasCli} onCancel={() => { setConfirming(false); setPendingChoice(null); }} onConfirm={() => { const choice = pendingChoice; setConfirming(false); setPendingChoice(null); onScore(choice); }} />
+                <ConfirmScore
+                  n={n}
+                  costText={costText}
+                  hasCli={hasCli}
+                  engines={Array.isArray(pendingChoice) ? pendingChoice : []}
+                  onCancel={() => {
+                    setConfirming(false);
+                    setPendingChoice(null);
+                  }}
+                  onConfirm={() => {
+                    const choice = pendingChoice;
+                    setConfirming(false);
+                    setPendingChoice(null);
+                    onScore(choice);
+                  }}
+                />
               )}
             </div>
           </div>
@@ -162,12 +182,14 @@ function ConfirmScore({
   n,
   costText,
   hasCli,
+  engines,
   onCancel,
   onConfirm,
 }: {
   n: number;
   costText: string;
   hasCli: boolean;
+  engines: EvalEnginePick[];
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -186,10 +208,11 @@ function ConfirmScore({
     );
   }
   return (
-    <div className="flex items-center gap-2">
-      <span className="hidden items-center gap-1 text-[11px] text-muted sm:inline-flex">
-        <Coins className="size-3.5 text-brand" /> {costText}
-      </span>
+    <div className="flex flex-col items-end gap-1">
+      <div className="flex items-center gap-2">
+        <span className="hidden items-center gap-1 text-[11px] text-muted sm:inline-flex">
+          <Coins className="size-3.5 text-brand" /> {costText}
+        </span>
         <button
           type="button"
           onClick={onConfirm}
@@ -200,6 +223,8 @@ function ConfirmScore({
         <button type="button" onClick={onCancel} className="rounded-full px-2 py-2 text-xs text-faint transition-colors hover:text-foreground max-sm:min-h-[44px]">
           {t("inbox.cancel")}
         </button>
+      </div>
+      {engines.length > 0 && <EngineSplitBox engines={engines} totalItems={n} />}
     </div>
   );
 }

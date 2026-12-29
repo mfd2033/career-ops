@@ -164,3 +164,17 @@ export function resetJobForRetry(job, { now, separatorLabel, retry = null }) {
     ...(scoped && keptItems.length > 0 ? { items: keptItems, retryKept: (retry.kept ?? []).slice() } : {}),
   };
 }
+
+/**
+ * 一次重试这张卡实际要派发的任务项数（用于「多张卡批量重试时轮流分配工具」）：
+ * 批量卡 = 本轮重跑清单长度（ADR-0095 scoped 后可能小于原清单），单任务卡 = 1。
+ * 不可重试 / 无任务返回 0。
+ *
+ * @param {{ kind?: string, input?: string, urls?: string[], ns?: string[], items?: Array<{ key?: string, ok?: boolean, skipped?: boolean }> } | null | undefined} job
+ * @returns {number}
+ */
+export function retryItemCount(job) {
+  if (!job || typeof job !== "object") return 0;
+  if (BATCH_JOB_KINDS.includes(job.kind)) return batchRetryPlan(job)?.retry.length ?? 0;
+  return job.kind && job.input ? 1 : 0;
+}

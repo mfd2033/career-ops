@@ -65,3 +65,28 @@ export function formatRunEngine(cliId, model) {
   const m = typeof model === "string" ? model.trim() : "";
   return m ? `${name} · ${m}` : name;
 }
+
+/**
+ * 批量任务用到多个工具时的引擎行：各工具的「名 · 模型」按顺序用 " + " 连接。
+ * 单工具/旧数据回退 `formatRunEngine(cliId, model)`，没记录时返回 null
+ * （读取端仍按「未记录」处理，不占位、不回填）。
+ *
+ * @param {Array<{ cliId?: unknown, model?: unknown }> | null | undefined} engines
+ * @param {unknown} [fallbackCliId]
+ * @param {unknown} [fallbackModel]
+ * @returns {string|null}
+ */
+export function formatRunEngines(engines, fallbackCliId, fallbackModel) {
+  const list = Array.isArray(engines) ? engines : [];
+  const parts = [];
+  const seen = new Set();
+  for (const e of list) {
+    const cliId = e && typeof e.cliId === "string" ? e.cliId : "";
+    if (!cliId || seen.has(cliId)) continue;
+    seen.add(cliId);
+    const text = formatRunEngine(cliId, e.model);
+    if (text) parts.push(text);
+  }
+  if (parts.length > 0) return parts.join(" + ");
+  return formatRunEngine(fallbackCliId, fallbackModel);
+}

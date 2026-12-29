@@ -72,39 +72,59 @@ test("菜单打开时读取当前引擎与本机工具，只渲染已安装项�
 });
 
 test("job-store：显式覆盖只影响这一次派发，未传覆盖值时仍走共享解析", () => {
-  assert.match(JOB_STORE, /type StartOpts = \{[^}]*cliId\?: string; model\?: string \};/, "StartOpts 必须支持可选的 cliId/model 覆盖");
+  assert.match(
+    JOB_STORE,
+    /type StartOpts = \{[^}]*cliId\?: string; model\?: string; engines\?: EvalEnginePick\[\] \};/,
+    "StartOpts 必须支持可选的 cliId/model 或批量 engines 覆盖",
+  );
   const from = JOB_STORE.indexOf("const startJob = useCallback(");
   assert.ok(from >= 0, "startJob 不见了");
-  const block = flat(JOB_STORE.slice(from, from + 1600));
-  assert.match(
-    block,
-    /const engine = opts\.cliId \? \{ cliId: opts\.cliId, model: opts\.model \|\| undefined \} : await resolveEngineFallback\(\);/,
-    "传了覆盖值就用它；没传就仍取派发这一刻的当前设置",
-  );
+  const block = flat(JOB_STORE.slice(from, from + 2200));
+  assert.match(block, /const engines = opts\.engines\?\.length \? opts\.engines/, "批量显式 engines 优先");
+  assert.match(block, /opts\.cliId \? \[\{ cliId: opts\.cliId/, "单工具显式覆盖折成单元素引擎列表");
+  assert.match(block, /await resolveEngineFallback\(\)/, "没传覆盖值时仍取派发这一刻的当前设置");
+  assert.match(block, /dispatchJob\(id, opts, engines, 0\)/, "解析后的引擎交给共享派发体");
 });
 
 test("每个评估入口都接上了分段按钮与可选工具菜单，并把选择透传给 startJob", () => {
-  const entries = [
+  const singleEntries = [
     ["components/quick-evaluate.tsx", "首页快速评估条"],
     ["components/reevaluate-button.tsx", "报告页重新评估"],
-    ["components/pipeline-view.tsx", "管道页批量重新评估"],
     ["components/explore/discovery-card.tsx", "探索页行内评估"],
-    ["components/explore/results-list.tsx", "探索页批量评估"],
-    ["components/inbox/shortlist-tray.tsx", "收件箱候选池批量评估"],
     ["components/map/map-view.tsx", "地图页评估与重试"],
   ];
-  for (const [rel, label] of entries) {
+  for (const [rel, label] of singleEntries) {
     const src = flat(read(rel));
-    assert.match(src, /useEvalEngineMenu\(\)/, `${label} 没有接入可选工具菜单`);
+    assert.match(src, /useEvalEngineMenu\(\)/, `${label} 没有接入单选工具菜单`);
     assert.match(src, /\.toggleAt\(e\.currentTarget,/, `${label} 的 ▾ 按钮没有打开菜单`);
     assert.match(src, /evalMenu\.node/, `${label} 没有渲染菜单节点`);
   }
+  // 批量入口：可多选 + 逐工具选模型，分配预览需要任务总数（toggleAt 第三参）。
+  const batchEntries = [
+    ["components/pipeline-view.tsx", "管道页批量重新评估", "evalMenu.node"],
+    ["components/explore/results-list.tsx", "探索页批量评估", "batchMenu.node"],
+    ["components/inbox/shortlist-tray.tsx", "收件箱候选池批量评估", "evalMenu.node"],
+  ];
+  for (const [rel, label, nodeRef] of batchEntries) {
+    const src = flat(read(rel));
+    assert.match(src, /useEvalEngineMenu\("evaluate"\)/, `${label} 没有接入批量多选菜单`);
+    assert.match(src, /\.toggleAt\(\s*e\.currentTarget,/, `${label} 的 ▾ 按钮没有打开菜单`);
+    assert.match(src, new RegExp(nodeRef.replace(".", "\\.")), `${label} 没有渲染菜单节点`);
+  }
+  // 探索页结果区：单条仍走单选菜单（与行内评估同路），多条才用批量菜单。
+  const list = flat(read("components/explore/results-list.tsx"));
+  assert.match(list, /const singleMenu = useEvalEngineMenu\(\)/, "单条选择必须保留单选菜单");
+  assert.match(list, /const batchMenu = useEvalEngineMenu\("evaluate"\)/, "多条选择用批量菜单");
   // 托盘只是把选择交给上层派发；真正带进 startJob 的覆盖值落在收件箱分诊组件里。
   const tray = flat(read("components/inbox/shortlist-tray.tsx"));
   assert.match(tray, /onScore\(choice\)/, "收件箱托盘必须把选定的工具交给 onScore");
   const inbox = flat(read("components/inbox/inbox-triage.tsx"));
-  assert.match(inbox, /const scoreShortlist = \(choice: EvalEngineChoice = null\) => \{/, "收件箱候选池评分必须接收可选工具");
-  assert.match(inbox, /\.\.\.\(choice \?\? \{\}\)/, "收件箱候选池评分必须把工具选择透传给 startJob");
+  assert.match(
+    inbox,
+    /const scoreShortlist = \(choice: EvalEngineChoice \| EvalEnginePick\[\] = null\) => \{/,
+    "收件箱候选池评分必须接收单选或多选工具",
+  );
+  assert.match(inbox, /Array\.isArray\(choice\) \? \{ engines: choice \} : \(choice \?\? \{\}\)/, "收件箱候选池评分必须把工具选择透传给 startJob");
 });
 
 test("菜单文案中英成对", () => {
@@ -131,6 +151,38 @@ test("菜单文案中英成对", () => {
     "jobs.evalMenuGoConfig",
     "jobs.evalMenuPickHint",
     "jobs.evalMenuNoCurrent",
+    "jobs.evalMenuBatchAria",
+    "jobs.evalMenuBatchRetryAria",
+    "jobs.evalMenuBatchTitle",
+    "jobs.evalMenuBatchRetryTitle",
+    "jobs.evalMenuBatchSub",
+    "jobs.evalMenuBatchSubStrong",
+    "jobs.evalMenuBatchNote",
+    "jobs.evalMenuModelLabel",
+    "jobs.evalMenuBatchDefaultNote",
+    "jobs.evalMenuDefaultOpt",
+    "jobs.evalMenuAutoModel",
+    "jobs.evalMenuNoModels",
+    "jobs.evalMenuDistTitle",
+    "jobs.evalMenuDistNone",
+    "jobs.evalMenuDistAllOne",
+    "jobs.evalMenuDistEven",
+    "jobs.evalMenuDistUnit",
+    "jobs.evalMenuDistNote",
+    "jobs.evalMenuDistSlot",
+    "jobs.evalMenuDistSepItems",
+    "jobs.evalMenuDistSepLines",
+    "jobs.evalMenuDistEmpty",
+    "jobs.evalMenuApplyNone",
+    "jobs.evalMenuApplyOneEvaluate",
+    "jobs.evalMenuApplyManyEvaluate",
+    "jobs.evalMenuApplyOneRetry",
+    "jobs.evalMenuApplyManyRetry",
+    "jobs.evalMenuBatchPickHint",
+    "jobs.evalMenuBatchPickHintRetry",
+    "jobs.engineDistTitle",
+    "jobs.engineDistTotal",
+    "jobs.engineDistItems",
   ];
   for (const key of keys) {
     assert.ok(EN_BLOCK.includes(`"${key}":`), `英文词典缺 ${key}`);

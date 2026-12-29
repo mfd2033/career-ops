@@ -3,9 +3,10 @@
 import { useMemo } from "react";
 import { ChevronDown, RotateCcw, Square } from "lucide-react";
 import type { Job } from "@/components/jobs/job-store";
-import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
+import { useEvalEngineMenu, type EvalEngineChoice, type EvalEnginePick } from "@/components/eval-engine-menu";
 import { useI18n } from "@/lib/i18n/context";
 import { retryableJobIds, stoppableJobIds } from "@/lib/jobs-filter.mjs";
+import { retryItemCount } from "@/lib/job-retry.mjs";
 
 // ADR-0103 修订 6：整视图 / 整列表的「全部停止 / 全部重试」按钮。
 //
@@ -13,7 +14,7 @@ import { retryableJobIds, stoppableJobIds } from "@/lib/jobs-filter.mjs";
 // canRetryJob 的唯一判定），计数与实际派发集合同源。页面筛选行右侧用 page
 // 形态（两个按钮常显，无目标时置灰并说明）；侧栏工作器托盘用 tray 形态
 // （空间紧，只渲染有目标的那一个，两者都没有时整行不渲染）。
-export type WorkerAllActionRequest = { kind: "stop" | "retry"; targets: Job[]; choice?: EvalEngineChoice };
+export type WorkerAllActionRequest = { kind: "stop" | "retry"; targets: Job[]; choice?: EvalEngineChoice | EvalEnginePick[] };
 
 export function WorkerAllActionButtons({
   jobs,
@@ -26,12 +27,17 @@ export function WorkerAllActionButtons({
   onRequest: (request: WorkerAllActionRequest) => void;
 }) {
   const { t } = useI18n();
-  const evalMenu = useEvalEngineMenu();
+  const evalMenu = useEvalEngineMenu("retry");
   const { stoppable, retryable } = useMemo(() => {
     const byId = new Map(jobs.map((job) => [String(job.id), job]));
     const lookup = (ids: string[]) => ids.map((id) => byId.get(id)).filter((job): job is Job => !!job);
     return { stoppable: lookup(stoppableJobIds(jobs)), retryable: lookup(retryableJobIds(jobs)) };
   }, [jobs]);
+  // 批量菜单分配预览按本轮实际要重跑的任务项数计数（批量卡只算失败项子集）。
+  const retryItemTotal = useMemo(
+    () => retryable.reduce((sum, job) => sum + retryItemCount(job), 0),
+    [retryable],
+  );
 
   if (variant === "tray") {
     if (stoppable.length === 0 && retryable.length === 0) return null;
@@ -61,8 +67,10 @@ export function WorkerAllActionButtons({
               <button
                 type="button"
                 onClick={(e) =>
-                  evalMenu.toggleAt(e.currentTarget, (choice) =>
-                    onRequest({ kind: "retry", targets: retryable, choice }),
+                  evalMenu.toggleAt(
+                    e.currentTarget,
+                    (choice) => onRequest({ kind: "retry", targets: retryable, choice }),
+                    retryItemTotal,
                   )
                 }
                 title={t("jobs.evalMenuRetryToggle")}
@@ -113,8 +121,10 @@ export function WorkerAllActionButtons({
           <button
             type="button"
             onClick={(e) =>
-              evalMenu.toggleAt(e.currentTarget, (choice) =>
-                onRequest({ kind: "retry", targets: retryable, choice }),
+              evalMenu.toggleAt(
+                e.currentTarget,
+                (choice) => onRequest({ kind: "retry", targets: retryable, choice }),
+                retryItemTotal,
               )
             }
             disabled={retryable.length === 0}

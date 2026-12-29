@@ -3,15 +3,30 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Check } from "lucide-react";
 import { useI18n } from "@/lib/i18n/context";
 import { resolveEngineConfig } from "@/lib/saved-cli";
 import { cliDisplayName } from "@/lib/cli-labels.mjs";
-import { isSelectableTool, splitInstalledTools } from "@/lib/eval-engine-menu.mjs";
+import {
+  buildBatchEnginePicks,
+  effectiveEngineModel,
+  isSelectableTool,
+  modelSelectChoices,
+  splitInstalledTools,
+} from "@/lib/eval-engine-menu.mjs";
+import { distributeCounts, engineSlots } from "@/lib/batch-engines.mjs";
 import { cn } from "@/lib/cn";
 
 /** 本次评估临时指定的 AI 工具；null = 沿用配置页「当前使用」的默认路径。 */
-export type EvalEngineChoice = { cliId: string; model?: string } | null;
+export type EvalEnginePick = { cliId: string; model?: string };
+export type EvalEngineChoice = EvalEnginePick | null;
+/** 批量菜单勾选的有序工具列表（至少 1 个；每项自带模型）。 */
+export type EvalEnginePicks = EvalEnginePick[];
+/** single = 单条评估/重试（单选，点即派发）；evaluate/retry = 批量（可多选+逐工具选模型）。 */
+export type EvalMenuKind = "single" | "evaluate" | "retry";
+
+type SinglePickHandler = (choice: EvalEngineChoice) => void;
+type BatchPickHandler = (choices: EvalEnginePicks) => void;
 
 type CliRow = {
   id: string;
@@ -19,7 +34,7 @@ type CliRow = {
   installed?: boolean;
   usable?: boolean;
   version?: string;
-  model?: { default?: string };
+  model?: { default?: string; options?: { id: string; label?: string }[] };
 };
 
 type LoadState =
@@ -38,16 +53,35 @@ function fmtVersion(version?: string): string {
 /**
  * 评估按钮旁 `▾` 的可选工具菜单。
  *
- * 主按钮保持一键直达（走配置页「当前使用」）；这里只负责可选切换：打开时按需
- * 读取当前引擎与 /api/clis，点选后把覆盖值交给调用方，仅影响这一次派发。
+ * 单条（default）：主按钮保持一键直达（走配置页「当前使用」）；菜单只负责可选切换，
+ * 点选后把覆盖值交给调用方，仅影响这一次派发。
+ * 批量（"evaluate" / "retry"）：菜单可勾选多个工具，勾选后每个工具下方出现自己的模型
+ * 下拉（当前设置默认沿用已保存模型，其他工具默认用各自默认模型）；点底部按钮把有序
+ * 工具列表交给调用方，任务由派发方/服务端按顺序轮流平均分配。配置页「当前使用」不变。
+ *
  * 返回的 `node` 通过 portal 挂到 body，避免卡片 hover 的 transform 影响 fixed 定位。
  */
-export function useEvalEngineMenu() {
+export function useEvalEngineMenu(kind?: "single"): {
+  toggleAt: (el: HTMLElement | null, onPick: SinglePickHandler) => void;
+  close: () => void;
+  node: React.ReactNode;
+};
+export function useEvalEngineMenu(kind: "evaluate" | "retry"): {
+  toggleAt: (el: HTMLElement | null, onPick: BatchPickHandler, total: number) => void;
+  close: () => void;
+  node: React.ReactNode;
+};
+export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
   const { t } = useI18n();
+  const batch = kind !== "single";
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  const onPickRef = useRef<(choice: EvalEngineChoice) => void>(() => {});
+  // 批量菜单的临时勾选与逐工具模型选择（只在本次菜单打开期间有效）。
+  const [checked, setChecked] = useState<string[]>([]);
+  const [models, setModels] = useState<Record<string, string>>({});
+  const [total, setTotal] = useState(0);
+  const onPickRef = useRef<SinglePickHandler | BatchPickHandler>(() => {});
   const popRef = useRef<HTMLDivElement | null>(null);
   const reqRef = useRef(0);
 
@@ -80,7 +114,11 @@ export function useEvalEngineMenu() {
   }, []);
 
   const toggleAt = useCallback(
-    (el: HTMLElement | null, onPick: (choice: EvalEngineChoice) => void) => {
+    (
+      el: HTMLElement | null,
+      onPick: SinglePickHandler | BatchPickHandler,
+      pickTotal?: number,
+    ) => {
       if (!el) return;
       if (anchor === el) {
         close();
@@ -91,12 +129,15 @@ export function useEvalEngineMenu() {
       onPickRef.current = onPick;
       setAnchor(el);
       setPos(null);
+      setChecked([]);
+      setModels({});
+      setTotal(batch ? Math.max(0, Math.trunc(pickTotal ?? 0)) : 0);
       void load();
     },
-    [anchor, close, load],
+    [anchor, batch, close, load],
   );
 
-  // 弹出层按视口定位：右缘对齐按钮，放不下就向上翻；加载态高度变化后重新量。
+  // 弹出层按视口定位：右缘对齐按钮，放不下就向上翻；加载态/分配预览高度变化后重新量。
   useLayoutEffect(() => {
     if (!anchor) return;
     const pop = popRef.current;
@@ -109,7 +150,7 @@ export function useEvalEngineMenu() {
     let top = rect.bottom + 8;
     if (top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 8);
     setPos((prev) => (prev && prev.left === left && prev.top === top ? prev : { left, top }));
-  }, [anchor, loadState]);
+  }, [anchor, loadState, checked, models, total]);
 
   useEffect(() => {
     if (!anchor) return;
@@ -144,9 +185,17 @@ export function useEvalEngineMenu() {
   }, [anchor, close]);
 
   const pick = (choice: EvalEngineChoice) => {
-    const fn = onPickRef.current;
+    const fn = onPickRef.current as SinglePickHandler;
     close();
     fn(choice);
+  };
+
+  const toggleTool = (id: string) => {
+    setChecked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const setToolModel = (id: string, value: string) => {
+    setModels((prev) => ({ ...prev, [id]: value }));
   };
 
   let content: React.ReactNode = null;
@@ -156,9 +205,234 @@ export function useEvalEngineMenu() {
     currentName =
       (loadState.currentCliId ? current?.name || cliDisplayName(loadState.currentCliId) : "") ||
       t("jobs.evalMenuNoCurrent");
-    const currentRow = loadState.currentCliId ? current ?? { id: loadState.currentCliId } : null;
 
-    if (others.length === 0) {
+    if (batch) {
+      if (others.length === 0) {
+        // 没有其他已安装工具可比较/组合：与单选菜单同一空态（主按钮仍走当前设置）。
+        content = (
+          <>
+            <div className="mt-2.5 rounded-xl border border-dashed border-border bg-surface/40 px-3 py-4 text-center">
+              <p className="text-[12.5px] font-medium text-foreground">{t("jobs.evalMenuEmptyTitle")}</p>
+              <p className="mt-1 text-[11px] text-muted">{t("jobs.evalMenuEmptyDesc")}</p>
+            </div>
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <Link href="/config#engine" className="text-[11px] text-brand-text hover:underline">
+                {t("jobs.evalMenuGoConfig")}
+              </Link>
+              <span className="text-[10.5px] text-faint">{t("jobs.evalMenuEmptyFoot", { name: currentName })}</span>
+            </div>
+          </>
+        );
+      } else {
+        const split = { current, others };
+        const rows = [
+          ...(current ? [{ cli: current, isCurrent: true }] : []),
+          ...others.map((cli) => ({ cli, isCurrent: false })),
+        ];
+        const picks = buildBatchEnginePicks(split, checked, models, loadState.currentModel);
+        const counts = distributeCounts(total, picks);
+        const slots = engineSlots(total, picks);
+        const pickedInfo = picks.map((p, idx) => {
+          const row = rows.find((r) => r.cli.id === p.cliId);
+          const cli = row?.cli ?? null;
+          const isCurrent = row?.isCurrent === true;
+          return {
+            pick: p,
+            name: cli?.name || cliDisplayName(p.cliId),
+            model: effectiveEngineModel(cli, isCurrent, loadState.currentModel, models[p.cliId]),
+            count: counts[idx] ?? 0,
+            slots: slots[idx] ?? [],
+          };
+        });
+        const apply = () => {
+          if (picks.length === 0) return;
+          const fn = onPickRef.current as BatchPickHandler;
+          close();
+          fn(picks);
+        };
+        const sepItems = t("jobs.evalMenuDistSepItems");
+        const sepLines = t("jobs.evalMenuDistSepLines");
+
+        content = (
+          <>
+            <div className="mt-2.5 grid gap-1">
+              {rows.map(({ cli, isCurrent }) => {
+                const selectable = isSelectableTool(cli);
+                const selected = selectable && checked.includes(cli.id);
+                const choices = modelSelectChoices(cli, isCurrent, loadState.currentModel);
+                const selectValue = models[cli.id] ?? (isCurrent ? loadState.currentModel ?? "" : "");
+                const note = isCurrent
+                  ? loadState.currentModel
+                    ? t("jobs.evalMenuKeepModel", { model: loadState.currentModel })
+                    : t("jobs.evalMenuKeepModelAuto")
+                  : selectable
+                    ? cli.model?.default
+                      ? t("jobs.evalMenuBatchDefaultNote", { model: cli.model.default })
+                      : t("jobs.evalMenuDefaultModel")
+                    : t("jobs.evalMenuUnusableHint");
+                return (
+                  <div
+                    key={cli.id}
+                    className={cn(
+                      "rounded-xl border transition-colors",
+                      selected ? "border-brand/30 bg-brand/[0.07]" : "border-transparent",
+                      !selectable && "opacity-55",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={selected}
+                      disabled={!selectable}
+                      aria-disabled={!selectable}
+                      onClick={selectable ? () => toggleTool(cli.id) : undefined}
+                      className={cn(
+                        "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40",
+                        selectable ? "hover:bg-surface-hover" : "cursor-not-allowed",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "flex size-4 shrink-0 items-center justify-center rounded border transition-colors",
+                          selected ? "border-brand bg-brand text-brand-foreground" : "border-border bg-surface",
+                        )}
+                        aria-hidden="true"
+                      >
+                        {selected && <Check className="size-3" strokeWidth={3} />}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-baseline gap-1.5 text-[12.5px] font-medium text-foreground">
+                          {cli.name || cliDisplayName(cli.id)}
+                          {cli.version && (
+                            <span className="font-mono text-[10px] font-normal text-faint">{fmtVersion(cli.version)}</span>
+                          )}
+                        </span>
+                        <span className="mt-0.5 block text-[10.5px] text-faint">{note}</span>
+                      </span>
+                      {isCurrent ? (
+                        <span className="shrink-0 rounded-md bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand-text">
+                          {t("jobs.evalMenuBadgeCurrent")}
+                        </span>
+                      ) : (
+                        !selectable && (
+                          <span className="shrink-0 rounded-md border border-border px-1.5 py-0.5 text-[10px] font-medium text-faint">
+                            {t("jobs.evalMenuBadgeUnusable")}
+                          </span>
+                        )
+                      )}
+                    </button>
+                    {selected && (
+                      <div className="flex items-center gap-2 pr-2.5 pb-2.5 pl-9">
+                        <label
+                          htmlFor={`eval-engine-model-${cli.id}`}
+                          className="shrink-0 text-[10.5px] text-faint"
+                        >
+                          {t("jobs.evalMenuModelLabel")}
+                        </label>
+                        {choices.length > 0 ? (
+                          <select
+                            id={`eval-engine-model-${cli.id}`}
+                            value={selectValue}
+                            onChange={(e) => setToolModel(cli.id, e.target.value)}
+                            className="h-7 min-w-0 flex-1 cursor-pointer rounded-lg border border-border bg-surface px-2 text-[11px] text-foreground outline-none transition-colors hover:border-brand focus-visible:ring-2 focus-visible:ring-brand/40"
+                          >
+                            {choices.map((o) => (
+                              <option key={o.id || "__default"} value={o.id}>
+                                {o.labelKind === "keep"
+                                  ? o.model
+                                    ? t("jobs.evalMenuKeepModel", { model: o.model })
+                                    : t("jobs.evalMenuKeepModelAuto")
+                                  : o.labelKind === "default"
+                                    ? t("jobs.evalMenuDefaultOpt", { model: o.model || t("jobs.evalMenuAutoModel") })
+                                    : o.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="text-[10.5px] text-faint">{t("jobs.evalMenuNoModels")}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-2.5 border-t border-border pt-2.5 text-[10.5px] leading-relaxed text-faint">
+              {t("jobs.evalMenuBatchNote")}
+            </p>
+            <div className="mt-2.5 border-t border-border pt-2.5" aria-live="polite">
+              <div className="flex items-center justify-between gap-2 text-[10.5px] text-faint">
+                <strong className="font-medium text-muted">{t("jobs.evalMenuDistTitle")}</strong>
+                <span>
+                  {pickedInfo.length === 0
+                    ? t("jobs.evalMenuDistNone")
+                    : pickedInfo.length === 1
+                      ? t("jobs.evalMenuDistAllOne", { total })
+                      : t("jobs.evalMenuDistEven", { total, n: pickedInfo.length })}
+                </span>
+              </div>
+              {pickedInfo.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {pickedInfo.map((p) => (
+                    <span
+                      key={p.pick.cliId}
+                      title={`${p.name}${p.model ? ` · ${p.model}` : ""}`}
+                      className="inline-flex max-w-full items-baseline gap-1 rounded-full bg-surface-hover px-2 py-0.5 text-[11px] whitespace-nowrap text-muted"
+                    >
+                      <b className="font-medium text-foreground">{p.name}</b>
+                      {p.model && <span className="max-w-[120px] truncate font-mono text-[10px] text-faint">{p.model}</span>}
+                      <span className="font-semibold tabular-nums text-brand-text">{p.count}</span>
+                      <span>{t("jobs.evalMenuDistUnit")}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+              {pickedInfo.length > 1 && (
+                <p className="mt-1.5 text-[11px] text-muted">
+                  {t("jobs.evalMenuDistNote", {
+                    lines: pickedInfo
+                      .filter((p) => p.slots.length > 0)
+                      .map((p) => t("jobs.evalMenuDistSlot", { items: p.slots.join(sepItems), name: p.name }))
+                      .join(sepLines),
+                  })}
+                </p>
+              )}
+              {pickedInfo.length === 0 && (
+                <p className="mt-1.5 text-[11px] text-muted">{t("jobs.evalMenuDistEmpty")}</p>
+              )}
+            </div>
+            <div className="mt-3">
+              <button
+                type="button"
+                onClick={apply}
+                disabled={pickedInfo.length === 0}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-brand px-3 py-2 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-200 focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {pickedInfo.length === 0
+                  ? t("jobs.evalMenuApplyNone")
+                  : pickedInfo.length === 1
+                    ? t(kind === "retry" ? "jobs.evalMenuApplyOneRetry" : "jobs.evalMenuApplyOneEvaluate", {
+                        name: pickedInfo[0].name,
+                        total,
+                      })
+                    : t(kind === "retry" ? "jobs.evalMenuApplyManyRetry" : "jobs.evalMenuApplyManyEvaluate", {
+                        n: pickedInfo.length,
+                        total,
+                      })}
+              </button>
+            </div>
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <Link href="/config#engine" className="text-[11px] text-brand-text hover:underline">
+                {t("jobs.evalMenuManage")}
+              </Link>
+              <span className="text-[10.5px] text-faint">
+                {t(kind === "retry" ? "jobs.evalMenuBatchPickHintRetry" : "jobs.evalMenuBatchPickHint")}
+              </span>
+            </div>
+          </>
+        );
+      }
+    } else if (others.length === 0) {
       content = (
         <>
           <div className="mt-2.5 rounded-xl border border-dashed border-border bg-surface/40 px-3 py-4 text-center">
@@ -174,6 +448,7 @@ export function useEvalEngineMenu() {
         </>
       );
     } else {
+      const currentRow = loadState.currentCliId ? current ?? ({ id: loadState.currentCliId } as CliRow) : null;
       content = (
         <>
           <div className="grid gap-1">
@@ -294,11 +569,18 @@ export function useEvalEngineMenu() {
     );
   }
 
+  const title = batch
+    ? t(kind === "retry" ? "jobs.evalMenuBatchRetryTitle" : "jobs.evalMenuBatchTitle")
+    : t("jobs.evalMenuTitle");
+  const ariaLabel = batch
+    ? t(kind === "retry" ? "jobs.evalMenuBatchRetryAria" : "jobs.evalMenuBatchAria")
+    : t("jobs.evalMenuAria");
+
   const node = anchor
     ? createPortal(
         <div
           ref={popRef}
-          className="fixed z-[70] w-[min(348px,calc(100vw-24px))]"
+          className={cn("fixed z-[70]", batch ? "w-[min(360px,calc(100vw-24px))]" : "w-[min(348px,calc(100vw-24px))]")}
           style={{
             left: pos?.left ?? -9999,
             top: pos?.top ?? -9999,
@@ -307,17 +589,27 @@ export function useEvalEngineMenu() {
         >
           <div
             role="menu"
-            aria-label={t("jobs.evalMenuAria")}
-            className="rounded-2xl border border-border bg-surface p-3.5 shadow-[0_18px_44px_rgb(0_0_0/0.2)]"
+            aria-label={ariaLabel}
+            className={cn(
+              "rounded-2xl border border-border bg-surface p-3.5 shadow-[0_18px_44px_rgb(0_0_0/0.2)]",
+              batch && "max-h-[min(82vh,640px)] overflow-y-auto",
+            )}
           >
             <div>
-              <p className="text-[13px] font-semibold text-foreground">{t("jobs.evalMenuTitle")}</p>
+              <p className="text-[13px] font-semibold text-foreground">{title}</p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-faint">
                 {loadState.status === "ready" ? (
-                  <>
-                    {t("jobs.evalMenuSubPrefix")}
-                    <strong className="font-medium text-muted">{currentName}</strong>
-                  </>
+                  batch ? (
+                    <>
+                      {t("jobs.evalMenuBatchSub")}
+                      <strong className="font-medium text-muted">{t("jobs.evalMenuBatchSubStrong")}</strong>
+                    </>
+                  ) : (
+                    <>
+                      {t("jobs.evalMenuSubPrefix")}
+                      <strong className="font-medium text-muted">{currentName}</strong>
+                    </>
+                  )
                 ) : (
                   t("jobs.evalMenuSubFallback")
                 )}

@@ -27,3 +27,69 @@ export function splitInstalledTools(clis, currentCliId) {
   const others = installed.filter((c) => c.id !== currentCliId);
   return { current, others };
 }
+
+/**
+ * 批量菜单里某个工具的模型下拉项（第一项恒为「默认」档）：
+ * - 当前设置：第一项沿用已保存模型（id 就是已保存模型，没保存时为空串）；
+ * - 其他工具：第一项为空串（不传 model → 用该工具默认模型）。
+ * 其余项来自 /api/clis 返回的该工具自己的模型目录，已保存模型不重复列一项。
+ *
+ * @param {{ model?: { default?: string, options?: { id?: string, label?: string }[] } } | null | undefined} cli
+ * @param {boolean} isCurrent
+ * @param {string | null | undefined} savedModel
+ * @returns {{ id: string, labelKind: "keep" | "default" | "option", label?: string, model?: string }[]}
+ */
+export function modelSelectChoices(cli, isCurrent, savedModel) {
+  const saved = typeof savedModel === "string" ? savedModel : "";
+  const options = Array.isArray(cli?.model?.options) ? cli.model.options : [];
+  const list = options
+    .filter((o) => o && typeof o.id === "string" && o.id)
+    .map((o) => ({ id: o.id, labelKind: "option", label: o.label || o.id }));
+  if (isCurrent) {
+    const rest = saved ? list.filter((o) => o.id !== saved) : list;
+    return [{ id: saved, labelKind: "keep", model: saved }, ...rest];
+  }
+  return [{ id: "", labelKind: "default", model: cli?.model?.default || "" }, ...list];
+}
+
+/**
+ * 该工具在本次批量里最终会用的模型（仅用于分配预览显示，不改变派发语义：
+ * 其他工具选「默认」时派发不带 model，由 CLI 自己选默认）。
+ *
+ * @param {{ model?: { default?: string } } | null | undefined} cli
+ * @param {boolean} isCurrent
+ * @param {string | null | undefined} savedModel
+ * @param {string | undefined} pickedModel
+ * @returns {string}
+ */
+export function effectiveEngineModel(cli, isCurrent, savedModel, pickedModel) {
+  const picked = typeof pickedModel === "string" ? pickedModel : "";
+  if (isCurrent) return picked || (typeof savedModel === "string" ? savedModel : "");
+  return picked || cli?.model?.default || "";
+}
+
+/**
+ * 把批量菜单的勾选状态折成派发用的有序工具列表：顺序与菜单一致（当前设置
+ * 在前，其余按检测顺序），未勾选 / 不可用 / 已安装过滤之外的一律忽略。
+ *
+ * @param {{ current: object | null, others: object[] }} split - splitInstalledTools 的结果
+ * @param {string[] | Set<string>} checkedIds
+ * @param {Record<string, string>} models - cliId → 选中的模型（"" 表示默认档）
+ * @param {string | null | undefined} savedModel
+ * @returns {{ cliId: string, model?: string }[]}
+ */
+export function buildBatchEnginePicks(split, checkedIds, models, savedModel) {
+  const checked = checkedIds instanceof Set ? checkedIds : new Set(Array.isArray(checkedIds) ? checkedIds : []);
+  const picks = [];
+  const rows = [...(split.current ? [split.current] : []), ...(split.others ?? [])];
+  for (const cli of rows) {
+    if (!cli || !cli.id || !checked.has(cli.id) || !isSelectableTool(cli)) continue;
+    const isCurrent = split.current?.id === cli.id;
+    const picked = typeof (models ?? {})[cli.id] === "string" ? models[cli.id] : "";
+    let model = "";
+    if (isCurrent) model = picked || (typeof savedModel === "string" ? savedModel : "");
+    else model = picked;
+    picks.push(model ? { cliId: cli.id, model } : { cliId: cli.id });
+  }
+  return picks;
+}

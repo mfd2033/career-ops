@@ -96,6 +96,8 @@ export function ledgerRunsToCards(jobs, ledgerRuns, t) {
     runId: r.id,
     cliId: r.cliId,
     model: r.model,
+    // 多工具批量台账行：完整「工具 · 模型」组合随卡带出（旧行缺省不占位）。
+    engines: Array.isArray(r.engines) ? r.engines : undefined,
     status: r.status === "done" ? "done" : "error",
     steps: [],
     text: r.msg || "",

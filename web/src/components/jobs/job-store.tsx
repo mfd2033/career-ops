@@ -9,7 +9,8 @@ import { canRetryJob, batchRetryPlan, nextAttempt, resetJobForRetry } from "@/li
 import { canStopJob } from "@/lib/job-stop.mjs";
 import { pickAdoptableRuns, ADOPT_PREFIX } from "@/lib/job-adopt.mjs";
 import { ledgerRunsToCards } from "@/lib/ledger-display.mjs";
-import type { EvalEngineChoice } from "@/components/eval-engine-menu";
+import type { EvalEngineChoice, EvalEnginePick } from "@/components/eval-engine-menu";
+import { engineForIndex, assignedEngines } from "@/lib/batch-engines.mjs";
 
 export type JobStep = { kind: "tool" | "status"; label: string; ts: number };
 // ADR-0042 决议 5：批量逐项结论（batch-evaluate/batch-checkup 的 item 事件）。
@@ -29,6 +30,9 @@ export type JobItem = {
   reason?: string;
   // ADR-0049：per-item 逐工具步骤（批量运行中实时更新，终态后保留供展开查看）。
   steps?: Array<{ kind: "tool" | "status"; label: string; ts: number }>;
+  // 多工具批量：该项实际分到的工具与模型（单工具旧事件缺省时回退批量的 cliId/model）。
+  cliId?: string;
+  model?: string;
   ts: number;
 };
 // ADR-0042 决议 1：粗阶段——route 层自己真实执行的编排段，终态无阶段。
@@ -69,6 +73,9 @@ export type Job = {
   // 未记录（早于该功能 / 老扩展）——列表不占位，详情页写「未记录」。
   cliId?: string;
   model?: string;
+  // 多工具批量：本次派发用到的工具与模型组合（按分配顺序；只有 1 个时不占位，
+  // 由 cliId/model 表达）。单工具 / 旧卡没有该字段。
+  engines?: EvalEnginePick[];
   // The report this worker references. Known at LAUNCH for pdf (its `input` is the
   // number); for evaluate it's the dispatcher's pre-reserved number, written here
   // ONLY when the run settles as done (see reservedReportNum below), so a failed /
@@ -145,7 +152,7 @@ export type Job = {
   endedAt?: number;
 };
 
-type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; urls?: string[]; ns?: string[]; reportNum?: string; cliId?: string; model?: string };
+type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; urls?: string[]; ns?: string[]; reportNum?: string; cliId?: string; model?: string; engines?: EvalEnginePick[] };
 
 // /api/runs/history 的台账行形状（服务端 run 账本，终态）。tolerant reader：
 // 旧行可能缺字段（ADR-0043 前无 cliId/model，ADR-0045 前无 items/total）。
@@ -162,6 +169,7 @@ type RunLedgerRow = {
   msg?: string;
   cliId?: string;
   model?: string;
+  engines?: EvalEnginePick[];
   items?: JobItem[];
   total?: number;
   parentId?: string;
@@ -177,7 +185,7 @@ type Ctx = {
   // /jobs 主列表与侧栏托盘都合并它，去重口径本地卡胜出。
   ledgerOnlyJobs: Job[];
   startJob: (opts: StartOpts) => string | null;
-  retryJob: (job: Job, choice?: EvalEngineChoice) => void;
+  retryJob: (job: Job, choice?: EvalEngineChoice | EvalEnginePick[], engineOffset?: number) => void;
   removeJob: (id: string) => void;
   cancelJob: (id: string) => void;
   clearFinished: () => void;
@@ -217,9 +225,17 @@ function parseVerdict(text: string): JobResult {
 // 镜像持有的 cliId + model（缺失才回退本地镜像 / 本机默认 CLI）。**新任务、整卡
 // 重试、批量失败子项重试全部走这里**，一律取派发那一刻的最新设置：失败往往就是
 // 因为那个模型不好用，重试必须能吃到用户刚改好的配置，而不是原样再失败一次。
-async function resolveEngineFallback(): Promise<{ cliId?: string; model?: string }> {
+// 多工具批量时调用方传入显式 engines 列表（每项自带模型），这里统一折成单元素数组。
+async function resolveEngineFallback(): Promise<EvalEnginePick[]> {
   const engine = await resolveEngineConfig();
-  return { cliId: engine.cliId || undefined, model: engine.model || undefined };
+  return engine.cliId ? [{ cliId: engine.cliId, ...(engine.model ? { model: engine.model } : {}) }] : [];
+}
+
+/** 把重试入口传来的单选 / 多选覆盖值折成 startJob 的 opts 字段（ledger-only 卡重试用）。 */
+function engineChoiceOpts(choice: EvalEngineChoice | EvalEnginePick[]): { cliId?: string; model?: string; engines?: EvalEnginePick[] } {
+  if (Array.isArray(choice)) return choice.length ? { engines: choice } : {};
+  if (choice?.cliId) return { cliId: choice.cliId, model: choice.model };
+  return {};
 }
 
 // Per-job accumulation for a single-run worker whose events arrive on the
@@ -797,12 +813,14 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
   // 卡片上的 cliId/model 只记录「上一轮尝试请求了什么」，由下面的 patch 在
   // 本次真正派发前改写成本次的值。
   const dispatchJob = useCallback(
-    (id: string, opts: StartOpts, engine: { cliId?: string; model?: string }) => {
+    (id: string, opts: StartOpts, engines: EvalEnginePick[], engineOffset = 0) => {
       if (!opts.urls && !opts.ns) {
         // Single-run worker (evaluate/pdf/fix-portal): POST returns {runId}
         // immediately (ADR-0020) and the worker's events arrive on the shared
         // /api/events channel — this tab holds NO per-task connection.
         (async () => {
+          // 单任务：多张卡一起重试时按累计顺位轮流取一个工具（与批量分配同一套规则）。
+          const engine = engineForIndex(engines, 0, engineOffset) ?? engines[0] ?? {};
           const { cliId, model } = engine;
           if (!cliId) {
             patch(id, (j) => ({
@@ -815,7 +833,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
           }
           // ADR-0043 运行引擎：把「派发给」的引擎记在卡片上——就是下面送进
           // /api/run 的同一对值，不另取一份、不回读「当前使用」。
-          patch(id, (j) => ({ ...j, cliId, model }));
+          patch(id, (j) => ({ ...j, cliId, model, engines: undefined }));
           accs.current.set(id, { opts, text: "", verdictLine: "", doneTokens: 0, doneCostUsd: null, steps: [], lastSeq: 0 });
           try {
             const res = await fetch("/api/run", {
@@ -912,8 +930,9 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
       batchControllers.current.set(id, controller);
 
       (async () => {
-        const { cliId, model } = engine;
-        if (!cliId) {
+        // 第 1 项分到的工具作为本卡的主引擎；多工具时其余组合记在 engines（卡片引擎行）。
+        const first = engineForIndex(engines, 0, engineOffset) ?? engines[0];
+        if (!first?.cliId) {
           accs.current.delete(id);
           patch(id, (j) => ({
             ...j,
@@ -923,8 +942,18 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
           }));
           return;
         }
-        // ADR-0043 运行引擎：与送进批量路由的同一对值（批量卡片也在 /jobs 上）。
-        patch(id, (j) => ({ ...j, cliId, model }));
+        const cliId = first.cliId;
+        const model = first.model;
+        const itemCount = (opts.urls ?? opts.ns ?? []).length;
+        const effective = assignedEngines(itemCount, engines, engineOffset);
+        // ADR-0043 运行引擎：与送进批量路由的同一套值（批量卡片也在 /jobs 上）。
+        patch(id, (j) => ({ ...j, cliId, model, engines: effective.length > 1 ? effective : undefined }));
+        // 多工具：发完整 engines + engineOffset 让服务端按同一顺位逐项分配；
+        // 单工具仍发旧的 {cliId, model}，扩展/旧服务端契约不变。
+        const engineBody =
+          engines.length > 1
+            ? { engines: engines.map((e) => (e.model ? { cliId: e.cliId, model: e.model } : { cliId: e.cliId })), engineOffset }
+            : { cliId, model };
         const finish = (status: "done" | "error", lastLabel?: string) => {
         const result = status === "done" ? parseVerdict(acc.verdictLine || acc.text) : undefined;
         const cost = status === "done" && acc.doneTokens > 0 ? { tokens: acc.doneTokens, usd: acc.doneCostUsd ?? undefined } : undefined;
@@ -960,7 +989,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
           const res = await fetch(batchEndpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(isCheckupBatch ? { ns: opts.ns, cliId, model } : { urls: opts.urls, cliId, model }),
+            body: JSON.stringify(isCheckupBatch ? { ns: opts.ns, ...engineBody } : { urls: opts.urls, ...engineBody }),
             signal: controller.signal,
           });
           if (!res.ok || !res.body) {
@@ -995,11 +1024,22 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                   const rNum = typeof ev.reportNum === "number" ? ev.reportNum : 0;
                   const itemUrl = typeof ev.url === "string" ? ev.url : "";
                   const itemLabel0 = typeof ev.label === "string" && ev.label ? ev.label : itemUrl;
+                  const runCliId = typeof ev.cliId === "string" && ev.cliId ? ev.cliId : undefined;
+                  const runModel = typeof ev.model === "string" && ev.model ? ev.model : undefined;
                   patch(id, (j) => ({
                     ...j,
                     items: [
                       ...(j.items ?? []).filter((it) => it.key !== itemUrl),
-                      { key: itemUrl, label: itemLabel0, ok: false, reportNum: rNum, steps: [], ts: Date.now() },
+                      {
+                        key: itemUrl,
+                        label: itemLabel0,
+                        ok: false,
+                        reportNum: rNum,
+                        steps: [],
+                        ...(runCliId ? { cliId: runCliId } : {}),
+                        ...(runModel ? { model: runModel } : {}),
+                        ts: Date.now(),
+                      },
                     ].slice(-100),
                   }));
                 } else if (ev.type === "tool") {
@@ -1050,9 +1090,15 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                   // ADR-0046：子项起止时刻（服务端仅对成功项下发），卡片据此算时长。
                   const itemStartedAt = typeof ev.startedAt === "number" ? ev.startedAt : undefined;
                   const itemFinishedAt = typeof ev.finishedAt === "number" ? ev.finishedAt : undefined;
+                  const itemCliId = typeof ev.cliId === "string" && ev.cliId ? ev.cliId : undefined;
+                  const itemModel = typeof ev.model === "string" && ev.model ? ev.model : undefined;
+                  const engineFields = {
+                    ...(itemCliId ? { cliId: itemCliId } : {}),
+                    ...(itemModel ? { model: itemModel } : {}),
+                  };
                   const jobItem: JobItem = isCheckup
-                    ? { key: String(ev.n), label: `#${ev.n} ${ev.company ?? ""}`.trim(), ok: !!ev.ok, skipped: reason?.startsWith("skipped-running"), star: typeof ev.star === "number" ? ev.star : null, startedAt: itemStartedAt, finishedAt: itemFinishedAt, reason, ts: Date.now() }
-                    : { key: String(ev.url ?? ""), label: String(ev.url ?? ""), ok: !!ev.ok, score: typeof ev.score === "number" ? ev.score : null, reportNum: typeof ev.reportNum === "number" ? ev.reportNum : undefined, startedAt: itemStartedAt, finishedAt: itemFinishedAt, reason, ts: Date.now() };
+                    ? { key: String(ev.n), label: `#${ev.n} ${ev.company ?? ""}`.trim(), ok: !!ev.ok, skipped: reason?.startsWith("skipped-running"), star: typeof ev.star === "number" ? ev.star : null, startedAt: itemStartedAt, finishedAt: itemFinishedAt, reason, ...engineFields, ts: Date.now() }
+                    : { key: String(ev.url ?? ""), label: String(ev.url ?? ""), ok: !!ev.ok, score: typeof ev.score === "number" ? ev.score : null, reportNum: typeof ev.reportNum === "number" ? ev.reportNum : undefined, startedAt: itemStartedAt, finishedAt: itemFinishedAt, reason, ...engineFields, ts: Date.now() };
                   // 标记用语言中立符号；批量评估（url 形）此前渲染成
                   // "#undefined"——改用 jobItem.label 统一两种形状。
                   const itemLabel = jobItem.ok
@@ -1138,12 +1184,15 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
       (async () => {
         // ADR-0093 修订 2：批量失败子项重试不再沿用父批量的引擎快照——与整卡
         // 重试同口径，取派发这一刻的最新模型配置（原因通常就是旧模型跑不动）。
-        // 评估入口的「可选工具」是本次派发的显式覆盖（cliId/model），只影响这一
-        // 次，不写配置页的「当前使用」；没传就仍走共享的 server-first 解析。
-        const engine = opts.cliId
-          ? { cliId: opts.cliId, model: opts.model || undefined }
-          : await resolveEngineFallback();
-        dispatchJob(id, opts, engine);
+        // 入口的「可选工具」是本次派发的显式覆盖（单工具 cliId/model 或多工具
+        // engines 列表），只影响这一次，不写配置页的「当前使用」；没传就仍走共享
+        // 的 server-first 解析。
+        const engines = opts.engines?.length
+          ? opts.engines
+          : opts.cliId
+            ? [{ cliId: opts.cliId, ...(opts.model ? { model: opts.model } : {}) }]
+            : await resolveEngineFallback();
+        dispatchJob(id, opts, engines, 0);
       })();
       return id;
     },
@@ -1156,13 +1205,14 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
   // 无本地卡）不在 store jobs 里、无法原卡复用：按卡上 kind+input 种子一张全新本地卡
   // 走 startJob 同一条派发路径（新 runId、attempt 从 1 起，引擎同样取最新设置）。
   const retryJob = useCallback(
-    (job: Job, choice?: EvalEngineChoice) => {
+    (job: Job, choice?: EvalEngineChoice | EvalEnginePick[], engineOffset = 0) => {
       if (!canRetryJob(job)) return;
       const local = jobsRef.current.find((j) => j.id === job.id);
       if (!local) {
         // 修订 1：ledger-only 单次卡——种子全新本地卡（批量 ledger-only 无 urls/ns，
         // canRetryJob 已拦，走不到这里）。
-        startJob({ title: job.title, subtitle: job.subtitle, kind: job.kind!, input: job.input!, page: job.page, ...(choice ?? {}) });
+        const seedChoice = engineChoiceOpts(choice ?? null);
+        startJob({ title: job.title, subtitle: job.subtitle, kind: job.kind!, input: job.input!, page: job.page, ...seedChoice });
         return;
       }
       const n = nextAttempt(local);
@@ -1176,9 +1226,16 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
       }) as Job;
       patch(local.id, () => reset);
       (async () => {
-        const engine = choice?.cliId
-          ? { cliId: choice.cliId, model: choice.model || undefined }
-          : await resolveEngineFallback();
+        // 重试入口的覆盖值：单工具 {cliId, model}（单条菜单）或多工具数组（批量
+        // 菜单），都没选就取重试这一刻的最新设置。多张卡一起重试时 engineOffset
+        // 让后一张卡接着前一张的顺位继续轮流分配，整批任务才是真正平均分给各工具。
+        const engines = Array.isArray(choice)
+          ? choice.length > 0
+            ? choice
+            : await resolveEngineFallback()
+          : choice?.cliId
+            ? [{ cliId: choice.cliId, ...(choice.model ? { model: choice.model } : {}) }]
+            : await resolveEngineFallback();
         dispatchJob(
           local.id,
           {
@@ -1192,7 +1249,8 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
             urls: reset.urls,
             ns: reset.ns,
           },
-          engine,
+          engines,
+          engineOffset,
         );
       })();
     },

@@ -10,7 +10,7 @@ import { GatePanel } from "./gate-panel";
 import { InputClearButton } from "@/components/input-clear-button";
 import { useExplore } from "./explore-provider";
 import { useJobs } from "@/components/jobs/job-store";
-import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
+import { useEvalEngineMenu, type EvalEngineChoice, type EvalEnginePick } from "@/components/eval-engine-menu";
 import { isSelectable, omitRemoved, resultTabOf, visibleOffers, filterBySalaryMin } from "@/lib/results-view.mjs";
 import { suggestDenyWords } from "@/lib/deny-words.mjs";
 import { countOfferTags, filterByTags, withSelectedCounts, withTags } from "@/lib/result-tags.mjs";
@@ -235,23 +235,24 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
   // 勾选本来就只对未入管、未评估的行开放（isSelectable），所以这个集合天然不会
   // 重复评估。派发会先入管——与行内单条评估同一语义。
   const [evalConfirm, setEvalConfirm] = useState(false);
-  const [evalChoice, setEvalChoice] = useState<EvalEngineChoice>(null);
+  const [evalChoice, setEvalChoice] = useState<EvalEngineChoice | EvalEnginePick[]>(null);
   const { startJob } = useJobs();
-  const evalMenu = useEvalEngineMenu();
+  const singleMenu = useEvalEngineMenu();
+  const batchMenu = useEvalEngineMenu("evaluate");
   // 勾选集一变，上一次的确认就作废：不能让「确认评估」那颗按钮指向另一批岗位。
   const evalSelectionKey = selectedAddable.map((o) => o.url).join("\n");
   useEffect(() => {
     setEvalConfirm(false);
     setEvalChoice(null);
   }, [evalSelectionKey]);
-  const evaluateSelected = (choice: EvalEngineChoice = null) => {
+  const evaluateSelected = (choice: EvalEngineChoice | EvalEnginePick[] = null) => {
     if (selectedAddable.length === 0) return;
     const list = selectedAddable;
     void addToPipeline(list); // evaluating implies it's in the pipeline — record it
     if (list.length === 1) {
       // 单条与行内「评估」完全同路（/api/run 串行，worker 自取报告号）。
       const o = list[0];
-      startJob({ title: `${t("explore.card.evaluatePrefix")} ${o.company}`, subtitle: o.title, kind: "evaluate", input: o.url, page: "/explore", ...(choice ?? {}) });
+      startJob({ title: `${t("explore.card.evaluatePrefix")} ${o.company}`, subtitle: o.title, kind: "evaluate", input: o.url, page: "/explore", ...(Array.isArray(choice) ? { engines: choice } : (choice ?? {})) });
     } else {
       // 多条走 batch-evaluate：它一次预留连续报告号、由编排器统一 merge，才敢并发。
       const batchId = `explore-eval-${Date.now()}`;
@@ -266,7 +267,7 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
           urls,
           page: "/explore",
           batchId: `${batchId}-${i / EVAL_BATCH_MAX + 1}`,
-          ...(choice ?? {}),
+          ...(Array.isArray(choice) ? { engines: choice } : (choice ?? {})),
         });
       }
     }
@@ -281,7 +282,7 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
     });
   };
   // 首击：少量直接派发；大批先落一次确认（选定的工具随确认态保留，确认后生效）。
-  const requestEvaluate = (choice: EvalEngineChoice = null) => {
+  const requestEvaluate = (choice: EvalEngineChoice | EvalEnginePick[] = null) => {
     if (selectedAddable.length === 0) return;
     if (selectedAddable.length <= EVAL_CONFIRM_ABOVE) evaluateSelected(choice);
     else {
@@ -505,7 +506,13 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
                   <button
                     type="button"
                     disabled={selectedAddable.length === 0}
-                    onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => requestEvaluate(choice))}
+                    onClick={(e) => {
+                      if (selectedAddable.length > 1) {
+                        batchMenu.toggleAt(e.currentTarget, (choice) => requestEvaluate(choice), selectedAddable.length);
+                      } else {
+                        singleMenu.toggleAt(e.currentTarget, (choice) => requestEvaluate(choice));
+                      }
+                    }}
                     title={t("jobs.evalMenuToggle")}
                     aria-label={t("jobs.evalMenuToggle")}
                     aria-haspopup="menu"
@@ -531,7 +538,8 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
           )}
         </div>
       </div>
-      {evalMenu.node}
+      {singleMenu.node}
+      {batchMenu.node}
 
       {/* 结果分组 tab —— 与管道页同款：下边框 + 每 tab 计数 */}
       <div className="flex flex-wrap gap-1 border-b border-border">

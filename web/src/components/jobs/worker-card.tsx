@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { fmtDuration } from "@/lib/format";
 import { fmtStartedAt } from "@/lib/started-at.mjs";
 import { doneDurationSeconds, useJobTiming } from "@/lib/eval-duration-client";
-import { formatRunEngine } from "@/lib/cli-labels.mjs";
+import { formatRunEngines } from "@/lib/cli-labels.mjs";
 import { ReportNumLink } from "@/components/report-num-link";
 import { CheckupReportChip } from "@/components/checkup-report-chip";
 import { useCheckupReport } from "@/lib/checkup-report-client";
@@ -128,7 +128,7 @@ export function WorkerCard({
   // ADR-0043 运行引擎（派发时请求的运行时+模型，不是实际加载的）：有就显示，
   // 没有就不占位（列表里缺失 = 无记录，只有详情页才明说「未记录」）。
   const engineText = (() => {
-    const engine = formatRunEngine(job.cliId, job.model);
+    const engine = formatRunEngines(job.engines, job.cliId, job.model);
     return engine ? t("jobs.runEngine", { engine }) : null;
   })();
 

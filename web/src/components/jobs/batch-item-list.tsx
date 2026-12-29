@@ -7,7 +7,7 @@ import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
 import { fmtDuration } from "@/lib/format";
 import { fmtStartedAt } from "@/lib/started-at.mjs";
-import { formatRunEngine } from "@/lib/cli-labels.mjs";
+import { cliDisplayName, formatRunEngine } from "@/lib/cli-labels.mjs";
 import { batchItemDetailHref } from "@/lib/batch-child-ledger.mjs";
 import { BatchItemRetryButton } from "@/components/jobs/batch-item-retry-button";
 import { PostingLinkButton } from "@/components/jobs/posting-link-button";
@@ -55,15 +55,19 @@ export function BatchItemList({
   embedded?: boolean;
 }) {
   const { t } = useI18n();
-  const engine = formatRunEngine(cliId, model);
   const keptSet = new Set(retryKept ?? []);
   const chipClass = embedded
     ? "shrink-0 rounded-[5px] bg-emerald-500/15 px-1.5 py-px text-xs leading-[1.45] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400"
     : "shrink-0 rounded bg-emerald-500/15 px-1 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400";
   return (
     <ul className={cn(embedded ? "grid grid-cols-1 gap-2.5 xl:grid-cols-2" : "mt-2 grid max-h-[28rem] gap-2 overflow-y-auto sm:grid-cols-2")}>
-      {items.map((it) => {
+      {items.map((it, itemIndex) => {
         const href = batchItemDetailHref(batchId, it);
+        // 多工具批量：逐项显示该项实际分到的「工具 · 模型」；旧数据/单工具回退批量值。
+        const itemCliId = it.cliId || cliId;
+        const itemModel = it.cliId ? it.model : model;
+        const itemEngine = formatRunEngine(itemCliId, itemModel);
+        const itemToolName = itemCliId ? cliDisplayName(itemCliId) : "";
         const fromPrevAttempt = keptSet.has(it.key);
         const secs = it.startedAt != null && it.finishedAt != null ? Math.round((it.finishedAt - it.startedAt) / 1000) : null;
         // ADR-0093 修订 1：父批量已终态却没收到该条结论（item-running 占位没有
@@ -133,9 +137,20 @@ export function BatchItemList({
                   {fmtDuration(secs)}
                 </span>
               )}
-              {engine && (
-                <span className="truncate" title={`${t("jobs.runEngine", { engine })} — ${t("jobs.runEngineHint")}`}>
-                  {engine}
+              {itemEngine && (
+                <span
+                  className={cn(
+                    "inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted bg-surface-hover",
+                    embedded && "text-[11px]",
+                  )}
+                  title={`${t("jobs.runEngine", { engine: itemEngine })} — ${t("jobs.runEngineHint")}`}
+                >
+                  <i
+                    className={cn("size-1 shrink-0 rounded-full", itemIndex % 2 === 0 ? "bg-brand" : "bg-muted")}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{itemToolName || itemEngine}</span>
+                  {itemModel && <span className="truncate font-mono text-faint">{itemModel}</span>}
                 </span>
               )}
             </div>

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Check, ChevronDown, RotateCcw, Square, X } from "lucide-react";
 import type { Job } from "@/components/jobs/job-store";
-import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
+import { useEvalEngineMenu, type EvalEngineChoice, type EvalEnginePick } from "@/components/eval-engine-menu";
 import { useI18n } from "@/lib/i18n/context";
 import {
   actionableJobIds,
@@ -12,7 +12,7 @@ import {
   stoppableJobIds,
   visibleSelectedIds,
 } from "@/lib/jobs-filter.mjs";
-import { canRetryJob } from "@/lib/job-retry.mjs";
+import { canRetryJob, retryItemCount } from "@/lib/job-retry.mjs";
 import { canStopJob } from "@/lib/job-stop.mjs";
 import { cn } from "@/lib/cn";
 import { WorkerBatchConfirmDialog } from "@/components/jobs/worker-batch-confirm-dialog";
@@ -43,7 +43,7 @@ export function BatchRetryBar({
   onSelectAll: (checked: boolean) => void;
   onClearSelection: () => void;
   /** 确认后回传本轮要派发的 id（已与视图求交，父级逐张 retryJob）与本次临时选定的工具。 */
-  onRetry: (ids: string[], choice: EvalEngineChoice) => void;
+  onRetry: (ids: string[], choice: EvalEngineChoice | EvalEnginePick[]) => void;
   /** 确认后回传本轮要停止的卡（已与视图求交，父级逐张 cancelJob）。 */
   onStop: (jobs: Job[]) => void;
   /** 上一次批量动作的条数与类型；null = 没有待确认的回执。 */
@@ -51,9 +51,9 @@ export function BatchRetryBar({
   onDismissReceipt: () => void;
 }) {
   const { t } = useI18n();
-  const evalMenu = useEvalEngineMenu();
+  const evalMenu = useEvalEngineMenu("retry");
   const [confirmKind, setConfirmKind] = useState<"stop" | "retry" | null>(null);
-  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice>(null);
+  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice | EvalEnginePick[]>(null);
 
   const retryable = retryableJobIds(viewJobs);
   const stoppable = stoppableJobIds(viewJobs);
@@ -65,6 +65,8 @@ export function BatchRetryBar({
   const pickedStop = pickedJobs.filter((job) => canStopJob(job));
   const pickedRetryJobs = pickedJobs.filter((job) => canRetryJob(job));
   const pickedRetry = pickedRetryJobs.map((job) => String(job.id));
+  // 批量菜单的分配预览按「本轮实际要重跑的任务项数」计数（批量卡只算失败项子集）。
+  const retryItemTotal = pickedRetryJobs.reduce((sum, job) => sum + retryItemCount(job), 0);
   const needSelection = picked.length === 0;
   const allPicked = actionable.length > 0 && actionable.every((id) => selected.has(id));
 
@@ -112,7 +114,12 @@ export function BatchRetryBar({
     confirmKind === "stop"
       ? ({ kind: "stop", scope: "selected", targets: pickedStop } as const)
       : confirmKind === "retry"
-        ? ({ kind: "retry", scope: "selected", targets: pickedRetryJobs } as const)
+        ? ({
+            kind: "retry",
+            scope: "selected",
+            targets: pickedRetryJobs,
+            engines: Array.isArray(pendingChoice) ? pendingChoice : undefined,
+          } as const)
         : null;
 
   return (
@@ -209,10 +216,14 @@ export function BatchRetryBar({
                 <button
                   type="button"
                   onClick={(e) =>
-                    evalMenu.toggleAt(e.currentTarget, (choice) => {
-                      setPendingChoice(choice);
-                      setConfirmKind("retry");
-                    })
+                    evalMenu.toggleAt(
+                      e.currentTarget,
+                      (choice) => {
+                        setPendingChoice(choice);
+                        setConfirmKind("retry");
+                      },
+                      retryItemTotal,
+                    )
                   }
                   disabled={pickedRetry.length === 0}
                   title={t("jobs.evalMenuRetryToggle")}

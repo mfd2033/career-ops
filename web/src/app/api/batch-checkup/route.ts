@@ -33,7 +33,8 @@ import { registerBatchRun, recordBatchItem, completeBatchRun, getBatchItems } fr
 import { appendRunRecord } from "@/lib/run-ledger.mjs";
 import { buildBatchLedgerRecord } from "@/lib/batch-ledger.mjs";
 import { buildBatchChildRecord } from "@/lib/batch-child-ledger.mjs";
-import { resolveCli, dropCrossEngineModel } from "@/lib/clis";
+import { resolveCli, dropCrossEngineModel, type CliSpec } from "@/lib/clis";
+import { readRequestedEngines, engineForIndex } from "@/lib/batch-engines.mjs";
 import {
   withModelFlag,
   isFatalGenericStderr,
@@ -85,6 +86,7 @@ const STAR_FALLBACK_RE = /VERDICT:[^\n]*?([0-5](?:\.\d)?)\s*\/\s*5/;
 const STDERR_TAIL_CHARS = 400;
 
 type Target = { n: string; company: string };
+type ResolvedEngine = { cliId: string; model: string; spec: CliSpec; binPath: string };
 type CheckupOutcome = {
   cleanExit: boolean;
   sawError: boolean;
@@ -100,7 +102,7 @@ type CheckupOutcome = {
 };
 
 export async function POST(req: Request) {
-  let body: { ns?: unknown; cliId?: unknown; model?: unknown };
+  let body: { ns?: unknown; cliId?: unknown; model?: unknown; engines?: unknown; engineOffset?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -115,19 +117,37 @@ export async function POST(req: Request) {
   if (ns.length > MAX_ITEMS) {
     return new Response(JSON.stringify({ error: `too many rows (max ${MAX_ITEMS} per batch)` }), { status: 400 });
   }
-  const cliId = typeof body.cliId === "string" ? body.cliId : "";
-  const requestedModel = typeof body.model === "string" ? body.model : "";
-  const resolved = cliId ? await resolveCli(cliId) : null;
-  if (!resolved) {
-    return new Response(JSON.stringify({ error: `CLI '${cliId}' not found` }), {
+  // 多工具批量：body.engines 可带多个 {cliId, model}（按菜单顺序轮流分给各项体检）；
+  // 旧调用方只带 {cliId, model} 时退回单工具路径，行为不变。
+  const requestedEngines = readRequestedEngines(body);
+  const resolvedEngines: ResolvedEngine[] = [];
+  for (const pick of requestedEngines) {
+    const resolved = await resolveCli(pick.cliId);
+    if (!resolved) {
+      return new Response(JSON.stringify({ error: `CLI '${pick.cliId}' not found` }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    // ADR-0073 决议 4：跨引擎脏模型守卫，与 /api/run、/api/batch-evaluate 同一道——
+    // 按每个工具清洗它自己的模型，不拿一个 model 变量套给所有 worker。
+    resolvedEngines.push({
+      cliId: pick.cliId,
+      model: dropCrossEngineModel(pick.cliId, pick.model || ""),
+      spec: resolved.spec,
+      binPath: resolved.binPath,
+    });
+  }
+  if (resolvedEngines.length === 0) {
+    return new Response(JSON.stringify({ error: "CLI '' not found" }), {
       status: 404,
       headers: { "Content-Type": "application/json" },
     });
   }
-  const { spec, binPath } = resolved;
-  // ADR-0073 决议 4：跨引擎脏模型守卫，与 /api/run、/api/batch-evaluate 同一道。
-  // 清洗后的值同时用于 argv、并发池快照与台账/子台账；丢弃由「引擎行不显模型」诚实表达。
-  const model = dropCrossEngineModel(cliId, requestedModel);
+  const engineOffset =
+    typeof body.engineOffset === "number" && Number.isFinite(body.engineOffset)
+      ? Math.max(0, Math.trunc(body.engineOffset))
+      : 0;
   const root = careerOpsRoot();
   // The checkup engine lives in the user layer's Custom Workflows — same
   // completeness gate as /api/run's kind:"checkup".
@@ -275,8 +295,9 @@ export async function POST(req: Request) {
         // same file. The item gate is the per-tracker# ledger DIFF — snapshotted
         // right before spawn so concurrent workers writing other keys never leak
         // into it.
-        const checkupOne = (t: Target) =>
+        const checkupOne = (t: Target, engine: ResolvedEngine) =>
           new Promise<CheckupOutcome>((resolve) => {
+            const { spec, binPath } = engine;
             let sawError = false;
             let star: number | null = null;
             let timedOut = false;
@@ -290,7 +311,7 @@ export async function POST(req: Request) {
               if (killer) { clearTimeout(killer); killer = null; }
               if (idle) { clearTimeout(idle); idle = null; }
             };
-            const poolHandle = acquire({ url: `#${t.n}`, title: t.company, reportNum: Number(t.n), source: "batch", cliId, model: model || undefined });
+            const poolHandle = acquire({ url: `#${t.n}`, title: t.company, reportNum: Number(t.n), source: "batch", cliId: engine.cliId, model: engine.model || undefined });
             poolHandles.add(poolHandle);
             // 当天已有该行的台账行 = 这一项是复检（同 /api/run，2026-11-18 #1360 后续）：
             // prompt 据此要求覆盖 HTML 并追加新行，避免 already-current 把残缺产物固化。
@@ -316,7 +337,7 @@ export async function POST(req: Request) {
             // the STAR_RE scan above; STAR_RE tolerates a JSON-escaped ★ so a
             // JSONL encoder that escapes non-ASCII can't silently drop the star.
             const { args: workerArgs } = resolveWorkerInvocation(spec, { kind: "checkup", prompt });
-            const args = withModelFlag(workerArgs, spec.model, model);
+            const args = withModelFlag(workerArgs, spec.model, engine.model);
             const finish = (outcome: CheckupOutcome) => {
               if (settled) return;
               settled = true;
@@ -453,10 +474,12 @@ export async function POST(req: Request) {
               return;
             }
             while (cursor < targets.length && active < poolLimit) {
+              const targetIndex = cursor;
               const t = targets[cursor++];
+              const engine = engineForIndex(resolvedEngines, targetIndex, engineOffset) ?? resolvedEngines[0];
               active++;
               send({ type: "status", label: `[${cursor}/${targets.length}] #${t.n} ${t.company}` });
-              checkupOne(t)
+              checkupOne(t, engine)
                 .then((outcome) => {
                   const itemOk = outcome.persisted && outcome.cleanExit && !outcome.sawError && !outcome.cancelled;
                   if (itemOk) ok++;
@@ -487,6 +510,8 @@ export async function POST(req: Request) {
                     startedAt: itemStartedMs,
                     finishedAt: itemStartedMs != null ? itemEndedMs : undefined,
                     reason,
+                    cliId: engine.cliId,
+                    ...(engine.model ? { model: engine.model } : {}),
                   });
                   send({
                     type: "text",
@@ -512,6 +537,8 @@ export async function POST(req: Request) {
                     // 秒死不可诊 #132/#1027：失败项的 stderr 尾部随逐项快照落台账，
                     // 不再只活在流过即逝的 NDJSON text 事件里。
                     stderrTail: itemOk ? undefined : outcome.stderrTail ?? undefined,
+                    cliId: engine.cliId,
+                    ...(engine.model ? { model: engine.model } : {}),
                   });
                   // ADR-0046：成功子项即时写一条独立子台账行（以 tracker# 为报告键），
                   // 使其能被 /jobs/[id] 当独立工作器打开。fire-and-forget，失败不反噬 run。
@@ -524,8 +551,8 @@ export async function POST(req: Request) {
                         label: `#${t.n} ${t.company}`,
                         startedAt: outcome.startedMs || runStartedAt,
                         finishedAt: itemEndedMs,
-                        cliId,
-                        model,
+                        cliId: engine.cliId,
+                        model: engine.model,
                         trackerN: t.n,
                       }));
                     } catch (e) {
@@ -584,8 +611,9 @@ export async function POST(req: Request) {
             total: ns.length,
             status: ledgerEnd.status,
             msg: ledgerEnd.msg,
-            cliId,
-            model,
+            cliId: resolvedEngines[0]?.cliId,
+            model: resolvedEngines[0]?.model,
+            engines: resolvedEngines.map((e) => ({ cliId: e.cliId, ...(e.model ? { model: e.model } : {}) })),
             items: getBatchItems(batchId) ?? [],
           }));
         } catch (e) {

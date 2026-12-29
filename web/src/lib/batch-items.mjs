@@ -32,6 +32,8 @@
  *   stderrTail?: string,    // 失败项 stderr 尾部（≤400，路由侧滚动截断）；随快照落
  *                           // 台账供历史回看查死因（秒死不可诊 #132/#1027）。成功项不带。
  *   steps?: Array<{kind: string, label: string, ts?: number}>, // ADR-0049：折叠后的逐工具步骤
+ *   cliId?: string,         // 该项实际分配到的 AI 工具（多工具批量时逐项不同）
+ *   model?: string,         // 该工具本次使用的模型（空 = 工具默认/未记录）
  *   ts?: number,            // 可省略——登记表写入时补当前时刻
  * }} BatchItem
  */
@@ -109,6 +111,9 @@ export function recordBatchItem(batchId, item) {
         : undefined,
     // ADR-0049：逐工具步骤透传（有则存，无则不设）。
     steps: Array.isArray(item.steps) && item.steps.length > 0 ? item.steps : undefined,
+    // 多工具批量：逐项记录实际分到的工具与模型（单工具旧路径缺省不占位）。
+    cliId: typeof item.cliId === "string" && item.cliId ? item.cliId : undefined,
+    model: typeof item.model === "string" && item.model ? item.model : undefined,
     ts: typeof item.ts === "number" ? item.ts : Date.now(),
   });
 }
