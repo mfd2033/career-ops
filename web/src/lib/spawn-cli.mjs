@@ -20,11 +20,19 @@ import { platform } from "node:os";
  * clis.ts's findBin asks this question BEFORE accepting an npm package's
  * extensionless entry, so "resolvable" and "spawnable" stay one fact.
  *
+ * 千问办公的 qwen-code 入口是带 `#!` 的 `cli.js`（有扩展名），Windows 同样无法直接
+ * spawn；因此这里把 `.js`/`.mjs`/`.cjs` 与「无扩展名 node 脚本」一视同仁——都要求
+ * 首行是 node shebang 才认作 node 脚本，其它扩展名（`.exe`/`.cmd`/`.bat`/`.sh`）一律
+ * 维持原判为「非 node 脚本」。
+ *
  * @param {string} p
  * @returns {boolean}
  */
+const NODE_SCRIPT_EXTS = new Set([".js", ".mjs", ".cjs"]);
+
 export function isNodeScript(p) {
-  if (path.extname(p)) return false;
+  const ext = path.extname(p).toLowerCase();
+  if (ext && !NODE_SCRIPT_EXTS.has(ext)) return false;
   try {
     const fd = fs.openSync(p, "r");
     try {

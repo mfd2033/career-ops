@@ -33,6 +33,9 @@ export const CLI_LABELS = {
   // (`buddycn`) is a window launcher, not an agent runtime — so it is not an
   // engine and never appears here (ADR-0053).
   codebuddy: "CodeBuddy",
+  // 千问办公（QwenWorkCN）：Alibaba 的办公 Agent 桌面端，agent 运行时是它捆绑的
+  // qwen-code。与 CodeBuddy 一样，名字命名的是产品而非底层 CLI。
+  qwenwork: "千问办公",
 };
 
 /**

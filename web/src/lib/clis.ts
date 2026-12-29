@@ -9,6 +9,8 @@ import { loadCodebuddyModels, resetCodebuddyModelCache } from "./codebuddy-model
 import { loadClaudeModels } from "./claude-models.mjs";
 import { LOOMY_DEFAULT_MODEL } from "./loomy-local.mjs";
 import { clearLoomyRuntime, loadLoomyModelsFromRoot, normalizeLoomyModelId, prepareLoomyRuntime, resetLoomyModelCache } from "./loomy-runtime.mjs";
+import { qwenworkRuntimeDirs } from "./qwenwork-local.mjs";
+import { clearQwenworkRuntime, loadQwenworkModels, prepareQwenworkRuntime, resetQwenworkModelCache } from "./qwenwork-runtime.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { cliDisplayName } from "./cli-labels.mjs";
 import { cliSearchDirs, npmPrefixDirs, workbuddyBundledCliDirs } from "./cli-bin-dirs.mjs";
@@ -281,6 +283,15 @@ const MODELS: Record<string, ModelMeta> = {
     default: "",
     options: [],
   },
+  // 千问办公（QwenWorkCN）：跑它捆绑的 qwen-code，模型目录来自其账号的 chat-modes。
+  // 与 qoder-cn / loomy 同一纪律：CLI 拥有目录，静态表留空（detectClis 用
+  // loadQwenworkModels 填真实列表）；读不到（未登录/离线/非 Windows）就是空下拉，
+  // 不手抄一份会过期的快照。`default` 同样留空。
+  qwenwork: {
+    flag: "--model",
+    default: "",
+    options: [],
+  },
 };
 
 /**
@@ -348,6 +359,15 @@ export const KNOWN: CliSpec[] = [
   // through the interpreter, so "resolvable" and "spawnable" agree, which is
   // the invariant this list must keep.
   { id: "codebuddy", name: cliDisplayName("codebuddy"), bin: "codebuddy", binDirs: ["~/AppData/Local/codebuddy/bin"], fallbackDirs: workbuddyBundledCliDirs, run: "codebuddy -p", url: "https://www.codebuddy.cn/", args: (p) => ["-p", p], streamArgsFor: codebuddyCliArgs, parseEvent: parseCodebuddyEvent, model: MODELS.codebuddy },
+  // 千问办公（QwenWorkCN）：Electron 壳里捆绑的 qwen-code（入口是带 #! 的 cli.js）。
+  // `bin: "cli.js"` + `fallbackDirs` 把随升级变化的
+  // `<安装根>/<版本>/resources/agent-sdk/components/qwencode/<ver>/runtime/qwen-code`
+  // 目录交给探测；spawn 由 spawn-cli.mjs 走 node 解释器（.js + node shebang）。
+  // 凭据（OpenAI 兼容 MaaS：base/key/model）由 resolveCli 铸造并注入 process.env，
+  // 见 qwenwork-runtime.mjs。`--approval-mode auto-edit` 允许落盘（evaluate/pdf 要写
+  // 报告），shell 仍需审批、headless 下不可用——这一「无逐工具白名单」的边界与非
+  // Claude 引擎同属 #2507，不在本次半修。
+  { id: "qwenwork", name: cliDisplayName("qwenwork"), bin: "cli.js", fallbackDirs: () => qwenworkRuntimeDirs(), run: "node cli.js -p", url: "https://qwenwork.cn", args: (p) => ["-p", p, "--approval-mode", "auto-edit"], model: MODELS.qwenwork },
 ];
 
 function searchDirs(): string[] {
@@ -698,6 +718,15 @@ async function detectOneCli(c: CliSpec, customDirs: Record<string, string>): Pro
       model = { ...c.model, options, default: defaultId };
     }
   }
+  // 千问办公的模型目录来自其账号的 chat-modes（OpenAI 兼容那几档）；读不到时保持
+  // 静态空表，配置页据此显示「读不到模型」而不是编造一份。default 用目录里的
+  // is_default（通常 flash）——那是它自己会用的默认档，读数才诚实。
+  if (c.id === "qwenwork" && found) {
+    const result = await loadQwenworkModels();
+    if (result.options.length > 0) {
+      model = { ...c.model, options: result.options, default: result.defaultId || result.options[0].id };
+    }
+  }
   return {
     id: c.id,
     name: c.name,
@@ -738,6 +767,7 @@ export async function refreshSingleCliModels(cliId: string): Promise<DetectedCli
   if (cliId === "qoder-cn") resetQoderModelCache();
   if (cliId === "codebuddy") resetCodebuddyModelCache();
   if (cliId === "loomy") resetLoomyModelCache();
+  if (cliId === "qwenwork") resetQwenworkModelCache();
   const fresh = await detectOneCli(spec, readCustomCliDirs());
   // 在飞的全量 sweep 落地时会把整个缓存覆写一遍，先等它收尾再 splice，
   // 否则刚并回去的新目录会被旧 sweep 的完成值冲掉。
@@ -780,6 +810,7 @@ export async function detectClisCached({ refresh = false }: { refresh?: boolean 
     resetOpencodeModelCache();
     resetQoderModelCache();
     resetCodebuddyModelCache();
+    resetQwenworkModelCache();
     resetLoomyModelCache();
   }
   const running = detectClis();
@@ -809,6 +840,8 @@ export async function resolveCli(id: string): Promise<{ spec: CliSpec; binPath: 
   if (!spec) return null;
   // 非 Loomy 引擎派发前还原被 Loomy 注入的 OPENCODE_CONFIG，避免污染普通 OpenCode。
   if (id !== "loomy") clearLoomyRuntime();
+  // 同理：非 qwenwork 引擎派发前还原被千问办公注入的 OPENAI_* / QWEN_HOME。
+  if (id !== "qwenwork") clearQwenworkRuntime();
   // Same dir list as detection: a runtime the config page reports as installed
   // must also be resolvable for an actual dispatch, or the engine is selectable
   // and then fails at spawn (ADR-0052) — including the dir the user specified
@@ -820,6 +853,12 @@ export async function resolveCli(id: string): Promise<{ spec: CliSpec; binPath: 
   if (id === "loomy") {
     // Loomy 需要密钥库里的使用中账号生成 opencode 配置；没有账号就不可派发。
     const runtime = prepareLoomyRuntime(careerOpsRoot());
+    if (!runtime.ok) return null;
+  }
+  if (id === "qwenwork") {
+    // 千问办公：铸造 MaaS access key + 注入 OpenAI 兼容凭据；未登录 / 网关不可达
+    // 时不可派发（避免选得到、跑必败）。
+    const runtime = await prepareQwenworkRuntime(careerOpsRoot());
     if (!runtime.ok) return null;
   }
   return { spec, binPath };
