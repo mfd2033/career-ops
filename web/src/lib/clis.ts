@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { stdoutOf } from "./exec-async.mjs";
-import { codexStreamArgs, isFatalClaudeStderr, isFatalCodexStderr, isFatalOpenCodeStderr, parseClaudeEvent, parseCodexEvent } from "./run-cli-support.mjs";
+import { codexStreamArgs, isFatalClaudeStderr, isFatalCodexStderr, isFatalOpenCodeStderr, parseClaudeEvent, parseCodexEvent, parseQwenworkEvent } from "./run-cli-support.mjs";
 import { loadOpencodeModels, resetOpencodeModelCache } from "./opencode-models.mjs";
 import { loadQoderModels, resetQoderModelCache } from "./qoder-models.mjs";
 import { loadCodebuddyModels, resetCodebuddyModelCache } from "./codebuddy-models.mjs";
@@ -369,9 +369,12 @@ export const KNOWN: CliSpec[] = [
   // Claude 引擎同属 #2507，不在本次半修。
   // 千问办公（QwenWorkCN）的 qwen-code 支持 `-o stream-json`（Claude Code 兼容
   // 的 JSONL：system/init、assistant(tool_use/text)、result），故 worker 路径用
-  // streamArgs 打开结构化输出、parseEvent 复用 parseClaudeEvent 还原工具步骤。
-  // args 仍保留纯文本 argv——信封/apply 等直接读文本的入口依赖它。合并前
-  // qwenwork 只发纯文本，任务详情页看不到任何工具步骤（2026-12-29 #2196）。
+  // streamArgs 打开结构化输出、parseEvent 用 parseQwenworkEvent 还原工具步骤，
+  // 并从 assistant 消息的 text 块取文本——不开 partial messages 时 qwen-code
+  // 不发 stream_event 增量，直接复用 parseClaudeEvent 会把文本丢掉，已落盘的任务
+  // 被误判成「produced no output」（2026-12-29，2199 实案）。args 仍保留纯文本
+  // argv——信封/apply 等直接读文本的入口依赖它。合并前 qwenwork 只发纯文本，
+  // 任务详情页看不到任何工具步骤（2026-12-29 #2196）。
   {
     id: "qwenwork",
     name: cliDisplayName("qwenwork"),
@@ -384,7 +387,7 @@ export const KNOWN: CliSpec[] = [
     // （qwen-code `--help`：不记录时 --continue/--resume 不可用）。派发侧还会由
     // /api/run 追加 `--session-id <uuid>`（canResumeSession 命中）确定会话号。
     streamArgs: (p) => ["-p", p, "--approval-mode", "auto-edit", "-o", "stream-json", "--chat-recording"],
-    parseEvent: parseClaudeEvent,
+    parseEvent: parseQwenworkEvent,
     model: MODELS.qwenwork,
   },
 ];

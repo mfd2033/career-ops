@@ -578,6 +578,55 @@ export function parseClaudeEvent(line) {
 }
 
 /**
+ * 千问办公（qwenwork）的 stream-json 事件解析。
+ *
+ * 不能直接复用 `parseClaudeEvent`：qwen-code 不开 `--include-partial-messages` 时
+ * 不输出 `stream_event` 文本增量，而是把完整回复放在 `assistant.message.content`
+ * 的 `text` 块里（与 tool_use 同处一个数组）；`parseClaudeEvent` 的 assistant 分支
+ * 只认 `tool_use`，文本会被整段丢弃，路由的诚实门据此把已经写完报告的 run 误判成
+ * 「produced no output」（2026-12-29，2199 实案）。这里对 assistant 消息同时取
+ * 文本与首个 tool_use（同一消息里两者可并存），其余事件原样交给 `parseClaudeEvent`。
+ *
+ * 注意：若将来给 qwenwork 的 argv 加 `--include-partial-messages`，文本会经
+ * `stream_event` 再发一遍，与本函数取到的 assistant 文本重复——二者只能留一个。
+ *
+ * @param {string} line
+ * @returns {ParsedEvent | null}
+ */
+export function parseQwenworkEvent(line) {
+  let parsed;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return parseClaudeEvent(line);
+  }
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    parsed.type === "assistant" &&
+    Array.isArray(parsed.message?.content)
+  ) {
+    const content = parsed.message.content;
+    const out = {};
+    const text = content
+      .filter((block) => block?.type === "text" && typeof block.text === "string")
+      .map((block) => block.text)
+      .join("");
+    if (text) out.text = text;
+    const toolBlock = content.find((block) => block?.type === "tool_use" && typeof block.name === "string");
+    if (toolBlock) {
+      out.tool = toolBlock.name;
+      const detail = summarizeToolInput(toolBlock.name, toolBlock.input);
+      if (detail) out.detail = detail;
+    }
+    if (Object.keys(out).length > 0) return out;
+    // 纯 thinking / 空消息：不产生事件，也不落回 parseClaudeEvent（同样无内容）。
+    return null;
+  }
+  return parseClaudeEvent(line);
+}
+
+/**
  * Fold one parsed event's token count into a running total. `turn.completed`
  * (Codex) and `result` (Claude) usage is per-event, not cumulative-since-start,
  * so callers must accumulate across multiple events in one run rather than
