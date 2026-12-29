@@ -650,7 +650,7 @@ async function main() {
 // prerequisites that AGENTS.md "First Run" lists. `--json` turns the trigger into
 // a deterministic mechanism the agent runs (instead of re-deriving it from prose),
 // and `--target <dir>` lets the test suite point it at a simulated virgin env.
-function onboardingState(root) {
+async function onboardingState(root) {
   const autoCopied = [];
   const templates = [
     { target: 'modes/_profile.md', template: 'modes/_profile.template.md' },
@@ -678,9 +678,15 @@ function onboardingState(root) {
   const { cli: activeCli, source: cliSource, warning: cliWarning } = resolveActiveCli();
 
   const mcpCheck = checkPlaywrightMcp(root, activeCli);
+  // 冷启动的 --json 状态必须覆盖 Playwright chromium 二进制本身，而不只是 MCP 配置。
+  // postinstall 一旦被跳过（--ignore-scripts / CI / 拷贝旧 node_modules），浏览器缺失会
+  // 静默潜伏，直到用户点「生成定制简历」才在 run 台账深处撞上 browserType.launch 报错。
+  // 这里把 checkPlaywright（会真 launch headless-shell）接进 warnings，让 agent 冷启动即可发现。
+  const pwCheck = await checkPlaywright();
   const warnings = [
     ...(cliWarning ? [cliWarning] : []),
     ...(mcpCheck?.warn ? [`${mcpCheck.label}\n→ ${[].concat(mcpCheck.fix || []).join('\n  ')}`] : []),
+    ...(pwCheck?.pass === false ? [`${pwCheck.label}\n→ ${[].concat(pwCheck.fix || []).join('\n  ')}`] : []),
   ];
 
   const playwrightMcp = activeCli !== 'unknown' && MCP_CONFIGS.find((c) => c.cli === activeCli)
@@ -708,7 +714,7 @@ function onboardingState(root) {
 }
 
 if (JSON_OUT) {
-  console.log(JSON.stringify(onboardingState(projectRoot)));
+  console.log(JSON.stringify(await onboardingState(projectRoot)));
   process.exit(0);
 } else {
   main().catch((err) => {
