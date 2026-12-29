@@ -45,6 +45,10 @@ describe("canViewSession（按钮自守卫）", () => {
       assert.equal(canViewSession({ status, cliId: "opencode", sessionId: "ses_e405af519ffeZanSoMNrAmtzc4" }), true);
     }
   });
+  it("qwenwork：终态 + 有 sessionId → 显示（2026-12-29 接入会话恢复）", () => {
+    assert.equal(canViewSession({ status: "done", cliId: "qwenwork", sessionId: UUID }), true);
+    assert.equal(canViewSession({ status: "error", cliId: "qwenwork", sessionId: UUID }), true);
+  });
   it("运行中 + 已有 sessionId（claude/qoder-cn 的 init 帧）→ 显示", () => {
     assert.equal(canViewSession({ status: "running", cliId: "claude", sessionId: UUID }), true);
     assert.equal(canViewSession({ status: "running", cliId: "qoder-cn", sessionId: UUID }), true);
@@ -196,6 +200,14 @@ describe("sessionResumeArgv", () => {
   // 阴性对照报 "No conversation found"，不静默新开。
   it("codebuddy → --resume", () => {
     assert.deepEqual(sessionResumeArgv("codebuddy", BIN, "a1b2c3d4-e5f6-7890-abcd-ef1234567890"), [
+      BIN,
+      "--resume",
+      "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    ]);
+  });
+  // 2026-12-29：qwen-code（千问办公）`-r/--resume <id>` 按 ID 恢复，与 claude 同形。
+  it("qwenwork → --resume", () => {
+    assert.deepEqual(sessionResumeArgv("qwenwork", BIN, "a1b2c3d4-e5f6-7890-abcd-ef1234567890"), [
       BIN,
       "--resume",
       "a1b2c3d4-e5f6-7890-abcd-ef1234567890",

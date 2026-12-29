@@ -380,7 +380,10 @@ export const KNOWN: CliSpec[] = [
     run: "node cli.js -p",
     url: "https://qwenwork.cn",
     args: (p) => ["-p", p, "--approval-mode", "auto-edit"],
-    streamArgs: (p) => ["-p", p, "--approval-mode", "auto-edit", "-o", "stream-json"],
+    // --chat-recording：让 headless 会话落盘，否则 `--resume <id>` 找不到会话
+    // （qwen-code `--help`：不记录时 --continue/--resume 不可用）。派发侧还会由
+    // /api/run 追加 `--session-id <uuid>`（canResumeSession 命中）确定会话号。
+    streamArgs: (p) => ["-p", p, "--approval-mode", "auto-edit", "-o", "stream-json", "--chat-recording"],
     parseEvent: parseClaudeEvent,
     model: MODELS.qwenwork,
   },

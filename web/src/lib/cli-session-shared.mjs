@@ -33,6 +33,10 @@ export const SESSION_RESUME_ARGS = Object.freeze({
   // 同样存 opencode 会话库，恢复入口与 opencode 一致。
   loomy: (sessionId) => ["--session", sessionId],
   codebuddy: (sessionId) => ["--resume", sessionId],
+  // 千问办公捆绑的 qwen-code：`-r, --resume <id>` 按 ID 恢复（与 claude 同形）。
+  // 2026-12-29 实测 `--help`：存在 `-r/--resume <id>`、`--session-id <id>`、
+  // `--chat-recording`；派发侧同样靠 `--session-id` 落盘，恢复入口即 `--resume`。
+  qwenwork: (sessionId) => ["--resume", sessionId],
 });
 
 /** 该引擎是否支持恢复会话（前端按钮自守卫与后端 API 校验共用）。 */
