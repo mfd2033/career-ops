@@ -1,6 +1,13 @@
-// Global CLI-concurrency pool — the ONE number that caps how many heavy agent
-// CLI sub-processes run at once across every entry (web single-run, web batch,
-// and the BOSS直聘 extension, all of which live in this same Node process).
+// Per-tool CLI-concurrency pool — caps how many heavy agent CLI sub-processes
+// run at once **for each AI tool** across every entry (web single-run, web
+// batch/checkup, cv-tailor, and the BOSS直聘 extension, all of which live in
+// this same Node process).
+//
+// Why per-tool: different tools have independent quotas/rate limits, and the
+// user's rule is "global limit N" = each AI tool may run up to N tasks at the
+// same time. Picking 4 tools with N=1 therefore runs 4 tasks concurrently (one
+// per tool), not 1. Tasks that carry no cliId (legacy callers / cv-tailor)
+// share one fallback bucket of size N.
 //
 // Why it exists: before this, /api/run spawned one CLI per request with no cap
 // and /api/batch-evaluate capped each batch at MAX_PARALLEL=3 but not across
@@ -99,7 +106,7 @@ let seq = 0;
 const queue: Entry[] = [];
 const running: Entry[] = [];
 
-/** Pool size — re-read on EVERY dispatch so config-page edits apply live. */
+/** Per-tool cap — re-read on EVERY dispatch so config-page edits apply live. */
 function currentPoolSize(): number {
   if (_testSize != null) return _testSize;
   return sizeSource();
@@ -107,11 +114,31 @@ function currentPoolSize(): number {
 
 let _testSize: number | null = null;
 
-/** Grant slots while room remains; FIFO order for the queue. */
+/** 并发槽按 AI 工具分桶：同 cliId 的任务共用「每个工具 N 个」的名额；缺省合入默认桶。 */
+function engineKey(meta: { cliId?: string }): string {
+  return typeof meta.cliId === "string" ? meta.cliId.trim() : "";
+}
+
+/** Grant slots while room remains in the task's own tool bucket; FIFO within each bucket. */
 function dispatch(): void {
-  while (queue.length > 0 && running.length < currentPoolSize()) {
-    const entry = queue.shift()!;
+  const cap = Math.max(1, Math.trunc(currentPoolSize()) || 1);
+  const busy = new Map<string, number>();
+  for (const e of running) {
+    const key = engineKey(e);
+    busy.set(key, (busy.get(key) ?? 0) + 1);
+  }
+  let i = 0;
+  while (i < queue.length) {
+    const entry = queue[i];
+    const key = engineKey(entry);
+    const used = busy.get(key) ?? 0;
+    if (used >= cap) {
+      i++;
+      continue;
+    }
+    queue.splice(i, 1);
     running.push(entry);
+    busy.set(key, used + 1);
     entry.running = true;
     // ADR-0044: stamp the real execution start when the slot is granted, NOT at
     // enqueue. This is the value /api/active-runs reports as startedAt so the

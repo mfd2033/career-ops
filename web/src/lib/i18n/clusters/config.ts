@@ -181,8 +181,8 @@ export const en: Dict = {
   "config.scanMaxTitle": "Per-site scan cap",
   "config.scanMaxDesc": "Max postings collected per Chinese board in the Explorer browser scan. Liepin (paged) defaults to 1200 so large keywords aren't truncated at the 400 cap; BOSS/Zhaopin (lazy-load) and 51job (20 per page, ~12 pages max) keep 400.",
 
-  "config.concurrencyTitle": "Global concurrency limit",
-  "config.concurrencyDesc": "How many evaluation CLI processes may run at the SAME time across the web single-card, web batch, and browser extension. Extra tasks queue and show as 排队中.",
+  "config.concurrencyTitle": "Per-tool concurrency limit",
+  "config.concurrencyDesc": "How many evaluation CLI processes each AI tool may run at the same time. With N tools selected the total cap is N × this value; extra tasks queue and show as queued.",
   "config.concurrencyNote": "Takes effect immediately on save — running scheduling reads the new value; no restart needed.",
 
   "config.unknownEmployerTitle": "Unknown employer",
@@ -544,8 +544,8 @@ export const zh: Dict = {
   "config.scanMaxTitle": "每站采集上限",
   "config.scanMaxDesc": "探索页浏览器扫描时，每个国内平台最多采集的职位条数。猎聘（分页型）默认 1200，避免大关键词被 400 上限截掉末页；BOSS/智联（懒加载）与前程无忧（20 条/页、约 12 页上限）保持 400。",
 
-  "config.concurrencyTitle": "全局并发上限",
-  "config.concurrencyDesc": "web 单卡、web 批量、浏览器扩展同时运行的评估 CLI 子进程数量上限。超出部分自动排队（显示为“排队中”）。",
+  "config.concurrencyTitle": "每个 AI 工具并发上限",
+  "config.concurrencyDesc": "每个 AI 工具同时最多运行的评估 CLI 子进程数量。多选 N 个工具时总并发上限为 N × 该值；超出部分自动排队（显示为“排队中”）。",
   "config.concurrencyNote": "保存后立即生效——运行中的调度会读取新值，无需重启。",
 
   "config.unknownEmployerTitle": "未知雇主",

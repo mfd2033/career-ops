@@ -169,6 +169,34 @@ test("并发上限非法时回落默认 4", () => {
   assert.equal(eta.remainingSeconds, 200);
 });
 
+test("并发按工具分桶：上限 1 时 4 个工具各 1 个任务可同时完成（≈600s），同工具 2 个排到 1200s", () => {
+  const now = 5_000_000;
+  const fourTools = estimateRemainingEta({
+    activeJobs: [
+      { status: "queued", kind: "evaluate", cliId: "claude" },
+      { status: "queued", kind: "evaluate", cliId: "codex" },
+      { status: "queued", kind: "evaluate", cliId: "opencode" },
+      { status: "queued", kind: "evaluate", cliId: "gemini" },
+    ],
+    runs: [doneRun(600)],
+    concurrency: 1,
+    nowMs: now,
+  });
+  assert.equal(fourTools.remainingSeconds, 600, "4 个工具各占 1 个槽，互不排队");
+  const sameTool = estimateRemainingEta({
+    activeJobs: [
+      { status: "queued", kind: "evaluate", cliId: "claude" },
+      { status: "queued", kind: "evaluate", cliId: "claude" },
+      { status: "queued", kind: "evaluate", cliId: "codex" },
+    ],
+    runs: [doneRun(600)],
+    concurrency: 1,
+    nowMs: now,
+  });
+  assert.equal(sameTool.remainingSeconds, 1200, "claude 两个串行，codex 并行不拖后腿");
+  assert.equal(sameTool.remainingCount, 3);
+});
+
 test("剩余时长文案片段：不到 1 分钟 / 分钟 / 小时 / 小时+分钟", () => {
   assert.deepEqual(etaDurationParts(30), { unit: "underMinute" });
   assert.deepEqual(etaDurationParts(90), { unit: "minutes", minutes: 2 });

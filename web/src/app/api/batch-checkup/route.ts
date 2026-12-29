@@ -14,7 +14,7 @@
 //   via log-checkup.mjs under the same tracker#, and (c) an appendix appended
 //   to ITS OWN evaluation report. Every worker owns its tracker#, so there is
 //   no shared mutable state: N workers can run fully in parallel (bounded by
-//   MAX_PARALLEL and the global concurrency pool) with no range reservation
+//   per-tool concurrency pool) with no range reservation
 //   and no merge step — unlike batch-evaluate, which must serialize those.
 //
 // Streams NDJSON events the client job runner parses:
@@ -56,7 +56,7 @@ import { readAppConfig } from "@/lib/app-config";
 import { buildPrompt } from "@/lib/run-prompts.mjs";
 import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE, type PoolHandle } from "@/lib/core/concurrency-pool";
 
-// Feed the global concurrency pool the live configured size (app-config), re-read
+// Feed the per-tool concurrency pool the live configured size (app-config), re-read
 // on every dispatch so a config-page edit takes effect without restart. Same
 // wiring as /api/batch-evaluate — the two batch features share ONE pool config.
 __setSizeSource(() => readAppConfig().concurrencyPool ?? DEFAULT_POOL_SIZE);
@@ -66,7 +66,6 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 800;
 
 const MAX_ITEMS = 20; // same per-batch cap as /api/batch-evaluate (ADR-0041 决议 1)
-const MAX_PARALLEL = 3; // shared with batch-evaluate: browser-scraping workers are anti-bot sensitive
 // Same per-worker wall-clock cap /api/run gives kind:"checkup" (runaway-research
 // guard: #582/#682 burned 30 minutes each and persisted nothing).
 const CHECKUP_WORKER_KILL_MS = 1_800_000;
@@ -463,8 +462,10 @@ export async function POST(req: Request) {
             })();
           });
 
-        // Bounded parallel pool — same pump shape as batch-evaluate.
-        const poolLimit = Math.min(MAX_PARALLEL, targets.length);
+        // 同 batch-evaluate：同时放行上限 = 本轮工具数 × 每工具并发上限（配置项
+        // concurrencyPool），跨批次/跨卡的工具名额由 per-tool 并发池分桶把关。
+        const perToolCap = Math.max(1, Math.trunc(readAppConfig().concurrencyPool ?? DEFAULT_POOL_SIZE) || DEFAULT_POOL_SIZE);
+        const poolLimit = Math.max(1, Math.min(targets.length, resolvedEngines.length * perToolCap));
         let cursor = 0;
         let active = 0;
         await new Promise<void>((poolDone) => {

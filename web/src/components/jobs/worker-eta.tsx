@@ -9,6 +9,7 @@ import { useI18n } from "@/lib/i18n/context";
 type EtaJob = {
   status?: string;
   kind?: string;
+  cliId?: string;
   startedAt?: number;
   runningStartedAt?: number;
 };

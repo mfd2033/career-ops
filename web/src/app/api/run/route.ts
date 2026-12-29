@@ -48,7 +48,7 @@ import {
   usesOpencodeSessions,
 } from "@/lib/cli-session.mjs";
 
-// Feed the global concurrency pool the live configured size (app-config), re-read
+// Feed the per-tool concurrency pool the live configured size (app-config), re-read
 // on every dispatch so a config-page edit takes effect without restart.
 __setSizeSource(() => readAppConfig().concurrencyPool ?? DEFAULT_POOL_SIZE);
 
@@ -655,10 +655,10 @@ async function runPipeline({
   const countArtifactRows = () => checkupArtifactRowCount(readCheckupLedger(), checkupHtmlExists);
   const ledgerRowsBefore = kind === "checkup" ? countArtifactRows() : 0;
 
-  // Global concurrency: queue for a slot in the global CLI-concurrency pool
-  // BEFORE touching the write token or spawning. A full pool keeps the task
-  // queued (visible as 排队中) instead of spawning another heavyweight agent
-  // CLI — ADR-0014 Q1/Q4. Queued tasks no longer hold an HTTP response: their
+  // Per-tool concurrency: queue for a slot in this tool's bucket of the shared
+  // CLI-concurrency pool BEFORE touching the write token or spawning. A full
+  // bucket keeps the task queued (visible as 排队中) instead of spawning another
+  // heavyweight agent CLI — ADR-0014 Q1/Q4. Other tools keep their own slots. Queued tasks no longer hold an HTTP response: their
   // status reaches the client through the /api/events channel (ADR-0020).
   // ADR-0043：cliId/model 随任务入池，扩展派发的卡片凭 /api/active-runs 也能显示引擎。
   // 影子卡片接通：runId 同步入池——别的页签/刷新后的前端凭快照里的这个 UUID

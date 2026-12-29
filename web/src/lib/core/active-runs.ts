@@ -1,6 +1,6 @@
 // Server-wide visibility snapshot for the web worker list.
 //
-// The global CLI-concurrency pool (concurrency-pool.ts) is now the single
+// The per-tool CLI-concurrency pool (concurrency-pool.ts) is now the single
 // authority on every in-flight evaluation — web single-run, in-app batch, and
 // the BOSS直聘 browser extension all go through it because they share this one
 // Node process. This module is a thin facade so `active-runs` keeps a stable

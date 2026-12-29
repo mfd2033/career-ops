@@ -170,7 +170,7 @@ export async function persistUnknownEmployer(policy: UnknownEmployerPolicy): Pro
 export const CONCURRENCY_POOL_DEFAULT = 4;
 
 /**
- * 全局并发上限（服务端持真值）：写入 /api/config（~/.career-ops-web/config.json），
+ * 每工具并发上限（服务端持真值）：写入 /api/config（~/.career-ops-web/config.json），
  * 由 global 并发池每次 dispatch 时读取、即时生效。CLI 评估引擎不读 localStorage，
  * 只读服务端配置，所以这里不写 localStorage（与 cliId/model 不同路）。
  */
@@ -188,7 +188,7 @@ export async function persistConcurrencyPool(n: number): Promise<boolean> {
   }
 }
 
-/** 从服务端读取当前全局并发上限；失败回落默认 4。 */
+/** 从服务端读取当前每个 AI 工具的并发上限；失败回落默认 4。 */
 export async function readSavedConcurrencyPool(): Promise<number> {
   try {
     const r = await fetch("/api/config");

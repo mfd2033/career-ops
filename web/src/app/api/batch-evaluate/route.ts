@@ -50,7 +50,7 @@ import { resolveMarketMode } from "@/lib/market-modes.mjs";
 import { acquireTrackerWrite, releaseTrackerWrite } from "@/lib/core/run-registry";
 import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE, type PoolHandle } from "@/lib/core/concurrency-pool";
 
-// Feed the global concurrency pool the live configured size (app-config), re-read
+// Feed the per-tool concurrency pool the live configured size (app-config), re-read
 // on every dispatch so a config-page edit takes effect without restart.
 __setSizeSource(() => readAppConfig().concurrencyPool ?? DEFAULT_POOL_SIZE);
 
@@ -59,7 +59,6 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 800;
 
 const MAX_URLS = 20;
-const MAX_PARALLEL = 3; // bounded worker pool; batch-runner.sh uses 1, this stays modest
 // ADR-0094：批量 worker 的两道停机阀（此前一道都没有——2026-11-03 那次 OpenCode
 // 额度耗尽后进程不退出，池槽被占满 61 分钟，后面排队的 worker 一起饿死）。
 //   • 总时长与 /api/run 的 kind:evaluate 同口径（30 分钟）；
@@ -297,11 +296,10 @@ export async function POST(req: Request) {
         await reserveRange();
 
         // Evaluate one URL with a pre-reserved, exclusively-owned report number.
-        // Each batch worker needs its OWN global-pool slot before it spawns, so
-        // batch-internal MAX_PARALLEL converges into the global cap (ADR-0014
-        // Q1/Q7): report numbers are still handed out in array order regardless
-        // of which worker grabs a slot first. A worker dequeued while queued is
-        // counted `cancelled` and never spawns.
+        // Each batch worker needs a slot in the global per-tool pool before it
+        // spawns (ADR-0014 Q1/Q7): report numbers are still handed out in array
+        // order regardless of which worker grabs a slot first. A worker dequeued
+        // while queued is counted `cancelled` and never spawns.
         // ADR-0049/0054: structured workers (spec-driven — was Claude-only in
         // ADR-0049) switch to stream-json argv, enabling per-tool event
         // passthrough for real-time progress monitoring.
@@ -512,10 +510,12 @@ export async function POST(req: Request) {
               });
             })();
           });
-        // Bounded parallel pool. Each worker owns its number and its own report +
-        // TSV files, so there is no shared state to serialize on — the pool just
-        // caps how many heavyweight agent CLIs run at once.
-        const poolLimit = Math.min(MAX_PARALLEL, urls.length);
+        // 并发名额按「每个工具 N 个」计算（配置项 concurrencyPool）：同时放行的
+        // 上限 = 本轮工具数 × N（再受任务总数约束），与 round-robin 的周期一致，
+        // 每完成一项补上的下一顺位正好回到刚空出的那个工具；真正的跨批次/跨卡
+        // 互斥仍由 per-tool 并发池按 cliId 分桶把关。
+        const perToolCap = Math.max(1, Math.trunc(readAppConfig().concurrencyPool ?? DEFAULT_POOL_SIZE) || DEFAULT_POOL_SIZE);
+        const poolLimit = Math.max(1, Math.min(urls.length, resolvedEngines.length * perToolCap));
         let cursor = 0;
         let active = 0;
         await new Promise<void>((poolDone) => {

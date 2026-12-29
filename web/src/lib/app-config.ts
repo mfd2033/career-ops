@@ -17,7 +17,7 @@ export type AppConfig = {
   cliId?: string;
   model?: string;
   unknownEmployer?: UnknownEmployerPolicy;
-  concurrencyPool?: number; // global CLI-concurrency cap; default 4 (see concurrency-pool.ts)
+  concurrencyPool?: number; // per-tool CLI-concurrency cap; default 4 (see concurrency-pool.ts)
   /** ADR-0097：用户为某个引擎指定的安装目录（引擎 id → 绝对路径）。检测与派发
    * 都读它，所以它必须住服务端——派发是 headless 子进程，读不到 localStorage。 */
   cliDirs?: Record<string, string>;

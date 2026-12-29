@@ -115,7 +115,7 @@ type DirCheck = {
 // 密钥束的 provider 预设已随密钥库卡迁入 key-vault-card.tsx（ADR-0083）：
 // provider 不再是页面级全局单选，而是一把密钥自己的属性。
 
-// 全局并发上限的可选项（原型：纯数值选择 → <select> 下拉，1–8）。
+// 每个 AI 工具并发上限的可选项（原型：纯数值选择 → <select> 下拉，1–8）。
 const CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8];
 
 const STORAGE_KEY = "career-ops:config";
@@ -315,7 +315,7 @@ export function ConfigForm() {
       setUnknownEmployer(server);
       mirrorUnknownEmployer(server); // 让报告页回退显示与评估口径一致
     });
-    // 全局并发上限是服务端持真值，异步读回回显。
+    // 每个 AI 工具并发上限是服务端持真值，异步读回回显。
     readSavedConcurrencyPool().then(setConcurrencyPool);
     // 指定安装目录同理（服务端持真值）：早于此读到结果不影响已有输入。
     readSavedCliDirs().then(setCliDirs);
@@ -692,7 +692,7 @@ export function ConfigForm() {
     void persistUnknownEmployer(unknownEmployer).then((ok) => setPolicySyncFailed(!ok));
     // 浏览器扫描每站采集上限同样独立于评估引擎，任何模式保存都生效。
     persistScanMax(scanMax);
-    // 全局并发上限也是服务端配置，任何模式保存都生效（引擎每次 dispatch 时读取）。
+    // 每工具并发上限也是服务端配置，任何模式保存都生效（引擎每次 dispatch 时读取）。
     void persistConcurrencyPool(concurrencyPool);
     // 用户点了保存 → 草稿成为已保存态，清空待计数。
     setDirty(new Set());
@@ -1719,7 +1719,8 @@ export function ConfigForm() {
             </div>
           )}
 
-          {/* 全局并发上限：web 端(web 单卡/批量/浏览器扩展)同时运行的评估 CLI 子进程总数上限。
+          {/* 每个 AI 工具并发上限：每个 AI 工具同时运行的评估 CLI 子进程数量上限，
+              多选 N 个工具时总并发为 N × 该值（单卡/批量/浏览器扩展共用同一个服务端并发池）。
               原型规则「纯数值选择 → <select> 下拉」，与 AI 工具/模型共用同一 SelectField。 */}
           <div className="mt-4">
             <SelectField

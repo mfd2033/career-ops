@@ -114,14 +114,14 @@ test("ADR-0043: the engine requested at dispatch rides along in the snapshot", a
   // without these fields /api/active-runs could not show its 运行引擎 at all.
   __setPoolSizeForTest(1);
   const running = acquire({ url: "a", title: "a", source: "run", cliId: "claude", model: "agnes-2.5-flash" });
-  const queued = acquire({ url: "b", title: "b", source: "batch", cliId: "opencode" });
+  const queued = acquire({ url: "b", title: "b", source: "batch", cliId: "claude" });
   assert.equal(await running.ready, true);
 
   const [r] = listPool().running;
   assert.equal(r.cliId, "claude");
   assert.equal(r.model, "agnes-2.5-flash");
   const [q] = listPool().queued;
-  assert.equal(q.cliId, "opencode");
+  assert.equal(q.cliId, "claude");
   assert.equal(q.model, undefined, "no model requested stays undefined, not an empty string");
 });
 
@@ -177,6 +177,69 @@ test("shadow-card fix: batch workers and pre-feature callers carry no runId", as
   const [r1, r2] = listPool().running;
   assert.equal(r1.runId, undefined, "batch workers stream on their own NDJSON response, not the bus");
   assert.equal(r2.runId, undefined);
+});
+
+// ── 每个 AI 工具独立并发名额（配置值 = 每个工具的上限） ────────────────────
+
+test("不同工具各有独立名额：上限 1 时 4 个工具可同时运行 4 个任务", async () => {
+  __setPoolSizeForTest(1);
+  const a = acquire({ url: "a", title: "a", source: "batch", cliId: "claude" });
+  const b = acquire({ url: "b", title: "b", source: "batch", cliId: "codex" });
+  const c = acquire({ url: "c", title: "c", source: "batch", cliId: "opencode" });
+  const d = acquire({ url: "d", title: "d", source: "batch", cliId: "gemini" });
+  assert.equal(await a.ready, true);
+  assert.equal(await b.ready, true);
+  assert.equal(await c.ready, true);
+  assert.equal(await d.ready, true);
+  assert.equal(listPool().running.length, 4);
+  assert.equal(listPool().queued.length, 0);
+});
+
+test("同一工具超过上限排队，其他工具照常放行且不被队头阻塞", async () => {
+  __setPoolSizeForTest(1);
+  const a1 = acquire({ url: "a1", title: "a1", source: "batch", cliId: "claude" });
+  const a2 = acquire({ url: "a2", title: "a2", source: "batch", cliId: "claude" });
+  const b1 = acquire({ url: "b1", title: "b1", source: "batch", cliId: "codex" });
+  assert.equal(await a1.ready, true);
+  assert.equal(await b1.ready, true, "另一个工具的名额不受 claude 队列影响");
+  assert.deepEqual(
+    listPool().running.map((r) => r.url).sort(),
+    ["a1", "b1"],
+  );
+  assert.deepEqual(listPool().queued.map((q) => q.url), ["a2"]);
+
+  release(a1.id);
+  assert.equal(await a2.ready, true, "同一工具释放后按 FIFO 轮到下一个");
+  assert.deepEqual(listPool().running.map((r) => r.url).sort(), ["a2", "b1"]);
+  assert.equal(listPool().queued.length, 0);
+});
+
+test("没有 cliId 的任务合入默认桶，仍受同一个上限约束，且不占工具桶名额", async () => {
+  __setPoolSizeForTest(1);
+  const legacy1 = acquire(meta("legacy1"));
+  const legacy2 = acquire(meta("legacy2"));
+  const claude = acquire({ url: "c", title: "c", source: "batch", cliId: "claude" });
+  assert.equal(await legacy1.ready, true);
+  assert.equal(await claude.ready, true);
+  assert.deepEqual(listPool().queued.map((q) => q.url), ["legacy2"]);
+  assert.equal(listPool().running.length, 2);
+});
+
+test("同一工具上限 2 时同工具第 3 个才排队", async () => {
+  __setPoolSizeForTest(2);
+  const a1 = acquire({ url: "a1", title: "a1", source: "batch", cliId: "claude" });
+  const a2 = acquire({ url: "a2", title: "a2", source: "batch", cliId: "claude" });
+  const a3 = acquire({ url: "a3", title: "a3", source: "batch", cliId: "claude" });
+  assert.equal(await a1.ready, true);
+  assert.equal(await a2.ready, true);
+  assert.equal(listPool().running.length, 2);
+  assert.equal(listPool().queued.length, 1);
+  let a3Settled = false;
+  void a3.ready.then(() => (a3Settled = true));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(a3Settled, false);
+  release(a1.id);
+  assert.equal(await a3.ready, true);
 });
 
 test("ADR-0044: an immediately-granted task has startedAt ~= enqueuedAt (no meaningful queue wait)", async () => {

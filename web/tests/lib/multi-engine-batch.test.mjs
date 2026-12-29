@@ -343,6 +343,32 @@ test("任务卡派发：批量卡记录用到的引擎组合，多工具请求�
   assert.match(src, /const itemModel = typeof ev\.model === "string" && ev\.model \? ev\.model : undefined;/);
 });
 
+test("并发上限按工具分桶：批量路由不再被旧的单批总数上限卡住，配置文案改为每工具上限", () => {
+  for (const [label, src, expected] of [
+    [
+      "/api/batch-evaluate",
+      flat(BATCH_EVAL),
+      /const poolLimit = Math\.max\(1, Math\.min\(urls\.length, resolvedEngines\.length \* perToolCap\)\);/,
+    ],
+    [
+      "/api/batch-checkup",
+      flat(BATCH_CHECKUP),
+      /const poolLimit = Math\.max\(1, Math\.min\(targets\.length, resolvedEngines\.length \* perToolCap\)\);/,
+    ],
+  ]) {
+    assert.match(src, expected, `${label} 必须按本轮工具数 × 每工具上限放行`);
+    assert.match(src, /const perToolCap = Math\.max\(1, Math\.trunc\(readAppConfig\(\)\.concurrencyPool \?\? DEFAULT_POOL_SIZE\)/, `${label} 要读取每工具并发上限`);
+    assert.ok(!/MAX_PARALLEL/.test(src), `${label} 还留着旧的单批总数上限 MAX_PARALLEL`);
+  }
+  const pool = flat(read("lib/core/concurrency-pool.ts"));
+  assert.match(pool, /function engineKey\(/, "并发池必须按 AI 工具分桶");
+  assert.match(pool, /const used = busy\.get\(key\) \?\? 0;/, "放行判定必须看该工具已占用的名额");
+  assert.match(pool, /if \(used >= cap\)/, "名额按工具分别与上限比较");
+  const config = read("lib/i18n/clusters/config.ts");
+  assert.ok(config.includes('"config.concurrencyTitle": "每个 AI 工具并发上限"'), "中文配置项名称要改为每工具上限");
+  assert.ok(config.includes('"config.concurrencyTitle": "Per-tool concurrency limit"'), "英文配置项名称要同步");
+});
+
 test("服务端批量路由：按每个工具清洗模型，worker 逐项取引擎并写入事件与台账", () => {
   for (const [label, src] of [
     ["/api/batch-evaluate", flat(BATCH_EVAL)],

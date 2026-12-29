@@ -8,8 +8,10 @@
  *   且起止时间有效的前 50 条 run 的实际执行耗时均值（有步骤时间戳时从首步
  *   算起，剔除排队等待），按 kind 分别统计；某个 kind 没有历史时退回全部完成
  *   的均值；一条都没有时返回 null（界面整行隐藏，不显示猜测值）；
- * - 并发池：用配置的 concurrencyPool（默认 4）模拟槽位，running 任务先扣掉
- *   已耗时，queued 任务按完整均值排队，取最晚槽位的释放时间作为完成时刻。
+ * - 并发池：配置的 concurrencyPool（默认 4）是「每个 AI 工具」的并发名额，
+ *   任务按 cliId 分组（缺省合入默认桶），每个工具各有 concurrency 个槽位；
+ *   running 任务先扣掉已耗时，queued 任务按完整均值排队，取各桶最晚槽位的
+ *   释放时间作为完成时刻。
  */
 
 export const DEFAULT_CONCURRENCY = 4;
@@ -86,7 +88,7 @@ export function buildRunDurationAverages(runs, { limit = HISTORY_LIMIT } = {}) {
  * 估算剩余任务的完成时刻与剩余时长。
  *
  * @param {{
- *   activeJobs?: Array<{ status?: string, kind?: string, startedAt?: number, runningStartedAt?: number }>,
+ *   activeJobs?: Array<{ status?: string, kind?: string, cliId?: string, startedAt?: number, runningStartedAt?: number }>,
  *   runs?: Array<{ kind?: string, status?: string, startedAt?: number, finishedAt?: number }>,
  *   concurrency?: number,
  *   nowMs?: number,
@@ -103,7 +105,9 @@ export function estimateRemainingEta({ activeJobs, runs, concurrency, nowMs = Da
   const slotCount =
     Number.isInteger(concurrency) && concurrency >= 1 ? concurrency : DEFAULT_CONCURRENCY;
 
-  const tasks = jobs.map((job) => {
+  // 每个 AI 工具独立一组槽位（无 cliId 的旧任务合入默认桶），各组并行取最晚释放时刻。
+  const groups = new Map();
+  for (const job of jobs) {
     const kind = typeof job.kind === "string" && job.kind ? job.kind : "evaluate";
     const sampleKind = EXECUTION_SAMPLE_KIND[kind];
     const duration =
@@ -116,22 +120,31 @@ export function estimateRemainingEta({ activeJobs, runs, concurrency, nowMs = Da
         remaining = Math.max(0, duration - elapsed);
       }
     }
-    return { status: job.status, remaining };
-  });
-  // 运行中的任务已经占着槽位，先放进模拟；排队任务随后按 FIFO 填最早空闲的槽。
-  tasks.sort((a, b) => (a.status === b.status ? 0 : a.status === "running" ? -1 : 1));
-  const slots = new Array(slotCount).fill(0);
-  for (const task of tasks) {
-    let earliest = 0;
-    for (let i = 1; i < slots.length; i++) {
-      if (slots[i] < slots[earliest]) earliest = i;
+    const key = typeof job.cliId === "string" ? job.cliId : "";
+    let group = groups.get(key);
+    if (!group) {
+      group = [];
+      groups.set(key, group);
     }
-    slots[earliest] += task.remaining;
+    group.push({ status: job.status, remaining });
   }
-  const makespan = Math.max(...slots);
+  let makespan = 0;
+  for (const tasks of groups.values()) {
+    // 运行中的任务已经占着槽位，先放进模拟；排队任务随后按 FIFO 填最早空闲的槽。
+    tasks.sort((a, b) => (a.status === b.status ? 0 : a.status === "running" ? -1 : 1));
+    const slots = new Array(slotCount).fill(0);
+    for (const task of tasks) {
+      let earliest = 0;
+      for (let i = 1; i < slots.length; i++) {
+        if (slots[i] < slots[earliest]) earliest = i;
+      }
+      slots[earliest] += task.remaining;
+    }
+    makespan = Math.max(makespan, ...slots);
+  }
   const remainingSeconds = Math.max(0, Math.round(makespan));
   return {
-    remainingCount: tasks.length,
+    remainingCount: jobs.length,
     remainingSeconds,
     finishAtMs: nowMs + remainingSeconds * 1000,
   };
