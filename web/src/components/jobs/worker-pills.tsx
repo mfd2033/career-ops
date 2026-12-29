@@ -6,6 +6,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { History } from "lucide-react";
 import { useJobs, type Job } from "@/components/jobs/job-store";
+import type { EvalEngineChoice } from "@/components/eval-engine-menu";
 import { WorkerCard, pillTone, TONE } from "@/components/jobs/worker-card";
 import { RetryJobButton } from "@/components/jobs/retry-job-button";
 import { StopJobButton } from "@/components/jobs/stop-job-button";
@@ -60,6 +61,7 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
   const [fit, setFit] = useState(TRAY_LIMIT);
   // 侧栏「全部停止 / 全部重试」的待确认类型（ADR-0103 修订 6）；null = 无弹窗。
   const [confirmKind, setConfirmKind] = useState<"stop" | "retry" | null>(null);
+  const [confirmChoice, setConfirmChoice] = useState<EvalEngineChoice>(null);
 
   // 按可用高度重算可完整显示的张数：量 ghost 里每张真实高度累加，
   // 直到超出可见列表 clientHeight。是否保留进行中卡的下限在渲染处（visibleCount）处理。
@@ -120,11 +122,13 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
   const confirmAll = () => {
     if (!confirmKind) return;
     const kind = confirmKind;
+    const choice = confirmChoice;
     setConfirmKind(null);
+    setConfirmChoice(null);
     const targets = merged.filter(kind === "stop" ? canStopJob : canRetryJob);
     for (const job of targets) {
       if (kind === "stop") cancelJob(job.id);
-      else retryJob(job);
+      else retryJob(job, choice);
     }
   };
   // 进行中卡永不裁掉（activeCount 下限）。只要还有卡数据就不因“放得下几张”而卸载
@@ -205,7 +209,10 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
         <WorkerAllActionButtons
           jobs={merged}
           variant="tray"
-          onRequest={(request) => setConfirmKind(request.kind)}
+          onRequest={(request) => {
+            setConfirmKind(request.kind);
+            setConfirmChoice(request.choice ?? null);
+          }}
         />
       </div>
       {fitToHeight ? (
@@ -245,7 +252,10 @@ export function WorkerPills({ fitToHeight = false }: { fitToHeight?: boolean }) 
       )}
       <WorkerBatchConfirmDialog
         request={confirmRequest}
-        onCancel={() => setConfirmKind(null)}
+        onCancel={() => {
+          setConfirmKind(null);
+          setConfirmChoice(null);
+        }}
         onConfirm={confirmAll}
       />
     </div>

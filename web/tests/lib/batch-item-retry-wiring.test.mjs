@@ -40,10 +40,17 @@ test("重试按钮派发独立 evaluate worker：input = 子项 URL", () => {
 });
 
 // ADR-0093 修订 2（推翻决议 3）：重试不再随派发透传父批量的引擎快照——
-// startJob 自己取派发那一刻的最新模型配置（与 ADR-0061 修订 2 同口径）。
+// 未显式选工具时 startJob / retryJob 自己取派发那一刻的最新模型配置；
+// 用户从 ▾ 菜单临时选定的工具只覆盖本次派发，不来自父批量。
 test("单项重试不透传父批量引擎快照，改由 startJob 解析最新设置", () => {
   assert.doesNotMatch(BUTTON, /cliId|model/, "重试按钮不得再携带父批量引擎值");
-  assert.match(STORE, /const engine = await resolveEngineFallback\(\);/, "startJob 与 retryJob 都必须取最新设置");
+  assert.match(BUTTON, /\.\.\.\(choice \?\? \{\}\)/, "用户临时选定的工具须透传给 startJob");
+  assert.match(STORE, /retryJob: \(job: Job, choice\?: EvalEngineChoice\) => void/, "retryJob 须支持显式工具覆盖");
+  assert.match(
+    STORE,
+    /const engine = choice\?\.cliId\s*\?\s*\{ cliId: choice\.cliId, model: choice\.model \|\| undefined \}\s*:\s*await resolveEngineFallback\(\);/,
+    "未选工具时仍取派发这一刻的最新设置",
+  );
   assert.doesNotMatch(STORE, /opts\.cliId \?/, "startJob 不得再按传参快照分支");
   assert.doesNotMatch(STORE, /local\.cliId \?/, "retryJob 不得再沿用卡上快照");
 });

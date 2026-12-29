@@ -1,7 +1,8 @@
 "use client";
 
-import { Loader2, RotateCcw } from "lucide-react";
+import { ChevronDown, Loader2, RotateCcw } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { useI18n } from "@/lib/i18n/context";
 import { canRetryBatchItem, hasLiveEvaluateForUrl } from "@/lib/batch-item-retry.mjs";
 import type { JobItem } from "@/components/jobs/job-store";
@@ -28,6 +29,7 @@ export function BatchItemRetryButton({
 }) {
   const { jobs, startJob } = useJobs();
   const { t } = useI18n();
+  const evalMenu = useEvalEngineMenu();
   if (!canRetryBatchItem(item, { parentTerminal })) return null;
   if (hasLiveEvaluateForUrl(jobs, item.key)) {
     return (
@@ -39,29 +41,47 @@ export function BatchItemRetryButton({
       </span>
     );
   }
+  const retry = (choice: EvalEngineChoice = null) => {
+    startJob({
+      title: t("jobs.batchItemRetryTitle"),
+      subtitle: item.key,
+      kind: "evaluate",
+      input: item.key,
+      ...(choice ?? {}),
+    });
+  };
   return (
-    <button
-      type="button"
-      onClick={(e) => {
-        // 子项卡片未来若变可点（成功项才是 Link，本按钮只出现在失败项），
-        // 重试绝不触发导航——与 RetryJobButton 同口径。
-        e.preventDefault();
-        e.stopPropagation();
-        startJob({
-          title: t("jobs.batchItemRetryTitle"),
-          subtitle: item.key,
-          kind: "evaluate",
-          input: item.key,
-        });
-      }}
-      title={t("jobs.batchItemRetryHint")}
-      aria-label={t("jobs.batchItemRetry")}
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted transition-colors hover:bg-surface-hover hover:text-brand",
-        className,
-      )}
-    >
-      <RotateCcw className="size-3 shrink-0" /> {t("jobs.batchItemRetry")}
-    </button>
+    <span className={cn("inline-flex shrink-0 items-stretch", className)}>
+      <button
+        type="button"
+        onClick={(e) => {
+          // 子项卡片未来若变可点（成功项才是 Link，本按钮只出现在失败项），
+          // 重试绝不触发导航——与 RetryJobButton 同口径。
+          e.preventDefault();
+          e.stopPropagation();
+          retry(null);
+        }}
+        title={t("jobs.batchItemRetryHint")}
+        aria-label={t("jobs.batchItemRetry")}
+        className="inline-flex shrink-0 items-center gap-1 rounded-l px-1 py-0.5 text-[11px] text-muted transition-colors hover:bg-surface-hover hover:text-brand"
+      >
+        <RotateCcw className="size-3 shrink-0" /> {t("jobs.batchItemRetry")}
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          evalMenu.toggleAt(e.currentTarget, (choice) => retry(choice));
+        }}
+        title={t("jobs.evalMenuRetryToggle")}
+        aria-label={t("jobs.evalMenuRetryToggle")}
+        aria-haspopup="menu"
+        className="inline-flex shrink-0 items-center rounded-r border-l border-border px-1 py-0.5 text-muted transition-colors hover:bg-surface-hover hover:text-brand"
+      >
+        <ChevronDown className="size-3 shrink-0" />
+      </button>
+      {evalMenu.node}
+    </span>
   );
 }

@@ -260,6 +260,7 @@ export const en: Dict = {
   "jobs.evalMenuSubPrefix": "Leave it alone to use the current tool from Config: ",
   "jobs.evalMenuSubFallback": "Leave it alone to use the current AI tool from Config.",
   "jobs.evalMenuToggle": "Choose another AI tool for this evaluation",
+  "jobs.evalMenuRetryToggle": "Choose another AI tool for this retry",
   "jobs.evalMenuLoading":
     "Reading the AI tools installed on this computer\u2026 The main button still evaluates with the current setting.",
   "jobs.evalMenuError":
@@ -517,6 +518,7 @@ export const zh: Dict = {
   "jobs.evalMenuSubPrefix": "不选就用配置页的「当前使用」：",
   "jobs.evalMenuSubFallback": "不选就用配置页「当前使用」的 AI 工具。",
   "jobs.evalMenuToggle": "选择其他 AI 工具评估",
+  "jobs.evalMenuRetryToggle": "选择其他 AI 工具重试",
   "jobs.evalMenuLoading": "正在读取这台电脑上已安装的 AI 工具… 主按钮仍可直接用当前设置评估。",
   "jobs.evalMenuError": "读取本机 AI 工具失败。可以重试；主按钮仍可直接用当前设置评估。",
   "jobs.evalMenuRetry": "重试",

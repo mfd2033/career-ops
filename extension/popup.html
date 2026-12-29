@@ -14,7 +14,25 @@
 
       <section id="selection" class="card" hidden>
         <div id="selCount" class="count">未选择职位</div>
-        <button id="evaluateBtn" class="primary" disabled>评估选中职位</button>
+        <div class="pop-split">
+          <button id="evaluateBtn" class="primary" disabled>评估选中职位</button>
+          <button
+            id="evaluateMenuBtn"
+            class="toggle"
+            type="button"
+            disabled
+            aria-label="选择其他 AI 工具评估"
+            title="选择其他 AI 工具评估"
+            aria-haspopup="menu"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+        </div>
+        <p id="evalToolNote" class="tool-note" hidden></p>
+        <div id="evalMenu" class="eval-menu" hidden></div>
       </section>
 
       <section id="progress" class="card" hidden>
@@ -53,6 +71,7 @@
         </div>
       </div>
     </div>
+    <script src="eval-menu-pure.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

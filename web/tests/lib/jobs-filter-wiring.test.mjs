@@ -79,7 +79,7 @@ test("行内复选框：可停止或可重试的卡都渲染，且是 Link 的�
 });
 
 test("批量派发：逐张复用 retryJob / cancelJob，不新增派发路径", () => {
-  assert.match(PAGE_CODE, /for \(const job of targets\) retryJob\(job\)/);
+  assert.match(PAGE_CODE, /for \(const job of targets\) retryJob\(job, choice\)/);
   // 批量停止逐张复用既有 cancelJob（队列出队 / 进程树终止 / 批量 abort 都由它兜底）。
   assert.match(PAGE_CODE, /for \(const job of targets\) cancelJob\(job\.id\)/);
   // 批量派发不得自己造批量卡 / 调服务端批量接口（ADR-0103 决策 6）。
@@ -129,7 +129,7 @@ test("页内全部动作：筛选行右侧挂 WorkerAllActionButtons，作用于
   assert.match(PAGE_CODE, /scope: "all"/);
   // 确认时按当前可见视图重新取目标，复用既有逐张派发 / 停止路径。
   assert.match(PAGE_CODE, /stoppableJobIds\(visible\)/);
-  assert.match(PAGE_CODE, /retrySelected\(retryableJobIds\(visible\)\)/);
+  assert.match(PAGE_CODE, /retrySelected\(retryableJobIds\(visible\), choice\)/);
   // 按钮计数与目标集合复用纯函数的唯一判定。
   assert.match(ALL_ACTIONS_CODE, /stoppableJobIds\(jobs\)/);
   assert.match(ALL_ACTIONS_CODE, /retryableJobIds\(jobs\)/);
@@ -142,7 +142,7 @@ test("侧栏全部动作：托盘按合并后的全列表计数与派发，确�
   assert.match(PILLS_CODE, /<WorkerAllActionButtons[\s\S]{0,160}jobs=\{merged\}[\s\S]{0,120}variant="tray"/);
   assert.match(PILLS_CODE, /<WorkerBatchConfirmDialog/);
   assert.match(PILLS_CODE, /scope: "all"/);
-  assert.match(PILLS_CODE, /for \(const job of targets\) \{[\s\S]{0,160}cancelJob\(job\.id\)[\s\S]{0,80}retryJob\(job\)/);
+  assert.match(PILLS_CODE, /for \(const job of targets\) \{[\s\S]{0,160}cancelJob\(job\.id\)[\s\S]{0,80}retryJob\(job, choice\)/);
   // 侧栏空间紧：无对应可操作卡时该按钮不渲染，两者都无时整行不渲染。
   assert.match(ALL_ACTIONS_CODE, /if \(variant === "tray"\) \{[\s\S]{0,120}if \(stoppable\.length === 0 && retryable\.length === 0\) return null;/);
   assert.match(ALL_ACTIONS_CODE, /jobs\.trayStopAll", \{ n: stoppable\.length \}/);

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Check, AlertTriangle, Loader2, Trash2, Clock, ChevronRight, Square } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
+import type { EvalEngineChoice } from "@/components/eval-engine-menu";
 import { pillTone } from "@/components/jobs/worker-pills";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
@@ -68,6 +69,7 @@ export default function JobsHistory() {
   const [receipt, setReceipt] = useState<{ kind: "stop" | "retry"; n: number } | null>(null);
   // 筛选行右侧「全部停止 / 全部重试」的待确认类型（ADR-0103 修订 6）；null = 无弹窗。
   const [allRequestKind, setAllRequestKind] = useState<"stop" | "retry" | null>(null);
+  const [allChoice, setAllChoice] = useState<EvalEngineChoice>(null);
 
   // Server run ledger (ADR-0027 follow-up): terminated runs dispatched outside
   // this browser (API, script, another tab) exist only in the server ledger.
@@ -97,6 +99,7 @@ export default function JobsHistory() {
     setAnchorId(null);
     setReceipt(null);
     setAllRequestKind(null);
+    setAllChoice(null);
   };
 
   const toggleRow = (id: string, shiftKey: boolean) => {
@@ -132,10 +135,10 @@ export default function JobsHistory() {
 
   // 批量重试 = 逐张复用 retryJob（原卡复用、ADR-0095 scoped 计划、引擎取派发
   // 这一刻的最新设置）。不合并成一张新批量卡：原卡才是失败证据的载体。
-  const retrySelected = (ids: string[]) => {
+  const retrySelected = (ids: string[], choice: EvalEngineChoice = null) => {
     const byId = new Map(visible.map((job) => [job.id, job]));
     const targets = ids.map((id) => byId.get(id)).filter((job): job is Job => !!job && canRetryJob(job));
-    for (const job of targets) retryJob(job);
+    for (const job of targets) retryJob(job, choice);
     setSelected(new Set());
     setAnchorId(null);
     setReceipt({ kind: "retry", n: targets.length });
@@ -164,12 +167,14 @@ export default function JobsHistory() {
         .filter((job): job is Job => !!job),
     );
   };
-  const retryAllVisible = () => retrySelected(retryableJobIds(visible));
+  const retryAllVisible = (choice: EvalEngineChoice = null) => retrySelected(retryableJobIds(visible), choice);
   const confirmAll = () => {
     const kind = allRequestKind;
+    const choice = allChoice;
     setAllRequestKind(null);
+    setAllChoice(null);
     if (kind === "stop") stopAllVisible();
-    else if (kind === "retry") retryAllVisible();
+    else if (kind === "retry") retryAllVisible(choice);
   };
   const allConfirmRequest: WorkerBatchConfirmRequest | null = allRequestKind
     ? {
@@ -236,7 +241,10 @@ export default function JobsHistory() {
             <WorkerAllActionButtons
               jobs={visible}
               variant="page"
-              onRequest={(request) => setAllRequestKind(request.kind)}
+              onRequest={(request) => {
+                setAllRequestKind(request.kind);
+                setAllChoice(request.choice ?? null);
+              }}
             />
           </div>
 
@@ -286,7 +294,10 @@ export default function JobsHistory() {
 
       <WorkerBatchConfirmDialog
         request={allConfirmRequest}
-        onCancel={() => setAllRequestKind(null)}
+        onCancel={() => {
+          setAllRequestKind(null);
+          setAllChoice(null);
+        }}
         onConfirm={confirmAll}
       />
     </div>

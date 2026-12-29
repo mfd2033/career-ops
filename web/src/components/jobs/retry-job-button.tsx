@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { ChevronDown, RotateCcw } from "lucide-react";
 import { useJobs, type Job } from "@/components/jobs/job-store";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { useI18n } from "@/lib/i18n/context";
 import { batchRetryPlan, canRetryJob } from "@/lib/job-retry.mjs";
 import { cn } from "@/lib/cn";
@@ -25,7 +26,9 @@ export function RetryJobButton({
 }) {
   const { retryJob } = useJobs();
   const { t } = useI18n();
+  const evalMenu = useEvalEngineMenu();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice>(null);
   if (!canRetryJob(job)) return null;
   // 重跑条数：ADR-0095 批量评估取「本轮失败/无结论子集」，其余（单任务、
   // checkup 批量、无 items 的旧卡）仍是 urls/ns 全量（与派发二分同口径）。
@@ -34,33 +37,57 @@ export function RetryJobButton({
   const n = failedOnly ? failedOnly.retry.length : (job.urls?.length ?? job.ns?.length ?? 0);
   const needsConfirm = n > 1;
 
-  const requestRetry = () => {
-    if (needsConfirm) setConfirmOpen(true);
-    else retryJob(job);
+  const requestRetry = (choice: EvalEngineChoice = null) => {
+    if (needsConfirm) {
+      setPendingChoice(choice);
+      setConfirmOpen(true);
+    } else {
+      retryJob(job, choice);
+    }
   };
 
   return (
     <>
-      <button
-        type="button"
-        onClick={(e) => {
-          // 行内使用时外层可能是 Link——重试绝不触发导航。
-          e.preventDefault();
-          e.stopPropagation();
-          requestRetry();
-        }}
-        title={t("jobs.retry")}
-        aria-label={t("jobs.retry")}
-        className={cn(
-          withLabel
-            ? "inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-            : "flex items-center px-1.5 text-faint transition-colors hover:text-foreground",
-          className,
-        )}
-      >
-        <RotateCcw className="size-3.5 shrink-0" />
-        {withLabel && <span>{t("jobs.retry")}</span>}
-      </button>
+      <span className={cn("inline-flex items-stretch", withLabel ? "max-md:flex-1" : className)}>
+        <button
+          type="button"
+          onClick={(e) => {
+            // 行内使用时外层可能是 Link——重试绝不触发导航。
+            e.preventDefault();
+            e.stopPropagation();
+            requestRetry(null);
+          }}
+          title={t("jobs.retry")}
+          aria-label={t("jobs.retry")}
+          className={cn(
+            withLabel
+              ? "inline-flex items-center gap-1.5 rounded-l-md border border-r-0 border-border bg-surface px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+              : "flex items-center rounded-l-md px-1.5 py-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground",
+            withLabel ? className : undefined,
+          )}
+        >
+          <RotateCcw className="size-3.5 shrink-0" />
+          {withLabel && <span>{t("jobs.retry")}</span>}
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            evalMenu.toggleAt(e.currentTarget, (choice) => requestRetry(choice));
+          }}
+          title={t("jobs.evalMenuRetryToggle")}
+          aria-label={t("jobs.evalMenuRetryToggle")}
+          aria-haspopup="menu"
+          className={cn(
+            withLabel
+              ? "inline-flex items-center justify-center rounded-r-md border border-l border-brand border-l-black/15 bg-brand px-2 text-brand-foreground transition-colors hover:bg-brand-200"
+              : "flex items-center rounded-r-md px-1 py-1 text-faint transition-colors hover:bg-surface-hover hover:text-foreground",
+          )}
+        >
+          <ChevronDown className="size-3 shrink-0" />
+        </button>
+      </span>
       {confirmOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4" role="dialog" aria-modal="true">
           <div className="w-full max-w-sm rounded-2xl border border-border bg-surface p-5 shadow-xl">
@@ -73,7 +100,10 @@ export function RetryJobButton({
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setConfirmOpen(false)}
+                onClick={() => {
+                  setConfirmOpen(false);
+                  setPendingChoice(null);
+                }}
                 className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted hover:text-foreground"
               >
                 {t("jobs.retryConfirmCancel")}
@@ -82,7 +112,8 @@ export function RetryJobButton({
                 type="button"
                 onClick={() => {
                   setConfirmOpen(false);
-                  retryJob(job);
+                  retryJob(job, pendingChoice);
+                  setPendingChoice(null);
                 }}
                 className="rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200"
               >
@@ -92,6 +123,7 @@ export function RetryJobButton({
           </div>
         </div>
       )}
+      {evalMenu.node}
     </>
   );
 }

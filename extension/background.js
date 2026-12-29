@@ -29,6 +29,9 @@ if (!PROBE) throw new Error("[bg] probe-pure.js 未加载:扩展文件不完整"
 importScripts("events-bus-pure.js");
 const EVENTS_BUS = self.__careerOpsEventsBusPure;
 if (!EVENTS_BUS) throw new Error("[bg] events-bus-pure.js 未加载:扩展文件不完整");
+importScripts("eval-menu-pure.js");
+const EVAL_MENU = self.__careerOpsEvalMenuPure;
+if (!EVAL_MENU) throw new Error("[bg] eval-menu-pure.js 未加载:扩展文件不完整");
 
 const PRIMARY_PORT = PROBE.PRIMARY_PORT;
 // 报告正文比版本探活大得多，也要等 Next 真的读完盘、渲染完响应，给 10s：超了就是
@@ -1709,6 +1712,48 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await paintBadge(port != null);
         break;
       }
+      case "get-eval-tools": {
+        // 评估工具菜单（▾）的数据源：当前设置 + 本机已安装工具。与 web 菜单同源：
+        // /api/config 取「当前使用」，/api/clis 取已安装列表（服务端进程内缓存，
+        // 不会每次重新探测 CLI）。每次打开菜单都重新读一次，配置页刚改的工具立刻可见。
+        try {
+          const port = await ensureLivePort();
+          const base = `http://127.0.0.1:${port}`;
+          const [cfgRes, clisRes] = await Promise.all([
+            localFetch(`${base}/api/config`, { timeoutMs: 5000 }),
+            localFetch(`${base}/api/clis`, { timeoutMs: 10000 }),
+          ]);
+          const cfg = await cfgRes.json().catch(() => ({}));
+          const clisData = await clisRes.json().catch(() => ({}));
+          if (!clisRes.ok) {
+            sendResponse({ ok: false, error: `工具列表读取失败（HTTP ${clisRes.status}）` });
+            break;
+          }
+          sendResponse({
+            ok: true,
+            current: {
+              cliId: cfg && typeof cfg.cliId === "string" ? cfg.cliId : "",
+              model: cfg && typeof cfg.model === "string" ? cfg.model : "",
+            },
+            clis: Array.isArray(clisData.clis) ? clisData.clis : [],
+            configUrl: `${base}/config#engine`,
+          });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+        break;
+      }
+      case "open-config": {
+        // 菜单里的「管理 AI 工具 →」：由 SW 新开标签页，不受招聘站页面 CSP 影响。
+        try {
+          const port = await ensureLivePort();
+          await chrome.tabs.create({ url: `http://127.0.0.1:${port}/config#engine` });
+          sendResponse({ ok: true });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+        break;
+      }
       case "get-evaluated": {
         const port = await ensureLivePort().catch(() => null);
         if (port == null) {
@@ -1979,8 +2024,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         (async () => {
           const base = `http://127.0.0.1:${await ensureLivePort()}`;
           const cfg = await resolveEvalConfig(base);
-          const cliId = msg.cliId || cfg.cliId;
-          const model = msg.model || cfg.model || null;
+          // 本次派发可选其他工具（菜单 ▾）：显式换工具时不继承配置页的 model，
+          // 避免把当前工具的模型带到另一个引擎上（服务端也会再丢一次脏模型）。
+          const engine = EVAL_MENU.resolveDispatchEngine({
+            cfgCliId: cfg.cliId,
+            cfgModel: cfg.model,
+            cliId: msg.cliId,
+            model: msg.model,
+          });
+          const cliId = engine.cliId;
+          const model = engine.model;
           if ((await probeEvalRoute(base)) === "run") {
             await runSingleViaApi({ base, url, cliId, model, jdText, company, role, tabId });
             return;
@@ -2955,7 +3008,14 @@ async function runBatch(urls, cliId, model, opts) {
   const base = `http://127.0.0.1:${await ensureLivePort()}`;
 
   const cfg = await resolveEvalConfig(base);
-  const body = { urls, cliId: cliId || cfg.cliId, model: model || cfg.model || null };
+  // 与 single-evaluate 同口径：显式换工具时不继承配置页的 model。
+  const engine = EVAL_MENU.resolveDispatchEngine({
+    cfgCliId: cfg.cliId,
+    cfgModel: cfg.model,
+    cliId,
+    model,
+  });
+  const body = { urls, cliId: engine.cliId, model: engine.model };
   // 内联 JD/雇主名(仅详情页单评估场景;多 URL 批评估不带)。
   if (opts && opts.jdText) body.jdText = opts.jdText;
   if (opts && opts.company) body.company = opts.company;

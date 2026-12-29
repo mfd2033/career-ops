@@ -24,6 +24,9 @@
   // card-status-pure.js 的纯逻辑层（同样先于本文件加载）：列表卡「状态胶囊 + 分数
   // 胶囊 + 临时态」的组合规则在那边。缺失时不画胶囊（按钮照常可用）。
   let CHIPS = null;
+  // eval-menu-pure.js 的纯逻辑层（先于本文件加载）：评估工具菜单的拆分/可选判断
+  // 与 web 端同口径；缺失时菜单仍能打开，但只显示当前设置。
+  let EVAL_MENU = null;
 
   // The evaluated map lives in the background; this mirrors it locally on refresh.
   let evaluated = {}; // normalizedUrl → { score, reportNum, status, checkupStar }
@@ -227,6 +230,400 @@
     return b;
   }
 
+  // ---- 评估工具菜单（▾，与 web 端同交互）-------------------------------------
+  //
+  // 主按钮保持一键直达（走配置页「当前使用」）；这里只负责可选切换：打开时向
+  // background 取当前引擎与已安装工具（get-eval-tools），点选后把覆盖值交给调用方，
+  // 仅影响这一次派发。浮层用 Shadow DOM 隔离招聘站样式，挂 document.body。
+  const EVAL_MENU_HOST_ID = "career-ext-eval-menu-host";
+  const CHEVRON_SVG =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  let evalMenuHost = null;
+  let evalMenuRoot = null;
+  let evalMenuAnchor = null;
+  let evalMenuOnPick = null;
+  let evalMenuState = { status: "idle" };
+  let evalMenuReq = 0;
+  let evalMenuListeners = false;
+
+  const EVAL_MENU_CSS = [
+    ".wrap{position:fixed;z-index:2147483647;width:min(300px,calc(100vw - 24px))}",
+    ".menu{background:#fff;border:1px solid hsl(40 9% 86%);border-radius:14px;padding:12px;",
+    "box-shadow:0 18px 44px rgba(0,0,0,.2);color:hsl(30 10% 11%);font-size:12.5px;line-height:1.45;",
+    'font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;text-align:left}',
+    ".title{font-size:13px;font-weight:600;margin:0}",
+    ".sub{margin:2px 0 0;font-size:11px;color:hsl(35 7% 42%)}",
+    ".sub strong{font-weight:500;color:hsl(35 9% 34%)}",
+    ".list{display:grid;gap:4px;margin-top:10px}",
+    ".item{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border-radius:12px;",
+    "border:1px solid transparent;background:none;text-align:left;cursor:pointer;font:inherit;color:inherit}",
+    ".item:hover{background:#efeeea}",
+    ".item.current{border-color:hsl(26 73% 51% / .3);background:hsl(26 73% 51% / .07)}",
+    ".item[disabled]{opacity:.55;cursor:not-allowed}",
+    ".item[disabled]:hover{background:none}",
+    ".dot{width:8px;height:8px;border-radius:50%;background:hsl(40 9% 86%);flex:none}",
+    ".item.current .dot{background:hsl(26 73% 51%)}",
+    ".body{min-width:0;flex:1}",
+    ".name{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;font-size:12.5px;font-weight:500}",
+    ".ver{font-family:ui-monospace,Consolas,monospace;font-size:10px;font-weight:400;color:hsl(35 7% 42%)}",
+    ".desc{display:block;margin-top:2px;font-size:10.5px;color:hsl(35 7% 42%)}",
+    ".badge{flex:none;border-radius:6px;padding:2px 6px;font-size:10px;font-weight:500}",
+    ".badge.current{background:hsl(26 73% 51% / .12);color:hsl(26 80% 36%)}",
+    ".badge.unusable{border:1px solid hsl(40 9% 86%);color:hsl(35 7% 42%)}",
+    ".note{margin:10px 0 0;padding-top:10px;border-top:1px solid hsl(40 9% 86%);font-size:10.5px;",
+    "line-height:1.6;color:hsl(35 7% 42%)}",
+    ".foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}",
+    ".link{font-size:11px;color:hsl(26 80% 36%);background:none;border:0;padding:0;cursor:pointer;font-family:inherit}",
+    ".link:hover{text-decoration:underline}",
+    ".hint{font-size:10.5px;color:hsl(35 7% 42%)}",
+    ".skel{display:flex;align-items:center;gap:10px;padding:9px 10px}",
+    ".skel i{display:block;height:10px;border-radius:4px;background:#efeeea}",
+    ".alert{margin-top:10px;padding:9px 10px;border-radius:12px;border:1px solid rgba(245,158,11,.45);",
+    "background:rgba(245,158,11,.1);font-size:11px;color:#92400e}",
+  ].join("");
+
+  function evalMenuEl(tag, cls, text) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  }
+
+  function evalMenuFmtVersion(version) {
+    if (!version) return "";
+    return /^v/i.test(version) ? version : `v${version}`;
+  }
+
+  function ensureEvalMenuHost() {
+    if (evalMenuHost && document.body && document.body.contains(evalMenuHost)) return;
+    evalMenuHost = document.createElement("div");
+    evalMenuHost.id = EVAL_MENU_HOST_ID;
+    evalMenuHost.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;";
+    const shadow = evalMenuHost.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = EVAL_MENU_CSS;
+    shadow.appendChild(style);
+    const wrap = document.createElement("div");
+    wrap.className = "wrap";
+    wrap.style.visibility = "hidden";
+    shadow.appendChild(wrap);
+    evalMenuRoot = wrap;
+    (document.body || document.documentElement).appendChild(evalMenuHost);
+  }
+
+  function onEvalMenuDocDown(e) {
+    const target = e.target;
+    if (evalMenuHost && (target === evalMenuHost || (evalMenuHost.shadowRoot && evalMenuHost.shadowRoot.contains(target)))) return;
+    if (evalMenuAnchor && (evalMenuAnchor === target || evalMenuAnchor.contains(target))) return;
+    closeEvalMenu();
+  }
+
+  function onEvalMenuKey(e) {
+    if (e.key !== "Escape") return;
+    const anchor = evalMenuAnchor;
+    closeEvalMenu();
+    if (anchor && typeof anchor.focus === "function") anchor.focus();
+  }
+
+  function onEvalMenuScroll(e) {
+    const target = e.target;
+    if (evalMenuHost && evalMenuHost.shadowRoot && target && evalMenuHost.shadowRoot.contains(target)) return;
+    closeEvalMenu();
+  }
+
+  function closeEvalMenu() {
+    evalMenuReq += 1;
+    evalMenuAnchor = null;
+    evalMenuOnPick = null;
+    evalMenuState = { status: "idle" };
+    if (evalMenuRoot) {
+      evalMenuRoot.style.visibility = "hidden";
+      evalMenuRoot.textContent = "";
+    }
+    if (evalMenuListeners) {
+      evalMenuListeners = false;
+      document.removeEventListener("mousedown", onEvalMenuDocDown, true);
+      window.removeEventListener("keydown", onEvalMenuKey, true);
+      window.removeEventListener("scroll", onEvalMenuScroll, true);
+      window.removeEventListener("resize", closeEvalMenu);
+    }
+  }
+
+  function positionEvalMenu() {
+    if (!evalMenuAnchor || !evalMenuRoot) return;
+    if (!evalMenuRoot.firstElementChild) return;
+    const rect = evalMenuAnchor.getBoundingClientRect();
+    const width = evalMenuRoot.offsetWidth || 300;
+    const height = evalMenuRoot.offsetHeight || 0;
+    let left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+    let top = rect.bottom + 8;
+    if (height && top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 8);
+    evalMenuRoot.style.left = `${left}px`;
+    evalMenuRoot.style.top = `${top}px`;
+    evalMenuRoot.style.visibility = "visible";
+  }
+
+  function openConfigPage() {
+    sendMsg({ type: "open-config" }, (res) => {
+      if (chrome.runtime.lastError || !res || !res.ok) {
+        showToast((res && res.error) || "配置页打不开：本地 web 服务可能未运行", true);
+      }
+    });
+  }
+
+  function pickEvalTool(choice) {
+    const fn = evalMenuOnPick;
+    closeEvalMenu();
+    if (fn) fn(choice);
+  }
+
+  function loadEvalTools() {
+    if (!evalMenuAnchor) return;
+    const req = ++evalMenuReq;
+    evalMenuState = { status: "loading" };
+    renderEvalMenu();
+    positionEvalMenu();
+    sendMsg({ type: "get-eval-tools" }, (res) => {
+      if (req !== evalMenuReq || !evalMenuAnchor) return;
+      evalMenuState = chrome.runtime.lastError || !res || !res.ok ? { status: "error" } : { status: "ready", data: res };
+      renderEvalMenu();
+      positionEvalMenu();
+    });
+  }
+
+  function openEvalMenu(anchor, onPick) {
+    if (!anchor) return;
+    if (evalMenuAnchor === anchor) {
+      closeEvalMenu();
+      return;
+    }
+    ensureEvalMenuHost();
+    closeEvalMenu();
+    evalMenuAnchor = anchor;
+    evalMenuOnPick = onPick;
+    if (!evalMenuListeners) {
+      evalMenuListeners = true;
+      document.addEventListener("mousedown", onEvalMenuDocDown, true);
+      window.addEventListener("keydown", onEvalMenuKey, true);
+      window.addEventListener("scroll", onEvalMenuScroll, true);
+      window.addEventListener("resize", closeEvalMenu);
+    }
+    loadEvalTools();
+  }
+
+  function renderEvalMenu() {
+    if (!evalMenuRoot) return;
+    evalMenuRoot.textContent = "";
+    const menu = evalMenuEl("div", "menu");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "选择本次评估用的 AI 工具");
+
+    const state = evalMenuState;
+    let currentName = "未配置";
+    if (state.status === "ready") {
+      const data = state.data || {};
+      const cur = data.current || {};
+      const split = EVAL_MENU
+        ? EVAL_MENU.splitInstalledTools(data.clis, cur.cliId)
+        : { current: null, others: [] };
+      currentName = (cur.cliId && (split.current && split.current.name ? split.current.name : cur.cliId)) || "未配置";
+
+      const title = evalMenuEl("p", "title", "本次评估用哪个 AI 工具？");
+      const sub = evalMenuEl("p", "sub");
+      sub.appendChild(document.createTextNode("不选就用配置页的「当前使用」："));
+      sub.appendChild(evalMenuEl("strong", null, currentName));
+      menu.appendChild(title);
+      menu.appendChild(sub);
+
+      if (split.others.length === 0) {
+        const box = evalMenuEl("div", "alert");
+        box.style.borderStyle = "dashed";
+        box.style.borderColor = "hsl(40 9% 86%)";
+        box.style.background = "hsl(40 9% 86% / .12)";
+        box.style.color = "hsl(30 10% 11%)";
+        box.appendChild(evalMenuEl("p", null, "这台电脑上还没有检测到其他可用的 AI 工具"));
+        const desc = evalMenuEl("p", null, "主按钮仍会用当前配置评估；要换工具可到配置页查看安装方式。");
+        desc.style.marginTop = "4px";
+        desc.style.color = "hsl(35 9% 34%)";
+        box.appendChild(desc);
+        menu.appendChild(box);
+        const foot = evalMenuEl("div", "foot");
+        const go = evalMenuEl("button", "link", "去配置页 →");
+        go.type = "button";
+        go.addEventListener("click", () => {
+          closeEvalMenu();
+          openConfigPage();
+        });
+        foot.appendChild(go);
+        foot.appendChild(evalMenuEl("span", "hint", `当前设置：${currentName}`));
+        menu.appendChild(foot);
+      } else {
+        const list = evalMenuEl("div", "list");
+        const curRow = cur.cliId ? split.current || { id: cur.cliId } : null;
+        if (curRow) {
+          const btn = evalMenuEl("button", "item current");
+          btn.type = "button";
+          btn.setAttribute("role", "menuitem");
+          btn.appendChild(evalMenuEl("span", "dot"));
+          const body = evalMenuEl("span", "body");
+          const name = evalMenuEl("span", "name");
+          name.appendChild(document.createTextNode(curRow.name || curRow.id));
+          if (curRow.version) name.appendChild(evalMenuEl("span", "ver", evalMenuFmtVersion(curRow.version)));
+          body.appendChild(name);
+          body.appendChild(
+            evalMenuEl("span", "desc", cur.model ? `沿用已保存模型：${cur.model}` : "沿用已保存的模型设置"),
+          );
+          btn.appendChild(body);
+          btn.appendChild(evalMenuEl("span", "badge current", "当前设置"));
+          btn.addEventListener("click", () => pickEvalTool(null));
+          list.appendChild(btn);
+        }
+        split.others.forEach((cli) => {
+          const selectable = EVAL_MENU ? EVAL_MENU.isSelectableTool(cli) : true;
+          const btn = evalMenuEl("button", "item");
+          btn.type = "button";
+          btn.setAttribute("role", "menuitem");
+          if (!selectable) {
+            btn.disabled = true;
+            btn.setAttribute("aria-disabled", "true");
+          }
+          btn.appendChild(evalMenuEl("span", "dot"));
+          const body = evalMenuEl("span", "body");
+          const name = evalMenuEl("span", "name");
+          name.appendChild(document.createTextNode(cli.name || cli.id));
+          if (cli.version) name.appendChild(evalMenuEl("span", "ver", evalMenuFmtVersion(cli.version)));
+          body.appendChild(name);
+          body.appendChild(
+            evalMenuEl(
+              "span",
+              "desc",
+              selectable ? "使用该工具默认模型" : "已安装，但 --version 无输出，暂时不可用",
+            ),
+          );
+          btn.appendChild(body);
+          if (!selectable) btn.appendChild(evalMenuEl("span", "badge unusable", "不可用"));
+          if (selectable) btn.addEventListener("click", () => pickEvalTool({ cliId: cli.id }));
+          list.appendChild(btn);
+        });
+        menu.appendChild(list);
+        menu.appendChild(
+          evalMenuEl(
+            "p",
+            "note",
+            "切到其他工具时使用它的默认模型；配置页的「当前使用」和已保存的模型都不会改变。",
+          ),
+        );
+        const foot = evalMenuEl("div", "foot");
+        const manage = evalMenuEl("button", "link", "管理 AI 工具 →");
+        manage.type = "button";
+        manage.addEventListener("click", () => {
+          closeEvalMenu();
+          openConfigPage();
+        });
+        foot.appendChild(manage);
+        foot.appendChild(evalMenuEl("span", "hint", "点选即开始评估"));
+        menu.appendChild(foot);
+      }
+    } else if (state.status === "error") {
+      const title = evalMenuEl("p", "title", "本次评估用哪个 AI 工具？");
+      const sub = evalMenuEl("p", "sub", "不选就用配置页「当前使用」的 AI 工具。");
+      menu.appendChild(title);
+      menu.appendChild(sub);
+      menu.appendChild(
+        evalMenuEl(
+          "div",
+          "alert",
+          "读取本机 AI 工具失败。可以重试；主按钮仍可直接用当前设置评估。",
+        ),
+      );
+      const foot = evalMenuEl("div", "foot");
+      const retry = evalMenuEl("button", "link", "重试");
+      retry.type = "button";
+      retry.style.color = "hsl(35 9% 34%)";
+      retry.addEventListener("click", () => loadEvalTools());
+      const go = evalMenuEl("button", "link", "去配置页 →");
+      go.type = "button";
+      go.addEventListener("click", () => {
+        closeEvalMenu();
+        openConfigPage();
+      });
+      foot.appendChild(retry);
+      foot.appendChild(go);
+      menu.appendChild(foot);
+    } else {
+      const title = evalMenuEl("p", "title", "本次评估用哪个 AI 工具？");
+      const sub = evalMenuEl("p", "sub", "不选就用配置页「当前使用」的 AI 工具。");
+      menu.appendChild(title);
+      menu.appendChild(sub);
+      const list = evalMenuEl("div", "list");
+      for (let i = 0; i < 3; i++) {
+        const sk = evalMenuEl("div", "skel");
+        const dot = evalMenuEl("span", "dot");
+        const bar1 = document.createElement("i");
+        bar1.style.width = i === 0 ? "55%" : "45%";
+        const bar2 = document.createElement("i");
+        bar2.style.width = "24%";
+        bar2.style.marginLeft = "auto";
+        sk.appendChild(dot);
+        sk.appendChild(bar1);
+        sk.appendChild(bar2);
+        list.appendChild(sk);
+      }
+      menu.appendChild(list);
+      menu.appendChild(
+        evalMenuEl("p", "note", "正在读取这台电脑上已安装的 AI 工具… 主按钮仍可直接用当前设置评估。"),
+      );
+    }
+    evalMenuRoot.appendChild(menu);
+  }
+
+  // ---- 评估按钮分段（主按钮 + ▾ 菜单按钮）-----------------------------------
+  const CARD_EVAL_SPLIT_CSS =
+    "display:inline-flex;align-items:stretch;border-radius:6px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.18);";
+  const CARD_EVAL_TOGGLE_CSS =
+    "width:22px;padding:0;border:none;border-left:1px solid rgba(0,0,0,.16);border-radius:0;cursor:pointer;" +
+    "background:#00b17e;color:#fff;display:inline-flex;align-items:center;justify-content:center;" +
+    "font-family:system-ui,sans-serif;";
+
+  /** 建/复用「评估」分段组（主按钮 data-career-action="eval" + ▾ 按钮 "eval-menu"）。 */
+  function ensureEvalSplit(ops, action, onMain, onMenu) {
+    let evalBtn = ops.querySelector(`button[data-career-action="${action}"]`);
+    if (evalBtn) return evalBtn;
+    const split = document.createElement("span");
+    split.style.cssText = CARD_EVAL_SPLIT_CSS;
+    evalBtn = makeButton({ text: "评估", css: CARD_EVAL_BTN_CSS });
+    evalBtn.type = "button";
+    evalBtn.dataset.careerAction = action;
+    evalBtn.title = "完整评估：生成报告与状态";
+    evalBtn.addEventListener("click", onMain);
+    const toggle = makeButton({ text: "", css: CARD_EVAL_TOGGLE_CSS });
+    toggle.type = "button";
+    toggle.dataset.careerAction = `${action}-menu`;
+    toggle.title = "选择其他 AI 工具评估";
+    toggle.setAttribute("aria-label", "选择其他 AI 工具评估");
+    toggle.setAttribute("aria-haspopup", "menu");
+    toggle.innerHTML = CHEVRON_SVG;
+    toggle.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (toggle.disabled) return;
+      openEvalMenu(toggle, (choice) => onMenu(choice));
+    });
+    split.appendChild(evalBtn);
+    split.appendChild(toggle);
+    ops.appendChild(split);
+    return evalBtn;
+  }
+
+  /** 主按钮与 ▾ 同步禁用（评估中两者都不可点）。 */
+  function setEvalSplitDisabled(evalBtn, disabled) {
+    if (!evalBtn) return;
+    evalBtn.disabled = disabled;
+    const split = evalBtn.parentElement;
+    const toggle = split ? split.querySelector('button[data-career-action$="-menu"]') : null;
+    if (toggle) toggle.disabled = disabled;
+  }
+
   // 跳转落点（复用已打开的 web 端 / 新开标签页）由 background 解析（ADR-0055）：
   // 成功时把结果交给 onDone，调用方据此按实际落点写文案；失败仍是同一句 toast。
   // kind 决定落点是评估报告页还是体检报告页（"report" 缺省 / "checkup"），
@@ -295,8 +692,8 @@
     "padding:3px 10px;border:none;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;" +
     "background:#7c5cff;color:#fff;font-family:system-ui,sans-serif;box-shadow:0 1px 3px rgba(0,0,0,.18);";
   const CARD_EVAL_BTN_CSS =
-    "padding:3px 10px;border:none;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;" +
-    "background:#00c68d;color:#fff;font-family:system-ui,sans-serif;box-shadow:0 1px 3px rgba(0,0,0,.18);";
+    "padding:3px 8px 3px 10px;border:none;border-radius:0;cursor:pointer;font-size:12px;font-weight:600;" +
+    "background:#00c68d;color:#fff;font-family:system-ui,sans-serif;";
 
   // 完整评估不再全局单飞：服务端全局并发池满员时 FIFO 入队（ADR-0014），第二张
   // 卡的「评估」照常派发，卡片凭 /api/active-runs 出「评估中 / 排队中」胶囊。
@@ -707,18 +1104,20 @@
   }
 
   /** 卡片上的「评估」：内联 JD 全文 + 雇主名派发单任务，收尾由轮询兜住。 */
-  async function onCardEval(card, btn, ev) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (btn.disabled) return;
+  async function onCardEval(card, btn, ev, choice) {
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    if (!btn || btn.disabled) return;
     let url = site.cardUrl(card);
     if (!url && typeof site.ensureCardUrl === "function") {
       // 同 onCardQuick：先补一次 URL 缓存，再走闸门（key 由补出来的 url 决定）。
-      btn.disabled = true;
+      setEvalSplitDisabled(btn, true);
       try {
         url = await site.ensureCardUrl(card);
       } finally {
-        btn.disabled = false;
+        setEvalSplitDisabled(btn, false);
       }
     }
     const key = url ? normalizeUrl(url) : "";
@@ -737,7 +1136,7 @@
     }
     cardEvalsInFlight.add(key);
     cardEvalBtns.set(key, btn);
-    btn.disabled = true;
+    setEvalSplitDisabled(btn, true);
     btn.textContent = "评估中…"; // 乐观态（进池前）；进池后由快照接管（排队→排队中…）
     const fail = (errMsg) => {
       cardEvalPolls.delete(key);
@@ -753,7 +1152,12 @@
       sendSingleEvaluate(
         url,
         fail,
-        { jdText: jd.text, company: cardCompanyOf(card), role: jd.title },
+        {
+          jdText: jd.text,
+          company: cardCompanyOf(card),
+          role: jd.title,
+          ...(choice && choice.cliId ? { cliId: choice.cliId } : {}),
+        },
       );
       // 任务进池需要一点时间，先问一次让「评估中 / 排队中」胶囊尽快出现（拿不到
       // 也无所谓，3s 轮询会补上）。
@@ -780,7 +1184,7 @@
         })
       : null;
     if (!st) return;
-    evalBtn.disabled = st.disabled;
+    setEvalSplitDisabled(evalBtn, st.disabled);
     evalBtn.textContent = st.text;
   }
 
@@ -794,14 +1198,12 @@
       quickBtn.addEventListener("click", (ev) => onCardQuick(card, quickBtn, ev));
       ops.appendChild(quickBtn);
     }
-    let evalBtn = ops.querySelector('button[data-career-action="eval"]');
-    if (!evalBtn) {
-      evalBtn = makeButton({ text: "评估", css: CARD_EVAL_BTN_CSS });
-      evalBtn.dataset.careerAction = "eval";
-      evalBtn.title = "完整评估：生成报告与状态";
-      evalBtn.addEventListener("click", (ev) => onCardEval(card, evalBtn, ev));
-      ops.appendChild(evalBtn);
-    }
+    ensureEvalSplit(
+      ops,
+      "eval",
+      (ev) => onCardEval(card, ops.querySelector('button[data-career-action="eval"]'), ev),
+      (choice) => onCardEval(card, ops.querySelector('button[data-career-action="eval"]'), null, choice),
+    );
   }
 
   /**
@@ -815,6 +1217,8 @@
       if (cardEvalsInFlight.has(key)) inFlightBtns.add(b);
     }
     document.querySelectorAll('button[data-career-action]').forEach((btn) => {
+      // ▾ 菜单按钮不承载「评估中…」文案，由主按钮的禁用态同步（setEvalSplitDisabled）。
+      if (btn.dataset.careerAction && btn.dataset.careerAction.endsWith("-menu")) return;
       if (inFlightBtns.has(btn)) return;
       // 聊天操作行的按钮态由 renderChatBar 按当前会话状态推导，不在这里重置。
       if (btn.closest(`[${CHAT_ROW_ATTR}]`)) return;
@@ -826,6 +1230,7 @@
       if (key && activeRunsByKey[key]) return;
       btn.disabled = false;
       btn.textContent = btn.dataset.careerAction === "quick" ? "快评" : "评估";
+      if (btn.dataset.careerAction === "eval") setEvalSplitDisabled(btn, false);
     });
     renderChatBar();
   }
@@ -1186,20 +1591,24 @@
       quickBtn.addEventListener("click", onChatQuick);
       refs.ops.appendChild(quickBtn);
     }
-    let evalBtn = refs.ops.querySelector('button[data-career-action="eval"]');
-    if (!evalBtn) {
-      evalBtn = makeButton({ text: "评估", css: CARD_EVAL_BTN_CSS });
-      evalBtn.dataset.careerAction = "eval";
-      evalBtn.title = "完整评估：生成报告与状态";
-      evalBtn.addEventListener("click", onChatEval);
-      refs.ops.appendChild(evalBtn);
-    }
+    ensureEvalSplit(
+      refs.ops,
+      "eval",
+      (ev) => onChatEval(ev, null),
+      (choice) => onChatEval(null, choice),
+    );
+    const evalBtn = refs.ops.querySelector('button[data-career-action="eval"]');
     // 只在值变化时写 DOM：本函数被 MutationObserver 高频调用，重复写 textContent /
     // disabled 会制造新的 mutation，形成「观察 → 重绘 → 观察」的死循环把页面卡死。
     if (quickBtn.disabled !== view.quickBtn.disabled) quickBtn.disabled = view.quickBtn.disabled;
     if (quickBtn.textContent !== view.quickBtn.text) quickBtn.textContent = view.quickBtn.text;
-    if (evalBtn.disabled !== view.evalBtn.disabled) evalBtn.disabled = view.evalBtn.disabled;
-    if (evalBtn.textContent !== view.evalBtn.text) evalBtn.textContent = view.evalBtn.text;
+    if (evalBtn) {
+      const evalToggle = refs.ops.querySelector('button[data-career-action="eval-menu"]');
+      if (evalBtn.disabled !== view.evalBtn.disabled || (evalToggle && evalToggle.disabled !== view.evalBtn.disabled)) {
+        setEvalSplitDisabled(evalBtn, view.evalBtn.disabled);
+      }
+      if (evalBtn.textContent !== view.evalBtn.text) evalBtn.textContent = view.evalBtn.text;
+    }
   }
 
   /** 聊天操作行的「快评」：与列表卡同一套 JD 抓取 + 快评消息。 */
@@ -1231,9 +1640,11 @@
   }
 
   /** 聊天操作行的「评估」：内联 JD 直传 + 复用卡片的多 URL 收尾轮询。 */
-  async function onChatEval(ev) {
-    ev.preventDefault();
-    ev.stopPropagation();
+  async function onChatEval(ev, choice) {
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
     const res = chatResolution;
     if (!res) return;
     const key = normalizeUrl(res.url);
@@ -1265,6 +1676,7 @@
         jdText: jd.text,
         company: res.company,
         role: jd.title || res.title,
+        ...(choice && choice.cliId ? { cliId: choice.cliId } : {}),
       });
       refreshActiveRuns();
     } catch (err) {
@@ -1339,6 +1751,12 @@
       `.${MSG_ACTION_CLASS} .career-btn:hover{filter:brightness(.95);}` +
       `.${MSG_ACTION_CLASS} .career-btn:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
       `.${MSG_ACTION_CLASS} .career-btn[disabled]{cursor:default;filter:none;}` +
+      `.${MSG_ACTION_CLASS} .career-eval-split{display:inline-flex;align-items:stretch;height:20px;border-radius:6px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.18);}` +
+      `.${MSG_ACTION_CLASS} .career-eval-split .career-btn{height:20px;border-radius:0;box-shadow:none;padding:0 8px 0 10px;}` +
+      `.${MSG_ACTION_CLASS} .career-btn-menu{display:inline-flex;align-items:center;justify-content:center;width:20px;padding:0;border:0;border-left:1px solid rgba(0,0,0,.16);border-radius:0;background:#00b17e;color:#fff;cursor:pointer;font-family:system-ui,sans-serif;}` +
+      `.${MSG_ACTION_CLASS} .career-btn-menu:hover{filter:brightness(.95);}` +
+      `.${MSG_ACTION_CLASS} .career-btn-menu:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
+      `.${MSG_ACTION_CLASS} .career-btn-menu[disabled]{cursor:default;filter:none;}` +
       `.${MSG_ACTION_CLASS} .career-offline{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 8px;border-radius:999px;background:#f2f3f5;color:#9aa1ab;font-family:system-ui,sans-serif;font-size:12px;line-height:1;white-space:nowrap;}` +
       `.${MSG_BULK_CLASS}{flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:6px 12px;border-bottom:1px solid #f2f3f5;background:#fff;}` +
       `.${MSG_BULK_CLASS}[hidden]{display:none;}` +
@@ -1448,6 +1866,8 @@
       return;
     }
     if (view.btn) {
+      const split = document.createElement("span");
+      split.className = "career-eval-split";
       const btnEl = document.createElement("button");
       btnEl.type = "button";
       btnEl.className = "career-btn" + (view.btn.running ? " is-running" : "");
@@ -1456,15 +1876,34 @@
       btnEl.title = view.btn.running ? "评估进行中" : "完整评估：生成报告与状态";
       btnEl.style.background = view.btn.color;
       btnEl.style.opacity = view.btn.disabled ? (view.btn.running ? "0.82" : "0.68") : "1";
-      btnEl.addEventListener("click", (ev) => onMsgRowEval(ev, action.dataset.careerMsgKey, btnEl));
-      action.appendChild(btnEl);
+      btnEl.addEventListener("click", (ev) => onMsgRowEval(ev, action.dataset.careerMsgKey, btnEl, null));
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "career-btn-menu";
+      toggle.title = "选择其他 AI 工具评估";
+      toggle.setAttribute("aria-label", "选择其他 AI 工具评估");
+      toggle.setAttribute("aria-haspopup", "menu");
+      toggle.disabled = !!view.btn.disabled;
+      toggle.innerHTML = CHEVRON_SVG;
+      toggle.style.opacity = view.btn.disabled ? "0.68" : "1";
+      toggle.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (toggle.disabled) return;
+        openEvalMenu(toggle, (choice) => onMsgRowEval(null, action.dataset.careerMsgKey, btnEl, choice));
+      });
+      split.appendChild(btnEl);
+      split.appendChild(toggle);
+      action.appendChild(split);
     }
   }
 
   /** 消息列表行的「评估」点击：过同 URL 单飞闸门后派发。 */
-  async function onMsgRowEval(ev, key, btn) {
-    ev.preventDefault();
-    ev.stopPropagation();
+  async function onMsgRowEval(ev, key, btn, choice) {
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
     const res = msgResolved.get(key);
     if (!res) return;
     const primaryKey = normalizeUrl(res.url);
@@ -1483,11 +1922,11 @@
       if (gate.toast) showToast(gate.toast, true);
       return;
     }
-    await startMsgRowEval(key);
+    await startMsgRowEval(key, choice);
   }
 
   /** 实际派发一条消息列表评估：内联 JD 直传 + 复用卡片的多 URL 收尾轮询。 */
-  async function startMsgRowEval(key) {
+  async function startMsgRowEval(key, choice) {
     const res = msgResolved.get(key);
     if (!res) {
       markMsgBulkDispatched(key);
@@ -1521,6 +1960,7 @@
         jdText: jd.text,
         company: res.company,
         role: jd.title || res.title,
+        ...(choice && choice.cliId ? { cliId: choice.cliId } : {}),
       });
       refreshActiveRuns();
       return true;
@@ -2043,6 +2483,9 @@
     // 职位标题（详情页 DOM 提取）：服务端任务卡标题「公司 · 岗位」的后半段——
     // 黑名单门禁拦下的评估没有报告可回填，职位名只有派发时带上这一条路。
     if (extra && extra.role) msg.role = extra.role;
+    // 本次派发临时指定的 AI 工具（菜单 ▾）：只影响这一次，不改配置页。
+    if (extra && extra.cliId) msg.cliId = extra.cliId;
+    if (extra && extra.model) msg.model = extra.model;
     sendMsg(msg, (res) => {
       if (chrome.runtime.lastError || !res || !res.ok) {
         onFail((res && res.error) || "评估发起失败：本地服务未响应");
@@ -2067,6 +2510,7 @@
   const DETAIL_PANEL_ID = "career-ext-detail-panel";
   const DETAIL_PANEL_CSS_ID = "career-ext-detail-panel-css";
   const DETAIL_EVAL_BTN_ID = "career-ext-eval-btn";
+  const DETAIL_EVAL_TOGGLE_ID = "career-ext-eval-menu-btn";
   const DETAIL_QUICK_BTN_ID = "career-ext-quick-btn";
 
   // 类名一律带 ce- 前缀，且每条规则锁在 #career-ext-detail-panel 之下 —— 招聘站样式表
@@ -2129,6 +2573,15 @@
     `#${DETAIL_PANEL_ID} .ce-btn-eval{background:#00c68d}`,
     `#${DETAIL_PANEL_ID} .ce-btn-quick{background:#7c5cff}`,
     `#${DETAIL_PANEL_ID} .ce-btn[disabled]{opacity:.6;cursor:default;filter:none}`,
+    // 「评估本职位」分段：主按钮 + ▾ 菜单按钮（类名避开收起按钮的 .ce-toggle）
+    `#${DETAIL_PANEL_ID} .ce-split{flex:1.35;display:inline-flex;align-items:stretch;border-radius:9px;overflow:hidden}`,
+    `#${DETAIL_PANEL_ID} .ce-split .ce-btn{flex:1;border-radius:0;padding:9px 6px}`,
+    `#${DETAIL_PANEL_ID} .ce-eval-toggle{width:24px;padding:0;border:0;border-left:1px solid rgba(0,0,0,.16);`,
+    "background:#00b17e;color:#fff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;",
+    "font-family:inherit;transition:filter .15s ease}",
+    `#${DETAIL_PANEL_ID} .ce-eval-toggle:hover{filter:brightness(1.08)}`,
+    `#${DETAIL_PANEL_ID} .ce-eval-toggle:focus-visible{outline:2px solid #fff;outline-offset:-3px}`,
+    `#${DETAIL_PANEL_ID} .ce-eval-toggle[disabled]{opacity:.6;cursor:default;filter:none}`,
     // 收起态药丸
     `#${DETAIL_PANEL_ID} .ce-pill{display:none;align-items:center;gap:8px;padding:10px 12px}`,
     `#${DETAIL_PANEL_ID}.ce-collapsed .ce-pill{display:flex}`,
@@ -2166,7 +2619,8 @@
     '<span class="ce-v" data-v="checkup"></span>',
     '<button class="ce-link" type="button" data-link="checkup" title="打开体检报告">↗</button></div>',
     '<div class="ce-acts">',
-    `<button class="ce-btn ce-btn-eval" type="button" id="${DETAIL_EVAL_BTN_ID}">评估本职位</button>`,
+    `<span class="ce-split"><button class="ce-btn ce-btn-eval" type="button" id="${DETAIL_EVAL_BTN_ID}">评估本职位</button>`,
+    `<button class="ce-eval-toggle" type="button" id="${DETAIL_EVAL_TOGGLE_ID}" title="选择其他 AI 工具评估" aria-label="选择其他 AI 工具评估" aria-haspopup="menu">${CHEVRON_SVG}</button></span>`,
     `<button class="ce-btn ce-btn-quick" type="button" id="${DETAIL_QUICK_BTN_ID}">快评</button>`,
     "</div></div>",
     '<div class="ce-pill">',
@@ -2210,11 +2664,17 @@
   }
 
   /** 完整评估：与旧固定按钮同一套流程（inline JD 直传 + 轮询收尾兜底）。 */
-  function onPanelEvalClick() {
-    const btn = panelRefs.btnEval;
-    if (detailEvaluating || btn.disabled) return;
+  function onPanelEvalClick(ev, choice) {
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    const btn = panelRefs && panelRefs.btnEval;
+    const toggle = panelRefs && panelRefs.btnEvalToggle;
+    if (!btn || detailEvaluating || btn.disabled) return;
     detailEvaluating = true;
     btn.disabled = true;
+    if (toggle) toggle.disabled = true;
     btn.textContent = "评估中...";
     // 站点声明 evaluateInlineJd 时(猎聘等登录墙站),详情页评估直接带 DOM 提取
     // 的 JD 全文 + 雇主名,绕开服务端二次抓取;BOSS 不声明,行为保持原样。
@@ -2228,11 +2688,14 @@
         if (title) extra.role = title;
       }
     }
+    // 本次派发临时指定的 AI 工具（菜单 ▾）：只影响这一次，不改配置页。
+    if (choice && choice.cliId) extra.cliId = choice.cliId;
     sendSingleEvaluate(
       location.href,
       (err) => {
         detailEvaluating = false;
         btn.disabled = false;
+        if (panelRefs && panelRefs.btnEvalToggle) panelRefs.btnEvalToggle.disabled = false;
         stopEvalPoll();
         renderDetailPanel();
         showToast(err, true);
@@ -2276,6 +2739,7 @@
       toggle: q(".ce-toggle"),
       web: q(".ce-web"),
       btnEval: el.querySelector(`#${DETAIL_EVAL_BTN_ID}`),
+      btnEvalToggle: el.querySelector(`#${DETAIL_EVAL_TOGGLE_ID}`),
       btnQuick: el.querySelector(`#${DETAIL_QUICK_BTN_ID}`),
       rails: { report: q('[data-r="report"]'), eval: q('[data-r="eval"]'), quick: q('[data-r="quick"]'), status: q('[data-r="status"]'), checkup: q('[data-r="checkup"]') },
       vals: { report: q('[data-v="report"]'), eval: q('[data-v="eval"]'), quick: q('[data-v="quick"]'), status: q('[data-v="status"]'), checkup: q('[data-v="checkup"]') },
@@ -2319,7 +2783,13 @@
       });
     });
     panelRefs.pill.expand.addEventListener("click", () => setPanelCollapsed(false));
-    panelRefs.btnEval.addEventListener("click", onPanelEvalClick);
+    panelRefs.btnEval.addEventListener("click", (ev) => onPanelEvalClick(ev, null));
+    panelRefs.btnEvalToggle.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (detailEvaluating || panelRefs.btnEvalToggle.disabled) return;
+      openEvalMenu(panelRefs.btnEvalToggle, (choice) => onPanelEvalClick(null, choice));
+    });
     panelRefs.btnQuick.addEventListener("click", onPanelQuickClick);
     // 详情页读报告的主路径：页内弹窗（ADR-0074），不再把用户丢到另一个标签页。
     for (const name of ["eval", "checkup"]) {
@@ -2761,6 +3231,7 @@
     detailEvaluating = false;
     if (panelRefs) {
       panelRefs.btnEval.disabled = false;
+      if (panelRefs.btnEvalToggle) panelRefs.btnEvalToggle.disabled = false;
       renderDetailPanel();
     }
     const listBtn = site.ids && document.getElementById(site.ids.listEvalBtn);
@@ -3499,6 +3970,7 @@
     PANEL = (typeof window !== "undefined" && window.__careerOpsDetailPanelPure) || null;
     // card-status-pure.js 同理：拿不到就不画胶囊（按钮照常可用，不至于整排操作区消失）。
     CHIPS = (typeof window !== "undefined" && window.__careerOpsCardStatusPure) || null;
+    EVAL_MENU = (typeof window !== "undefined" && window.__careerOpsEvalMenuPure) || null;
 
     // Diag: snapshot + report DOM state to the background (BOSS blocks DevTools
     // by resizing/kicking the page, so the popup reads this instead). Re-sent on

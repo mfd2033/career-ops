@@ -9,6 +9,7 @@ import { canRetryJob, batchRetryPlan, nextAttempt, resetJobForRetry } from "@/li
 import { canStopJob } from "@/lib/job-stop.mjs";
 import { pickAdoptableRuns, ADOPT_PREFIX } from "@/lib/job-adopt.mjs";
 import { ledgerRunsToCards } from "@/lib/ledger-display.mjs";
+import type { EvalEngineChoice } from "@/components/eval-engine-menu";
 
 export type JobStep = { kind: "tool" | "status"; label: string; ts: number };
 // ADR-0042 决议 5：批量逐项结论（batch-evaluate/batch-checkup 的 item 事件）。
@@ -176,7 +177,7 @@ type Ctx = {
   // /jobs 主列表与侧栏托盘都合并它，去重口径本地卡胜出。
   ledgerOnlyJobs: Job[];
   startJob: (opts: StartOpts) => string | null;
-  retryJob: (job: Job) => void;
+  retryJob: (job: Job, choice?: EvalEngineChoice) => void;
   removeJob: (id: string) => void;
   cancelJob: (id: string) => void;
   clearFinished: () => void;
@@ -1155,13 +1156,13 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
   // 无本地卡）不在 store jobs 里、无法原卡复用：按卡上 kind+input 种子一张全新本地卡
   // 走 startJob 同一条派发路径（新 runId、attempt 从 1 起，引擎同样取最新设置）。
   const retryJob = useCallback(
-    (job: Job) => {
+    (job: Job, choice?: EvalEngineChoice) => {
       if (!canRetryJob(job)) return;
       const local = jobsRef.current.find((j) => j.id === job.id);
       if (!local) {
         // 修订 1：ledger-only 单次卡——种子全新本地卡（批量 ledger-only 无 urls/ns，
         // canRetryJob 已拦，走不到这里）。
-        startJob({ title: job.title, subtitle: job.subtitle, kind: job.kind!, input: job.input!, page: job.page });
+        startJob({ title: job.title, subtitle: job.subtitle, kind: job.kind!, input: job.input!, page: job.page, ...(choice ?? {}) });
         return;
       }
       const n = nextAttempt(local);
@@ -1175,7 +1176,9 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
       }) as Job;
       patch(local.id, () => reset);
       (async () => {
-        const engine = await resolveEngineFallback();
+        const engine = choice?.cliId
+          ? { cliId: choice.cliId, model: choice.model || undefined }
+          : await resolveEngineFallback();
         dispatchJob(
           local.id,
           {

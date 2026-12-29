@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Check, RotateCcw, Square, X } from "lucide-react";
+import { Check, ChevronDown, RotateCcw, Square, X } from "lucide-react";
 import type { Job } from "@/components/jobs/job-store";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { useI18n } from "@/lib/i18n/context";
 import {
   actionableJobIds,
@@ -41,8 +42,8 @@ export function BatchRetryBar({
   selected: Set<string>;
   onSelectAll: (checked: boolean) => void;
   onClearSelection: () => void;
-  /** 确认后回传本轮要派发的 id（已与视图求交，父级逐张 retryJob）。 */
-  onRetry: (ids: string[]) => void;
+  /** 确认后回传本轮要派发的 id（已与视图求交，父级逐张 retryJob）与本次临时选定的工具。 */
+  onRetry: (ids: string[], choice: EvalEngineChoice) => void;
   /** 确认后回传本轮要停止的卡（已与视图求交，父级逐张 cancelJob）。 */
   onStop: (jobs: Job[]) => void;
   /** 上一次批量动作的条数与类型；null = 没有待确认的回执。 */
@@ -50,7 +51,9 @@ export function BatchRetryBar({
   onDismissReceipt: () => void;
 }) {
   const { t } = useI18n();
+  const evalMenu = useEvalEngineMenu();
   const [confirmKind, setConfirmKind] = useState<"stop" | "retry" | null>(null);
+  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice>(null);
 
   const retryable = retryableJobIds(viewJobs);
   const stoppable = stoppableJobIds(viewJobs);
@@ -93,12 +96,15 @@ export function BatchRetryBar({
   // 停止确认按选中集合里的运行中 / 排队中分别报数，后果不同文案也不同。
   const confirmStop = () => {
     setConfirmKind(null);
+    setPendingChoice(null);
     onStop(pickedStop);
   };
 
   const confirmRetry = () => {
+    const choice = pendingChoice;
     setConfirmKind(null);
-    onRetry(pickedRetry);
+    setPendingChoice(null);
+    onRetry(pickedRetry, choice);
   };
 
   // 确认弹窗抽到共用组件（ADR-0103 修订 6）：所选与全部共用一份文案与结构。
@@ -163,7 +169,10 @@ export function BatchRetryBar({
               </button>
               <button
                 type="button"
-                onClick={() => setConfirmKind("stop")}
+                onClick={() => {
+                  setPendingChoice(null);
+                  setConfirmKind("stop");
+                }}
                 disabled={pickedStop.length === 0}
                 title={
                   pickedStop.length === 0
@@ -177,22 +186,46 @@ export function BatchRetryBar({
               >
                 <Square className="size-3.5 shrink-0" /> {t("jobs.batchStopSelected", { n: pickedStop.length })}
               </button>
-              <button
-                type="button"
-                onClick={() => setConfirmKind("retry")}
-                disabled={pickedRetry.length === 0}
-                title={
-                  pickedRetry.length === 0
-                    ? t("jobs.batchRetryNeedSelection")
-                    : t("jobs.batchRetrySelectedTitle", { n: pickedRetry.length })
-                }
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-brand px-3 py-1 font-medium text-brand-foreground transition-colors hover:bg-brand-200",
-                  "disabled:cursor-not-allowed disabled:opacity-50",
-                )}
-              >
-                <RotateCcw className="size-3.5 shrink-0" /> {t("jobs.batchRetrySelected", { n: pickedRetry.length })}
-              </button>
+              <span className="inline-flex items-stretch">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingChoice(null);
+                    setConfirmKind("retry");
+                  }}
+                  disabled={pickedRetry.length === 0}
+                  title={
+                    pickedRetry.length === 0
+                      ? t("jobs.batchRetryNeedSelection")
+                      : t("jobs.batchRetrySelectedTitle", { n: pickedRetry.length })
+                  }
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1.5 rounded-l-md bg-brand px-3 py-1 font-medium text-brand-foreground transition-colors hover:bg-brand-200",
+                    "disabled:cursor-not-allowed disabled:opacity-50",
+                  )}
+                >
+                  <RotateCcw className="size-3.5 shrink-0" /> {t("jobs.batchRetrySelected", { n: pickedRetry.length })}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) =>
+                    evalMenu.toggleAt(e.currentTarget, (choice) => {
+                      setPendingChoice(choice);
+                      setConfirmKind("retry");
+                    })
+                  }
+                  disabled={pickedRetry.length === 0}
+                  title={t("jobs.evalMenuRetryToggle")}
+                  aria-label={t("jobs.evalMenuRetryToggle")}
+                  aria-haspopup="menu"
+                  className={cn(
+                    "inline-flex cursor-pointer items-center rounded-r-md border-l border-black/15 bg-brand px-1.5 text-brand-foreground transition-colors hover:bg-brand-200",
+                    "disabled:cursor-not-allowed disabled:opacity-50",
+                  )}
+                >
+                  <ChevronDown className="size-3.5 shrink-0" />
+                </button>
+              </span>
             </>
           )}
         </span>
@@ -200,9 +233,13 @@ export function BatchRetryBar({
 
       <WorkerBatchConfirmDialog
         request={confirmRequest}
-        onCancel={() => setConfirmKind(null)}
+        onCancel={() => {
+          setConfirmKind(null);
+          setPendingChoice(null);
+        }}
         onConfirm={confirmKind === "stop" ? confirmStop : confirmRetry}
       />
+      {evalMenu.node}
     </>
   );
 }
