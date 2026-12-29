@@ -1,0 +1,139 @@
+// 评估时可选 AI 工具（主按钮旁 ▾ 菜单）的回归锚。
+//
+// 已确认的交互：主按钮保持一键直达，直接用配置页「当前使用」的 AI 工具派发；
+// 只有点 ▾ 才展开可选工具菜单，点选后仅本次派发用该工具，不写配置页的当前使用。
+//
+// 这里钉三类事实：
+//   1. 菜单列表的纯逻辑（只列已安装、当前设置单独取出、不可用工具置灰）；
+//   2. 派发覆盖值真的进了 job-store，且没传覆盖值时仍走共享的 server-first 解析；
+//   3. 各评估入口都接上了同一套分段按钮与菜单，菜单文案中英成对。
+//
+// TSX 无法在 node --test 里直接导入（同 clis-coverage.test.mjs / engine-config-guard.test.mjs
+// 的取舍），接线部分按源码断言。
+//
+// Run:  node --test tests/lib/eval-engine-menu.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isSelectableTool, splitInstalledTools } from "../../src/lib/eval-engine-menu.mjs";
+
+const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const read = (rel) => readFileSync(join(WEB, "src", ...rel.split("/")), "utf8");
+const flat = (s) => s.replace(/\s+/g, " ");
+
+const MENU = read("components/eval-engine-menu.tsx");
+const JOB_STORE = read("components/jobs/job-store.tsx");
+const DICT = read("lib/i18n/clusters/jobs.ts");
+const [EN_BLOCK, ZH_BLOCK] = DICT.split("export const zh");
+
+test("只把已安装的工具拆进菜单，当前设置单独取出，其余保持检测顺序", () => {
+  const clis = [
+    { id: "claude", installed: true, usable: true },
+    { id: "codex", installed: false },
+    { id: "opencode", installed: true, usable: true },
+    { id: "qwenwork", installed: true, usable: false },
+  ];
+  const { current, others } = splitInstalledTools(clis, "claude");
+  assert.equal(current?.id, "claude");
+  assert.deepEqual(
+    others.map((c) => c.id),
+    ["opencode", "qwenwork"],
+    "未安装的 codex 不得出现在菜单里，其余按检测顺序",
+  );
+});
+
+test("当前工具未安装 / 未配置 / 列表为空时也不崩", () => {
+  assert.deepEqual(splitInstalledTools(undefined, "claude"), { current: null, others: [] });
+  assert.deepEqual(splitInstalledTools([], null), { current: null, others: [] });
+  const { current, others } = splitInstalledTools([{ id: "codex", installed: true }], "claude");
+  assert.equal(current, null);
+  assert.deepEqual(others.map((c) => c.id), ["codex"]);
+});
+
+test("usable === false 的已安装工具置灰不可选；未安装的同样不可选", () => {
+  assert.equal(isSelectableTool({ installed: true, usable: true }), true);
+  assert.equal(isSelectableTool({ installed: true }), true);
+  assert.equal(isSelectableTool({ installed: true, usable: false }), false);
+  assert.equal(isSelectableTool({ installed: false }), false);
+  assert.equal(isSelectableTool(null), false);
+});
+
+test("菜单打开时读取当前引擎与本机工具，只渲染已安装项，并给出配置页入口", () => {
+  assert.match(MENU, /fetch\("\/api\/clis"/, "菜单必须读取本机工具检测结果");
+  assert.match(MENU, /resolveEngineConfig\(\)/, "菜单的「当前使用」必须走共享的 server-first 解析");
+  assert.match(MENU, /splitInstalledTools\(loadState\.clis, loadState\.currentCliId\)/, "列表必须来自已安装过滤后的拆分");
+  assert.match(MENU, /isSelectableTool\(cli\)/, "不可用工具必须走统一的可用性判定");
+  assert.match(MENU, /disabled=\{!selectable\}/, "不可用工具必须置灰");
+  assert.match(MENU, /href="\/config#engine"/, "菜单必须给出去配置页管理 AI 工具的入口");
+  assert.match(MENU, /createPortal\(/, "菜单 portal 到 body，避免卡片 transform 影响 fixed 定位");
+});
+
+test("job-store：显式覆盖只影响这一次派发，未传覆盖值时仍走共享解析", () => {
+  assert.match(JOB_STORE, /type StartOpts = \{[^}]*cliId\?: string; model\?: string \};/, "StartOpts 必须支持可选的 cliId/model 覆盖");
+  const from = JOB_STORE.indexOf("const startJob = useCallback(");
+  assert.ok(from >= 0, "startJob 不见了");
+  const block = flat(JOB_STORE.slice(from, from + 1600));
+  assert.match(
+    block,
+    /const engine = opts\.cliId \? \{ cliId: opts\.cliId, model: opts\.model \|\| undefined \} : await resolveEngineFallback\(\);/,
+    "传了覆盖值就用它；没传就仍取派发这一刻的当前设置",
+  );
+});
+
+test("每个评估入口都接上了分段按钮与可选工具菜单，并把选择透传给 startJob", () => {
+  const entries = [
+    ["components/quick-evaluate.tsx", "首页快速评估条"],
+    ["components/reevaluate-button.tsx", "报告页重新评估"],
+    ["components/pipeline-view.tsx", "管道页批量重新评估"],
+    ["components/explore/discovery-card.tsx", "探索页行内评估"],
+    ["components/explore/results-list.tsx", "探索页批量评估"],
+    ["components/inbox/shortlist-tray.tsx", "收件箱候选池批量评估"],
+    ["components/map/map-view.tsx", "地图页评估与重试"],
+  ];
+  for (const [rel, label] of entries) {
+    const src = flat(read(rel));
+    assert.match(src, /useEvalEngineMenu\(\)/, `${label} 没有接入可选工具菜单`);
+    assert.match(src, /\.toggleAt\(e\.currentTarget,/, `${label} 的 ▾ 按钮没有打开菜单`);
+    assert.match(src, /evalMenu\.node/, `${label} 没有渲染菜单节点`);
+  }
+  // 托盘只是把选择交给上层派发；真正带进 startJob 的覆盖值落在收件箱分诊组件里。
+  const tray = flat(read("components/inbox/shortlist-tray.tsx"));
+  assert.match(tray, /onScore\(choice\)/, "收件箱托盘必须把选定的工具交给 onScore");
+  const inbox = flat(read("components/inbox/inbox-triage.tsx"));
+  assert.match(inbox, /const scoreShortlist = \(choice: EvalEngineChoice = null\) => \{/, "收件箱候选池评分必须接收可选工具");
+  assert.match(inbox, /\.\.\.\(choice \?\? \{\}\)/, "收件箱候选池评分必须把工具选择透传给 startJob");
+});
+
+test("菜单文案中英成对", () => {
+  const keys = [
+    "jobs.evalMenuAria",
+    "jobs.evalMenuTitle",
+    "jobs.evalMenuSubPrefix",
+    "jobs.evalMenuSubFallback",
+    "jobs.evalMenuToggle",
+    "jobs.evalMenuLoading",
+    "jobs.evalMenuError",
+    "jobs.evalMenuRetry",
+    "jobs.evalMenuEmptyTitle",
+    "jobs.evalMenuEmptyDesc",
+    "jobs.evalMenuEmptyFoot",
+    "jobs.evalMenuBadgeCurrent",
+    "jobs.evalMenuBadgeUnusable",
+    "jobs.evalMenuKeepModel",
+    "jobs.evalMenuKeepModelAuto",
+    "jobs.evalMenuDefaultModel",
+    "jobs.evalMenuUnusableHint",
+    "jobs.evalMenuNote",
+    "jobs.evalMenuManage",
+    "jobs.evalMenuGoConfig",
+    "jobs.evalMenuPickHint",
+    "jobs.evalMenuNoCurrent",
+  ];
+  for (const key of keys) {
+    assert.ok(EN_BLOCK.includes(`"${key}":`), `英文词典缺 ${key}`);
+    assert.ok(ZH_BLOCK.includes(`"${key}":`), `中文词典缺 ${key}`);
+  }
+});

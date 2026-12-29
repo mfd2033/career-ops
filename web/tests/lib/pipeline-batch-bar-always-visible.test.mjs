@@ -40,10 +40,11 @@ test("批量条条体常显：不再被勾选集条件渲染，槽位 hint 退�
 
 test("零勾选时五个控件一律置灰（重新评估 / 批量体检 / 批量改状态 / 批量跳过 / 清除选择）", () => {
   // 计数位先说清「未选择」，五个控件（含 2026-12-10 新增的批量改状态下拉）再共用
-  // 同一口径的 disabled 判定。
+  // 同一口径的 disabled 判定。重新评估拆成「主按钮 + ▾ 可选工具菜单」后，两颗按钮
+  // 共用同一个门禁，所以源码里带 needSelection 的 disabled 是 6 处。
   assert.match(CODE, /t\("pipeline\.batchNoneSelected"\)/);
   const gated = CODE.match(/disabled=\{[^}]*\bneedSelection\b[^}]*\}/g) ?? [];
-  assert.equal(gated.length, 5, `应有 5 个控件的 disabled 挂上 needSelection，实得 ${gated.length} 个`);
+  assert.equal(gated.length, 6, `应有 6 处控件 disabled 挂上 needSelection（含重新评估分段 ▾），实得 ${gated.length} 个`);
 });
 
 test("i18n：batchNoneSelected / batchNeedSelection 中英成对，且退役的 batchHint* 不再被引用", () => {

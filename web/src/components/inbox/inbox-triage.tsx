@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Undo2 } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
+import type { EvalEngineChoice } from "@/components/eval-engine-menu";
 import type { InboxJob } from "@/lib/career-ops";
 import type { AtsSource } from "@/lib/explore";
 import { ATS_SOURCES } from "@/lib/explore";
@@ -412,7 +413,7 @@ export function InboxTriage({ inbox, scoredUrls, kwdSet, onToggleKwd, onClearKwd
   // reconcile-pipeline.mjs --entry, the completion marker the house rules
   // require of anything readInbox() displays; it also runs one bounded pool
   // under one tracker-write token instead of N agents racing the same files.
-  const scoreShortlist = () => {
+  const scoreShortlist = (choice: EvalEngineChoice = null) => {
     const urls = shortlist.map((it) => it.url);
     if (urls.length === 0) return;
     const batchId = `shortlist-${Date.now()}`;
@@ -426,6 +427,7 @@ export function InboxTriage({ inbox, scoredUrls, kwdSet, onToggleKwd, onClearKwd
         urls: chunk,
         page: "/pipeline",
         batchId,
+        ...(choice ?? {}),
       });
     }
     setScoredBatchId(batchId);

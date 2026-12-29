@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Sparkles } from "lucide-react";
+import { ChevronDown, Sparkles } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
 import { CostHint } from "@/components/cost/cost-hint";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { useI18n } from "@/lib/i18n/context";
 
 // Auto-pipeline, one click: paste a job URL → fire a real evaluation worker
@@ -14,14 +15,15 @@ export function QuickEvaluate() {
   const [url, setUrl] = useState("");
   const [hint, setHint] = useState("");
   const { t } = useI18n();
+  const evalMenu = useEvalEngineMenu();
 
-  function run() {
+  function run(choice: EvalEngineChoice = null) {
     const u = url.trim();
     if (!/^https?:\/\//i.test(u)) {
       setHint(t("pipeline.evaluateUrlHint"));
       return;
     }
-    startJob({ title: t("jobs.evaluatePastedTitle"), subtitle: u, kind: "evaluate", input: u, page: "/" });
+    startJob({ title: t("jobs.evaluatePastedTitle"), subtitle: u, kind: "evaluate", input: u, page: "/", ...(choice ?? {}) });
     setUrl("");
     setHint(t("pipeline.evaluating"));
   }
@@ -42,18 +44,32 @@ export function QuickEvaluate() {
           placeholder={t("pipeline.evaluatePlaceholder")}
           className="min-w-0 flex-1 bg-transparent py-1.5 text-sm outline-none placeholder:text-faint"
         />
-        <button
-          onClick={run}
-          className="shrink-0 rounded-full bg-brand px-4 py-1.5 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200"
-        >
-          {t("pipeline.evaluate")}
-        </button>
+        <span className="inline-flex shrink-0 items-stretch overflow-hidden rounded-full bg-brand text-brand-foreground">
+          <button
+            type="button"
+            onClick={() => run()}
+            className="px-4 py-1.5 text-sm font-medium transition-colors hover:bg-brand-200"
+          >
+            {t("pipeline.evaluate")}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => run(choice))}
+            aria-label={t("jobs.evalMenuToggle")}
+            title={t("jobs.evalMenuToggle")}
+            aria-haspopup="menu"
+            className="inline-flex w-7 items-center justify-center border-l border-black/15 transition-colors hover:bg-brand-200"
+          >
+            <ChevronDown className="size-3.5" />
+          </button>
+        </span>
       </div>
       <div className="mt-2 flex items-center gap-2">
         <CostHint className="text-faint" />
         <span className="text-xs text-faint">{t("pipeline.evaluateNote")}</span>
       </div>
       {hint && <p className="mt-1 text-xs text-faint">{hint}</p>}
+      {evalMenu.node}
     </div>
   );
 }

@@ -254,6 +254,33 @@ export const en: Dict = {
   "jobs.recordNote": "Record note",
   "jobs.cancelQueuedButton": "Cancel queue",
   "jobs.noRunDetail": "No step stream or output was recorded for this run.",
+  // 评估时可选 AI 工具（分段按钮旁的 ▾ 菜单）：只影响本次派发，不改配置页的当前使用。
+  "jobs.evalMenuAria": "Choose the AI tool for this evaluation",
+  "jobs.evalMenuTitle": "Which AI tool for this evaluation?",
+  "jobs.evalMenuSubPrefix": "Leave it alone to use the current tool from Config: ",
+  "jobs.evalMenuSubFallback": "Leave it alone to use the current AI tool from Config.",
+  "jobs.evalMenuToggle": "Choose another AI tool for this evaluation",
+  "jobs.evalMenuLoading":
+    "Reading the AI tools installed on this computer\u2026 The main button still evaluates with the current setting.",
+  "jobs.evalMenuError":
+    "Could not read the local AI tools. Retry, or use the main button with the current setting.",
+  "jobs.evalMenuRetry": "Retry",
+  "jobs.evalMenuEmptyTitle": "No other AI tools detected on this computer",
+  "jobs.evalMenuEmptyDesc":
+    "The main button still evaluates with the current setting; open Config to see how to install more tools.",
+  "jobs.evalMenuEmptyFoot": "Current setting: {name}",
+  "jobs.evalMenuBadgeCurrent": "Current setting",
+  "jobs.evalMenuBadgeUnusable": "Unavailable",
+  "jobs.evalMenuKeepModel": "Keep the saved model: {model}",
+  "jobs.evalMenuKeepModelAuto": "Keep the saved model setting",
+  "jobs.evalMenuDefaultModel": "Use this tool's default model",
+  "jobs.evalMenuUnusableHint": "Installed, but --version printed nothing \u2014 temporarily unavailable",
+  "jobs.evalMenuNote":
+    "Switching to another tool uses its default model; the current tool and saved model in Config stay unchanged.",
+  "jobs.evalMenuManage": "Manage AI tools \u2192",
+  "jobs.evalMenuGoConfig": "Open Config \u2192",
+  "jobs.evalMenuPickHint": "Pick one to start evaluating",
+  "jobs.evalMenuNoCurrent": "Not configured",
 };
 
 // Simplified Chinese strings. Every key in en must have a matching key here.
@@ -484,4 +511,27 @@ export const zh: Dict = {
   "jobs.recordNote": "记录说明",
   "jobs.cancelQueuedButton": "取消排队",
   "jobs.noRunDetail": "本次运行没有记录步骤流或输出。",
+  // 评估时可选 AI 工具（分段按钮旁的 ▾ 菜单）：与 en 一一对应。
+  "jobs.evalMenuAria": "选择本次评估用的 AI 工具",
+  "jobs.evalMenuTitle": "本次评估用哪个 AI 工具？",
+  "jobs.evalMenuSubPrefix": "不选就用配置页的「当前使用」：",
+  "jobs.evalMenuSubFallback": "不选就用配置页「当前使用」的 AI 工具。",
+  "jobs.evalMenuToggle": "选择其他 AI 工具评估",
+  "jobs.evalMenuLoading": "正在读取这台电脑上已安装的 AI 工具… 主按钮仍可直接用当前设置评估。",
+  "jobs.evalMenuError": "读取本机 AI 工具失败。可以重试；主按钮仍可直接用当前设置评估。",
+  "jobs.evalMenuRetry": "重试",
+  "jobs.evalMenuEmptyTitle": "这台电脑上还没有检测到其他可用的 AI 工具",
+  "jobs.evalMenuEmptyDesc": "主按钮仍会用当前配置评估；要换工具可到配置页查看安装方式。",
+  "jobs.evalMenuEmptyFoot": "当前设置：{name}",
+  "jobs.evalMenuBadgeCurrent": "当前设置",
+  "jobs.evalMenuBadgeUnusable": "不可用",
+  "jobs.evalMenuKeepModel": "沿用已保存模型：{model}",
+  "jobs.evalMenuKeepModelAuto": "沿用已保存的模型设置",
+  "jobs.evalMenuDefaultModel": "使用该工具默认模型",
+  "jobs.evalMenuUnusableHint": "已安装，但 --version 无输出，暂时不可用",
+  "jobs.evalMenuNote": "切到其他工具时使用它的默认模型；配置页的「当前使用」和已保存的模型都不会改变。",
+  "jobs.evalMenuManage": "管理 AI 工具 →",
+  "jobs.evalMenuGoConfig": "去配置页 →",
+  "jobs.evalMenuPickHint": "点选即开始评估",
+  "jobs.evalMenuNoCurrent": "未配置",
 };

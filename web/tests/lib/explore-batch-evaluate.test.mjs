@@ -73,14 +73,20 @@ test("a large batch asks once before spending, and the confirmation is scoped to
   assert.match(src, /const EVAL_CONFIRM_ABOVE = 3;/, "the silent-fire ceiling is explicit");
   assert.match(
     src,
-    /if \(selectedAddable\.length <= EVAL_CONFIRM_ABOVE\) evaluateSelected\(\); else setEvalConfirm\(true\);/,
-    "small batches fire directly, large ones switch to confirm mode",
+    /if \(selectedAddable\.length <= EVAL_CONFIRM_ABOVE\) evaluateSelected\(choice\); else \{ setEvalChoice\(choice\); setEvalConfirm\(true\); \}/,
+    "small batches fire directly, large ones switch to confirm mode (carrying the optional tool pick into the confirmation)",
   );
   // 确认态必须随勾选集失效：否则「确认评估 200 个」那颗按钮可能指向另一批行。
   assert.match(
     src,
-    /const evalSelectionKey = selectedAddable\.map\(\(o\) => o\.url\)\.join\("\\n"\);[\s\S]*?useEffect\(\(\) => \{ setEvalConfirm\(false\); \}, \[evalSelectionKey\]\)/,
+    /const evalSelectionKey = selectedAddable\.map\(\(o\) => o\.url\)\.join\("\\n"\);[\s\S]*?useEffect\(\(\) => \{ setEvalConfirm\(false\); setEvalChoice\(null\); \}, \[evalSelectionKey\]\)/,
     "changing the selection drops a standing confirmation",
+  );
+  // 确认按钮沿用打开确认时选定的工具（默认 null = 配置页当前使用）。
+  assert.match(
+    src,
+    /onClick=\{\(\) => void evaluateSelected\(evalChoice\)\}/,
+    "confirming must dispatch with the tool picked before the confirmation opened",
   );
 });
 

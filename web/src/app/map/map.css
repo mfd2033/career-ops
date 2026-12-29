@@ -266,6 +266,9 @@ body:has(.map-page) .page-enter { isolation: auto; }
 .map-page .act-restore { border-color: var(--border); background: var(--surface); color: var(--fg); }
 .map-page .act-restore:hover { background: var(--surface-hover); color: var(--fg); }
 .map-page .act-icon { width: 28px; padding: 0; }
+.map-page .eval-split { display: inline-flex; align-items: stretch; flex-shrink: 0; }
+.map-page .eval-split > :first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.map-page .eval-split > .eval-split-toggle { width: 22px; min-width: 22px; padding: 0; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .map-page .act-spacer { flex: 1; }
 .map-page .select-wrap { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
 .map-page .act-select {

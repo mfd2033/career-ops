@@ -61,9 +61,11 @@ test("模式切换只在 AI 搜索一侧提示消耗", () => {
 test("成本图标嵌在按钮内部，不挂在按钮外侧", () => {
   for (const relative of ["components/generate-pdf-button.tsx", "components/reevaluate-button.tsx"]) {
     const src = read(relative);
-    const open = src.lastIndexOf("<button");
-    const close = src.lastIndexOf("</button>");
+    // 评估入口旁可能还有一颗分段下拉按钮（可选工具菜单），所以按 CostHint 所在位置
+    // 找包住它的那一颗按钮，而不是文件里最后一颗。
     const hint = src.lastIndexOf("<CostHint");
+    const open = src.lastIndexOf("<button", hint);
+    const close = src.indexOf("</button>", hint);
     assert.ok(open !== -1 && close !== -1 && hint !== -1, `${relative} 应同时含按钮与成本图标`);
     assert.ok(open < hint && hint < close, `${relative} 的成本图标必须在按钮开始与结束标签之间`);
   }

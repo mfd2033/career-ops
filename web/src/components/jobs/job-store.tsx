@@ -144,7 +144,7 @@ export type Job = {
   endedAt?: number;
 };
 
-type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; urls?: string[]; ns?: string[]; reportNum?: string };
+type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; urls?: string[]; ns?: string[]; reportNum?: string; cliId?: string; model?: string };
 
 // /api/runs/history 的台账行形状（服务端 run 账本，终态）。tolerant reader：
 // 旧行可能缺字段（ADR-0043 前无 cliId/model，ADR-0045 前无 items/total）。
@@ -1137,7 +1137,11 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
       (async () => {
         // ADR-0093 修订 2：批量失败子项重试不再沿用父批量的引擎快照——与整卡
         // 重试同口径，取派发这一刻的最新模型配置（原因通常就是旧模型跑不动）。
-        const engine = await resolveEngineFallback();
+        // 评估入口的「可选工具」是本次派发的显式覆盖（cliId/model），只影响这一
+        // 次，不写配置页的「当前使用」；没传就仍走共享的 server-first 解析。
+        const engine = opts.cliId
+          ? { cliId: opts.cliId, model: opts.model || undefined }
+          : await resolveEngineFallback();
         dispatchJob(id, opts, engine);
       })();
       return id;

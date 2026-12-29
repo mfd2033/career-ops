@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useMemo } from "react";
-import { Loader2, RotateCcw, RefreshCw } from "lucide-react";
+import { ChevronDown, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useJobs } from "@/components/jobs/job-store";
 import { CostHint } from "@/components/cost/cost-hint";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { useI18n } from "@/lib/i18n/context";
 
 // Re-runs the REAL career-ops evaluation for THIS posting (worker kind
@@ -17,6 +18,7 @@ export function ReevaluateButton({ id, url, company }: { id: string; url?: strin
   const { jobs, startJob } = useJobs();
   const { t } = useI18n();
   const router = useRouter();
+  const evalMenu = useEvalEngineMenu();
   const job = useMemo(
     () => jobs.filter((j) => j.kind === "evaluate" && j.input === url).sort((a, b) => b.startedAt - a.startedAt)[0],
     [jobs, url],
@@ -34,9 +36,9 @@ export function ReevaluateButton({ id, url, company }: { id: string; url?: strin
     return () => window.removeEventListener("co-job-done", onDone);
   }, [url, router]);
 
-  const trigger = () => {
+  const trigger = (choice: EvalEngineChoice = null) => {
     if (!url) return;
-    startJob({ title: t("pipeline.reevaluateTitle", { company }), subtitle: t("pipeline.reevaluateSubtitle"), kind: "evaluate", input: url, page: `/pipeline/${id}` });
+    startJob({ title: t("pipeline.reevaluateTitle", { company }), subtitle: t("pipeline.reevaluateSubtitle"), kind: "evaluate", input: url, page: `/pipeline/${id}`, ...(choice ?? {}) });
   };
 
   if (!url)
@@ -60,13 +62,29 @@ export function ReevaluateButton({ id, url, company }: { id: string; url?: strin
     );
 
   return (
-    <button
-      onClick={trigger}
-      title={t("pipeline.reevaluateTitle", { company })}
-      className="inline-flex items-center justify-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand max-sm:min-h-[44px]"
-    >
-      <RotateCcw className="size-3.5" /> {t("pipeline.reevaluate")}
-      <CostHint className="text-faint" />
-    </button>
+    <>
+      <span className="inline-flex items-stretch">
+        <button
+          type="button"
+          onClick={() => trigger()}
+          title={t("pipeline.reevaluateTitle", { company })}
+          className="inline-flex items-center justify-center gap-1.5 rounded-l-full border border-r-0 border-border px-3 py-1 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-brand max-sm:min-h-[44px]"
+        >
+          <RotateCcw className="size-3.5" /> {t("pipeline.reevaluate")}
+          <CostHint className="text-faint" />
+        </button>
+        <button
+          type="button"
+          onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => trigger(choice))}
+          title={t("jobs.evalMenuToggle")}
+          aria-label={t("jobs.evalMenuToggle")}
+          aria-haspopup="menu"
+          className="inline-flex items-center justify-center rounded-r-full border border-border px-1.5 text-muted transition-colors hover:border-brand/40 hover:text-brand max-sm:min-h-[44px]"
+        >
+          <ChevronDown className="size-3.5" />
+        </button>
+      </span>
+      {evalMenu.node}
+    </>
   );
 }

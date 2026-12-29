@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ChevronDown, Coins, Settings, Sparkles, X } from "lucide-react";
 import { CompanyLogo } from "@/components/company-logo";
 import { CostHint } from "@/components/cost/cost-hint";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { useI18n } from "@/lib/i18n/context";
 import { cn } from "@/lib/cn";
 import { openableUrl } from "@/lib/inbox-url.mjs";
@@ -36,11 +37,13 @@ export function ShortlistTray({
   hasCli: boolean;
   onRemove: (url: string) => void;
   onClear: () => void;
-  onScore: () => void;
+  onScore: (choice: EvalEngineChoice) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [pendingChoice, setPendingChoice] = useState<EvalEngineChoice>(null);
   const { t } = useI18n();
+  const evalMenu = useEvalEngineMenu();
   if (items.length === 0) return null;
 
   const n = items.length;
@@ -108,17 +111,37 @@ export function ShortlistTray({
 
             <div className="ml-auto flex items-center gap-2">
               {!confirming ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirming(true)}
-                  className="inline-flex items-center gap-2 rounded-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 max-sm:min-h-[44px]"
-                >
-                  <Sparkles className="size-4" />
-                  <span>{t("inbox.scoreN", { n })}</span>
-                  <span className="hidden text-xs font-normal text-brand-foreground/80 sm:inline">· {costText}</span>
-                </button>
+                <span className="inline-flex items-stretch">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingChoice(null);
+                      setConfirming(true);
+                    }}
+                    className="inline-flex items-center gap-2 rounded-l-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 max-sm:min-h-[44px]"
+                  >
+                    <Sparkles className="size-4" />
+                    <span>{t("inbox.scoreN", { n })}</span>
+                    <span className="hidden text-xs font-normal text-brand-foreground/80 sm:inline">· {costText}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) =>
+                      evalMenu.toggleAt(e.currentTarget, (choice) => {
+                        setPendingChoice(choice);
+                        setConfirming(true);
+                      })
+                    }
+                    title={t("jobs.evalMenuToggle")}
+                    aria-label={t("jobs.evalMenuToggle")}
+                    aria-haspopup="menu"
+                    className="inline-flex items-center justify-center rounded-r-full border-l border-black/15 bg-brand px-1.5 text-brand-foreground transition-colors hover:bg-brand-200 max-sm:min-h-[44px]"
+                  >
+                    <ChevronDown className="size-4" />
+                  </button>
+                </span>
               ) : (
-                <ConfirmScore n={n} costText={costText} hasCli={hasCli} onCancel={() => setConfirming(false)} onConfirm={() => { setConfirming(false); onScore(); }} />
+                <ConfirmScore n={n} costText={costText} hasCli={hasCli} onCancel={() => { setConfirming(false); setPendingChoice(null); }} onConfirm={() => { const choice = pendingChoice; setConfirming(false); setPendingChoice(null); onScore(choice); }} />
               )}
             </div>
           </div>
@@ -130,6 +153,7 @@ export function ShortlistTray({
           </div>
         </div>
       </div>
+      {evalMenu.node}
     </div>
   );
 }

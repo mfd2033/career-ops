@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, Plus, ChevronRight, Coins, Ban, Sparkles } from "lucide-react";
+import { Search, Plus, ChevronRight, ChevronDown, Coins, Ban, Sparkles } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { BROWSER_LABEL, type BrowserSource, type DiscoveredOffer } from "@/lib/explore";
 import { CostHint } from "@/components/cost/cost-hint";
@@ -10,6 +10,7 @@ import { GatePanel } from "./gate-panel";
 import { InputClearButton } from "@/components/input-clear-button";
 import { useExplore } from "./explore-provider";
 import { useJobs } from "@/components/jobs/job-store";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { isSelectable, omitRemoved, resultTabOf, visibleOffers, filterBySalaryMin } from "@/lib/results-view.mjs";
 import { suggestDenyWords } from "@/lib/deny-words.mjs";
 import { countOfferTags, filterByTags, withSelectedCounts, withTags } from "@/lib/result-tags.mjs";
@@ -234,20 +235,23 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
   // 勾选本来就只对未入管、未评估的行开放（isSelectable），所以这个集合天然不会
   // 重复评估。派发会先入管——与行内单条评估同一语义。
   const [evalConfirm, setEvalConfirm] = useState(false);
+  const [evalChoice, setEvalChoice] = useState<EvalEngineChoice>(null);
   const { startJob } = useJobs();
+  const evalMenu = useEvalEngineMenu();
   // 勾选集一变，上一次的确认就作废：不能让「确认评估」那颗按钮指向另一批岗位。
   const evalSelectionKey = selectedAddable.map((o) => o.url).join("\n");
   useEffect(() => {
     setEvalConfirm(false);
+    setEvalChoice(null);
   }, [evalSelectionKey]);
-  const evaluateSelected = () => {
+  const evaluateSelected = (choice: EvalEngineChoice = null) => {
     if (selectedAddable.length === 0) return;
     const list = selectedAddable;
     void addToPipeline(list); // evaluating implies it's in the pipeline — record it
     if (list.length === 1) {
       // 单条与行内「评估」完全同路（/api/run 串行，worker 自取报告号）。
       const o = list[0];
-      startJob({ title: `${t("explore.card.evaluatePrefix")} ${o.company}`, subtitle: o.title, kind: "evaluate", input: o.url, page: "/explore" });
+      startJob({ title: `${t("explore.card.evaluatePrefix")} ${o.company}`, subtitle: o.title, kind: "evaluate", input: o.url, page: "/explore", ...(choice ?? {}) });
     } else {
       // 多条走 batch-evaluate：它一次预留连续报告号、由编排器统一 merge，才敢并发。
       const batchId = `explore-eval-${Date.now()}`;
@@ -262,10 +266,12 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
           urls,
           page: "/explore",
           batchId: `${batchId}-${i / EVAL_BATCH_MAX + 1}`,
+          ...(choice ?? {}),
         });
       }
     }
     setEvalConfirm(false);
+    setEvalChoice(null);
     // 派发完即清勾：这批的意义已经用掉，留着会让下一次点按把同一批 URL 再派一遍
     // （与「加入管道」成功后清勾同一动机）。
     setSelected((s) => {
@@ -274,11 +280,14 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
       return next;
     });
   };
-  // 首击：少量直接派发；大批先落一次确认。
-  const requestEvaluate = () => {
+  // 首击：少量直接派发；大批先落一次确认（选定的工具随确认态保留，确认后生效）。
+  const requestEvaluate = (choice: EvalEngineChoice = null) => {
     if (selectedAddable.length === 0) return;
-    if (selectedAddable.length <= EVAL_CONFIRM_ABOVE) evaluateSelected();
-    else setEvalConfirm(true);
+    if (selectedAddable.length <= EVAL_CONFIRM_ABOVE) evaluateSelected(choice);
+    else {
+      setEvalChoice(choice);
+      setEvalConfirm(true);
+    }
   };
   // 表头全选框：勾选/半选态只跟踪可见可加入行——「全选」承诺的是屏幕上的那批
   // （与批量条同一可见集合，见 results-view.mjs / ADR-0021；管道页表头同款）。
@@ -465,7 +474,7 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
                 <span className="inline-flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => void evaluateSelected()}
+                    onClick={() => void evaluateSelected(evalChoice)}
                     title={t("explore.results.evaluateConfirmTitle", { n: selectedAddable.length })}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-brand-foreground shadow-sm transition-[filter] hover:brightness-110"
                   >
@@ -473,22 +482,38 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEvalConfirm(false)}
+                    onClick={() => {
+                      setEvalConfirm(false);
+                      setEvalChoice(null);
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface/40 px-2.5 py-1.5 text-xs font-medium text-muted transition-colors hover:text-foreground"
                   >
                     {t("explore.results.evaluateCancel")}
                   </button>
                 </span>
               ) : (
-                <button
-                  type="button"
-                  disabled={selectedAddable.length === 0}
-                  onClick={requestEvaluate}
-                  title={t("explore.results.evaluateSelectedTitle")}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-brand/30 bg-surface/40 px-2.5 py-1.5 text-xs font-medium text-brand transition-colors hover:bg-brand-soft disabled:pointer-events-none disabled:opacity-50"
-                >
-                  <Sparkles className="size-3.5" /> {t("explore.results.evaluateSelected", { n: selectedAddable.length })}
-                </button>
+                <span className="inline-flex items-stretch">
+                  <button
+                    type="button"
+                    disabled={selectedAddable.length === 0}
+                    onClick={() => requestEvaluate()}
+                    title={t("explore.results.evaluateSelectedTitle")}
+                    className="inline-flex items-center gap-1.5 rounded-l-lg border border-r-0 border-brand/30 bg-surface/40 px-2.5 py-1.5 text-xs font-medium text-brand transition-colors hover:bg-brand-soft disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <Sparkles className="size-3.5" /> {t("explore.results.evaluateSelected", { n: selectedAddable.length })}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedAddable.length === 0}
+                    onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => requestEvaluate(choice))}
+                    title={t("jobs.evalMenuToggle")}
+                    aria-label={t("jobs.evalMenuToggle")}
+                    aria-haspopup="menu"
+                    className="inline-flex items-center justify-center rounded-r-lg border border-brand/30 bg-surface/40 px-1.5 text-brand transition-colors hover:bg-brand-soft disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <ChevronDown className="size-3.5" />
+                  </button>
+                </span>
               )}
             </>
           )}
@@ -506,6 +531,7 @@ export function ResultsList({ offers, tagVocab }: { offers: EnrichedOffer[]; tag
           )}
         </div>
       </div>
+      {evalMenu.node}
 
       {/* 结果分组 tab —— 与管道页同款：下边框 + 每 tab 计数 */}
       <div className="flex flex-wrap gap-1 border-b border-border">

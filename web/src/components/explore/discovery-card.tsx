@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, type MouseEvent as ReactMouseEvent } from "react";
-import { ExternalLink, Plus, Check, Loader2, ShieldQuestion, Sparkles, Coins, X, Ban } from "lucide-react";
+import { ExternalLink, Plus, Check, Loader2, ShieldQuestion, Sparkles, Coins, X, Ban, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { instrumentSerif } from "@/lib/fonts";
 import { ATS_LABEL, isSalaryUnknown, type AtsSource, type DiscoveredOffer } from "@/lib/explore";
@@ -9,6 +9,7 @@ import { isDragGesture, isExemptClickTarget, isTextSelectionActive } from "@/lib
 import { resolveJobReportNum } from "@/lib/report-num.mjs";
 import { useReportIndex } from "@/lib/eval-duration-client";
 import { useJobs } from "@/components/jobs/job-store";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { useExplore } from "./explore-provider";
 import { useI18n } from "@/lib/i18n/context";
 
@@ -35,6 +36,7 @@ function useOfferActions(offer: DiscoveredOffer, inPipeline: boolean) {
   const { t } = useI18n();
   const { added, adding, addToPipeline } = useExplore();
   const { jobs, startJob } = useJobs();
+  const evalMenu = useEvalEngineMenu();
   const WORKER_LABEL: Record<string, string> = {
     evaluate: t("explore.card.evaluating"),
     pdf: t("explore.card.preparingCv"),
@@ -71,12 +73,12 @@ function useOfferActions(offer: DiscoveredOffer, inPipeline: boolean) {
   // 取自 portal 列 = "browser-{平台}"，故用前缀匹配同时覆盖两者。
   const salaryUnknown = offer.ats.startsWith("browser") && isSalaryUnknown(offer);
 
-  const evaluate = () => {
+  const evaluate = (choice: EvalEngineChoice = null) => {
     addToPipeline([offer]); // evaluating implies it's in the pipeline — record it
-    startJob({ title: `${t("explore.card.evaluatePrefix")} ${offer.company}`, subtitle: offer.title, kind: "evaluate", input: offer.url, page: "/explore" });
+    startJob({ title: `${t("explore.card.evaluatePrefix")} ${offer.company}`, subtitle: offer.title, kind: "evaluate", input: offer.url, page: "/explore", ...(choice ?? {}) });
   };
 
-  return { job, isAdded, isAdding, working, doneEval, doneReportN, statusLabel, salaryUnknown, evaluate, addOne: () => addToPipeline([offer]) };
+  return { job, isAdded, isAdding, working, doneEval, doneReportN, statusLabel, salaryUnknown, evaluate, evalMenu, addOne: () => addToPipeline([offer]) };
 }
 
 // What a running worker is doing on this exact posting → the live CTA label.
@@ -99,7 +101,7 @@ export function DiscoveryCard({
 }) {
   const { t } = useI18n();
   const { removeOffers } = useExplore();
-  const { isAdded, isAdding, working, doneEval, doneReportN, statusLabel, salaryUnknown, evaluate, addOne } = useOfferActions(offer, inPipeline);
+  const { isAdded, isAdding, working, doneEval, doneReportN, statusLabel, salaryUnknown, evaluate, evalMenu, addOne } = useOfferActions(offer, inPipeline);
   const unverified = offer.verification === "unconfirmed";
   const fresh = freshness(offer.postedAt) || offer.postedHint || "";
 
@@ -218,17 +220,30 @@ export function DiscoveryCard({
                {isAdding ? <Loader2 className="size-3.5 animate-spin" /> : isAdded ? <Check className="size-3.5" /> : <Plus className="size-3.5" />}
               {isAdded ? t("explore.card.inPipelineLabel") : t("explore.card.addToPipeline")}
             </button>
-            <button
-              type="button"
-              onClick={evaluate}
-              title={unverified ? t("explore.card.evaluateTitleUnverified") : t("explore.card.evaluateTitle")}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-brand/30 px-2.5 py-2 text-xs font-medium text-brand transition-colors hover:bg-brand-soft max-sm:min-h-[44px]"
-            >
-              {t("explore.card.evaluate")} <Coins className="size-3.5 opacity-80" />
-            </button>
+            <span className="inline-flex flex-1 items-stretch">
+              <button
+                type="button"
+                onClick={() => evaluate()}
+                title={unverified ? t("explore.card.evaluateTitleUnverified") : t("explore.card.evaluateTitle")}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-l-md border border-r-0 border-brand/30 px-2.5 py-2 text-xs font-medium text-brand transition-colors hover:bg-brand-soft max-sm:min-h-[44px]"
+              >
+                {t("explore.card.evaluate")} <Coins className="size-3.5 opacity-80" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => evaluate(choice))}
+                title={t("jobs.evalMenuToggle")}
+                aria-label={t("jobs.evalMenuToggle")}
+                aria-haspopup="menu"
+                className="inline-flex shrink-0 items-center justify-center rounded-r-md border border-brand/30 px-1.5 text-brand transition-colors hover:bg-brand-soft max-sm:min-h-[44px] max-sm:min-w-[36px]"
+              >
+                <ChevronDown className="size-3.5" />
+              </button>
+            </span>
           </div>
         )}
       </div>
+      {evalMenu.node}
     </div>
   );
 }
@@ -260,7 +275,7 @@ export function DiscoveryRow({
 }) {
   const { t } = useI18n();
   const { removeOffers } = useExplore();
-  const { isAdded, isAdding, working, doneEval, doneReportN, statusLabel, salaryUnknown, evaluate, addOne } = useOfferActions(offer, inPipeline);
+  const { isAdded, isAdding, working, doneEval, doneReportN, statusLabel, salaryUnknown, evaluate, evalMenu, addOne } = useOfferActions(offer, inPipeline);
   const unverified = offer.verification === "unconfirmed";
   const fresh = freshness(offer.postedAt) || offer.postedHint || "";
 
@@ -408,14 +423,26 @@ export function DiscoveryRow({
                 {isAdding ? <Loader2 className="size-3.5 animate-spin" /> : isAdded ? <Check className="size-3.5" /> : <Plus className="size-3.5" />}
                 {isAdded ? t("explore.card.inPipelineLabel") : t("explore.card.addToPipeline")}
               </button>
-              <button
-                type="button"
-                onClick={evaluate}
-                title={unverified ? t("explore.card.evaluateTitleUnverified") : t("explore.card.evaluateTitle")}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-brand/30 px-2 py-1.5 text-xs font-medium text-brand transition-colors hover:bg-brand-soft"
-              >
-                {t("explore.card.evaluate")}
-              </button>
+              <span className="inline-flex items-stretch">
+                <button
+                  type="button"
+                  onClick={() => evaluate()}
+                  title={unverified ? t("explore.card.evaluateTitleUnverified") : t("explore.card.evaluateTitle")}
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-l-md border border-r-0 border-brand/30 px-2 py-1.5 text-xs font-medium text-brand transition-colors hover:bg-brand-soft"
+                >
+                  {t("explore.card.evaluate")}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => evaluate(choice))}
+                  title={t("jobs.evalMenuToggle")}
+                  aria-label={t("jobs.evalMenuToggle")}
+                  aria-haspopup="menu"
+                  className="inline-flex shrink-0 items-center justify-center rounded-r-md border border-brand/30 px-1.5 text-brand transition-colors hover:bg-brand-soft"
+                >
+                  <ChevronDown className="size-3.5" />
+                </button>
+              </span>
             </>
           )}
           {/* 单行拉黑：与工具栏「拉黑所选」同一条回路（打开标题门弹窗、候选词只取这
@@ -444,6 +471,7 @@ export function DiscoveryRow({
             <X className="size-4" />
           </button>
         </div>
+        {evalMenu.node}
       </td>
     </tr>
   );

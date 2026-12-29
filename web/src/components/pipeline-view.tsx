@@ -4,7 +4,7 @@ import { Fragment, memo, useCallback, useEffect, useDeferredValue, useMemo, useR
 import { useVirtualizer } from "@tanstack/react-virtual";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Search, ChevronsUpDown, X, Compass, ArrowRight, RotateCcw, Loader2, SkipForward, HeartPulse, ExternalLink } from "lucide-react";
+import { Search, ChevronsUpDown, ChevronDown, X, Compass, ArrowRight, RotateCcw, Loader2, SkipForward, HeartPulse, ExternalLink } from "lucide-react";
 import type { Application, InboxJob } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { CompanyLogo } from "@/components/company-logo";
@@ -30,6 +30,7 @@ import { windowAt } from "@/lib/delivery-window.mjs";
 import type { DeliveryLevel } from "@/lib/delivery-window.mjs";
 import { InboxTriage } from "@/components/inbox/inbox-triage";
 import { useJobs } from "@/components/jobs/job-store";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n/context";
 import { useUnknownEmployerPolicy } from "@/lib/use-unknown-employer";
@@ -279,6 +280,7 @@ export function PipelineView({
   // runs. When it finishes it emits co-job-done → router.refresh() picks up
   // the new scores / statuses / report bodies in one refresh.
   const { startJob } = useJobs();
+  const evalMenu = useEvalEngineMenu();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [urlMap, setUrlMap] = useState<Record<string, string> | null>(null);
   const [urlMapLoading, setUrlMapLoading] = useState(false);
@@ -362,7 +364,7 @@ export function PipelineView({
     return () => window.removeEventListener("co-job-done", onDone);
   }, [lastBatchId, router, fetchSuggests]);
 
-  const reevaluateSelected = useCallback(() => {
+  const reevaluateSelected = useCallback((choice: EvalEngineChoice = null) => {
     if (selected.size === 0 || !urlMap || urlMapLoading) return;
     const targets = [...selected].filter((n) => urlMap[n]);
     if (targets.length === 0) return;
@@ -376,6 +378,7 @@ export function PipelineView({
       urls: targets.map((n) => urlMap[n]),
       page: "/pipeline",
       batchId,
+      ...(choice ?? {}),
     });
     // Clear selection + reset URL cache so the next cycle refetches fresh.
     setSelected(new Set());
@@ -677,15 +680,28 @@ export function PipelineView({
                     : t("pipeline.batchReevaluableHint", { count: reevaluableCount, total: selected.size })}
                 </span>
               ) : null}
-            <button
-              type="button"
-              onClick={reevaluateSelected}
-              disabled={needSelection || reevaluableCount === 0 || urlMapLoading || urlMap === null}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-brand px-3 py-1 font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
-              title={needSelection ? t("pipeline.batchNeedSelection") : t("pipeline.batchReevaluateTitle", { count: reevaluableCount })}
-            >
-              <RotateCcw className="size-3.5" /> {t("pipeline.batchReevaluate", { count: reevaluableCount })}
-            </button>
+            <span className="inline-flex shrink-0 items-stretch">
+              <button
+                type="button"
+                onClick={() => reevaluateSelected()}
+                disabled={needSelection || reevaluableCount === 0 || urlMapLoading || urlMap === null}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-l-full bg-brand px-3 py-1 font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
+                title={needSelection ? t("pipeline.batchNeedSelection") : t("pipeline.batchReevaluateTitle", { count: reevaluableCount })}
+              >
+                <RotateCcw className="size-3.5" /> {t("pipeline.batchReevaluate", { count: reevaluableCount })}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => reevaluateSelected(choice))}
+                disabled={needSelection || reevaluableCount === 0 || urlMapLoading || urlMap === null}
+                aria-label={t("jobs.evalMenuToggle")}
+                title={t("jobs.evalMenuToggle")}
+                aria-haspopup="menu"
+                className="inline-flex shrink-0 items-center justify-center rounded-r-full border-l border-black/15 bg-brand px-1.5 text-brand-foreground transition-colors hover:bg-brand-200 disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
+              >
+                <ChevronDown className="size-3.5" />
+              </button>
+            </span>
             {tab === "EVALUATED" && (
               <>
                 <button
@@ -737,6 +753,7 @@ export function PipelineView({
             >
               <X className="size-3" /> {t("pipeline.batchClear")}
             </button>
+            {evalMenu.node}
           </div>
         </RowSlot>
       )}

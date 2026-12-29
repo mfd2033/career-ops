@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { useJobs } from "@/components/jobs/job-store";
+import { useEvalEngineMenu, type EvalEngineChoice } from "@/components/eval-engine-menu";
 import { normalizeUrl } from "@/lib/core/url-key.mjs";
 import {
   ALL_STATUSES,
@@ -439,6 +440,7 @@ export function MapView() {
   const [evalFail, setEvalFail] = useState<EvalFail | null>(null);
   const [pickJob, setPickJob] = useState<MapJob | null>(null);
   const [toast, setToast] = useState<{ text: string; action?: ToastAction; seq: number } | null>(null);
+  const evalMenu = useEvalEngineMenu();
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const originRef = useRef<Origin | null>(null);
@@ -1314,7 +1316,7 @@ export function MapView() {
   );
 
   const handleEvaluate = useCallback(
-    async (job: MapJob) => {
+    async (job: MapJob, choice: EvalEngineChoice = null) => {
       if (evaluatingIds.has(job.id)) return;
       if (hasActiveEvaluation(job.url)) {
         showToast("该岗位已有评估任务在进行中");
@@ -1334,6 +1336,7 @@ export function MapView() {
           kind: "evaluate",
           input: job.url,
           page: "/map",
+          ...(choice ?? {}),
         });
         if (!startId) {
           setEvalFail({ job, message: "评估 worker 未能派发" });
@@ -1350,6 +1353,28 @@ export function MapView() {
       }
     },
     [addToPipeline, evaluatingIds, hasActiveEvaluation, removeJobLocally, showToast, startJob],
+  );
+
+  // 评估派发失败弹窗的「重试评估」：同样支持从 ▾ 临时换一个 AI 工具。
+  const retryFailedEvaluation = useCallback(
+    (job: MapJob, choice: EvalEngineChoice = null) => {
+      const startId = startJob({
+        title: `评估 ${job.company || job.role}`,
+        subtitle: job.role,
+        kind: "evaluate",
+        input: job.url,
+        page: "/map",
+        ...(choice ?? {}),
+      });
+      if (!startId) {
+        showToast("仍然无法派发评估，请检查 AI 引擎配置");
+        return;
+      }
+      pendingEvalRef.current.set(startId, job);
+      setEvalFail(null);
+      showToast("正在重试评估");
+    },
+    [showToast, startJob],
   );
 
   // 监听已派发评估的 worker 终态：失败时弹窗提供重试评估 / 去管道页。
@@ -2123,9 +2148,22 @@ export function MapView() {
                     {isNew ? (
                       <>
                         <button type="button" className="act act-primary" disabled={evaluating} onClick={() => void handleAdd(job)}>加入管道</button>
-                        <button type="button" className="act act-eval" disabled={evaluating} onClick={() => void handleEvaluate(job)}>
-                          {evaluating ? "派发中…" : "评估"}
-                        </button>
+                        <span className="eval-split">
+                          <button type="button" className="act act-eval" disabled={evaluating} onClick={() => void handleEvaluate(job)}>
+                            {evaluating ? "派发中…" : "评估"}
+                          </button>
+                          <button
+                            type="button"
+                            className="act act-eval eval-split-toggle"
+                            disabled={evaluating}
+                            onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => void handleEvaluate(job, choice))}
+                            aria-label="选择其他 AI 工具评估"
+                            title="选择其他 AI 工具评估"
+                            aria-haspopup="menu"
+                          >
+                            <ChevronDown className="ic" />
+                          </button>
+                        </span>
                         <button type="button" className="act" onClick={() => openEditModal({ mode: "relocate", job, title: "修改位置", subtitle: `${job.company || "待补抓公司"} · ${job.role}`, initialKeyword: job.company || job.role })}>
                           <MapPin className="ic" />改位置
                         </button>
@@ -2341,23 +2379,25 @@ export function MapView() {
             <p className="modal-p">岗位已加入求职管道，但评估 worker 没有成功启动。{evalFail.message ? `原因：${evalFail.message}` : ""}</p>
             <p className="modal-sub">{evalFail.job.company || "未知公司"} · {evalFail.job.role}</p>
             <div className="modal-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  const job = evalFail.job;
-                  const startId = startJob({ title: `评估 ${job.company || job.role}`, subtitle: job.role, kind: "evaluate", input: job.url, page: "/map" });
-                  if (!startId) {
-                    showToast("仍然无法派发评估，请检查 AI 引擎配置");
-                    return;
-                  }
-                  pendingEvalRef.current.set(startId, job);
-                  setEvalFail(null);
-                  showToast("正在重试评估");
-                }}
-              >
-                重试评估
-              </button>
+              <span className="eval-split">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => retryFailedEvaluation(evalFail.job)}
+                >
+                  重试评估
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary eval-split-toggle"
+                  onClick={(e) => evalMenu.toggleAt(e.currentTarget, (choice) => retryFailedEvaluation(evalFail.job, choice))}
+                  aria-label="选择其他 AI 工具重试评估"
+                  title="选择其他 AI 工具重试评估"
+                  aria-haspopup="menu"
+                >
+                  <ChevronDown className="ic" />
+                </button>
+              </span>
               <button type="button" className="btn btn-outline" onClick={() => { setEvalFail(null); router.push(`/pipeline?q=${encodeURIComponent(evalFail.job.n || "")}`); }}>
                 去管道页
               </button>
@@ -2650,6 +2690,7 @@ export function MapView() {
       )}
 
       <div className={`modal-layer${modalNode ? " open" : ""}`}>{blocked ? null : modalNode}</div>
+      {evalMenu.node}
 
       {toast ? (
         <div className="map-toast" role="status" key={toast.seq}>
