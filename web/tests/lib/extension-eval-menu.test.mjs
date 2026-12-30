@@ -1,4 +1,4 @@
-// 招聘平台浏览器扩展接入「评估时可选 AI 工具」的回归锚（二期）。
+// 招聘平台浏览器扩展接入「评估时可选 AI 工具」的回归锚。
 //
 // 纯逻辑（extension/eval-menu-pure.js）直接单测；扩展脚本接线按源码断言
 // （同 card-status-pure / single-eval-pure 的取舍）。
@@ -16,14 +16,39 @@ const readExt = (name) => readFileSync(join(ROOT, "extension", name), "utf8");
 const flat = (s) => s.replace(/\s+/g, " ");
 
 const mod = await import(pathToFileURL(join(ROOT, "extension", "eval-menu-pure.js")).href);
-const { isSelectableTool, splitInstalledTools, resolveDispatchEngine } = mod.default ?? mod;
+const {
+  isSelectableTool,
+  splitInstalledTools,
+  cleanMemory,
+  resolveDispatchEngine,
+  modelSelectChoices,
+  effectiveEngineModel,
+  resolveRememberedModel,
+  resolveRememberedAccount,
+  buildSingleEnginePick,
+  buildBatchEnginePicks,
+  distributeCounts,
+  engineSlots,
+  memoryPatchFromPick,
+  memoryPatchFromPicks,
+} = mod.default ?? mod;
 
 const PURE = readExt("eval-menu-pure.js");
 const BG = readExt("background.js");
 const CORE = readExt("core.js");
+const ZHAOPIN = readExt("site-zhaopin.js");
 const POPUP_HTML = readExt("popup.html");
 const POPUP_JS = readExt("popup.js");
 const MANIFEST = JSON.parse(readExt("manifest.json"));
+
+const CLI_CURRENT = {
+  id: "claude",
+  model: { default: "sonnet", options: [{ id: "sonnet", label: "sonnet" }, { id: "opus", label: "Opus" }] },
+};
+const CLI_OTHER = {
+  id: "codex",
+  model: { default: "gpt-5", options: [{ id: "gpt-5", label: "gpt-5" }, { id: "o3", label: "o3" }] },
+};
 
 test("纯逻辑不依赖 chrome / window / document，可在 service worker 与 node 里加载", () => {
   const code = PURE.replace(/^\s*\/\/.*$/gm, "");
@@ -47,7 +72,7 @@ test("只列已安装工具，当前设置单独取出；未安装与不可用�
   assert.deepEqual(splitInstalledTools(undefined, "claude"), { current: null, others: [] });
 });
 
-test("显式换工具时只用该工具默认模型，绝不继承配置页为当前工具保存的 model", () => {
+test("显式换工具时只用该工具选定的模型，绝不继承配置页为当前工具保存的 model；CodeBuddy 透传账号", () => {
   assert.deepEqual(
     resolveDispatchEngine({ cfgCliId: "qwenwork", cfgModel: "qwen-max", cliId: "claude" }),
     { cliId: "claude", model: null },
@@ -67,6 +92,82 @@ test("显式换工具时只用该工具默认模型，绝不继承配置页为�
     { cliId: "qwenwork", model: "qwen-max" },
     "点回当前设置仍沿用已保存模型",
   );
+  assert.deepEqual(
+    resolveDispatchEngine({ cfgCliId: "claude", cfgModel: "sonnet", cliId: "codebuddy", model: "hy4.1-pro", accountId: "cb-1" }),
+    { cliId: "codebuddy", model: "hy4.1-pro", accountId: "cb-1" },
+  );
+  assert.deepEqual(
+    resolveDispatchEngine({ cfgCliId: "claude", cfgModel: "sonnet", cliId: "codex", accountId: "cb-1" }),
+    { cliId: "codex", model: null },
+    "accountId 只对 CodeBuddy 有效",
+  );
+});
+
+test("模型下拉项与上次选择带出：目录里不存在的记住模型回落到默认档", () => {
+  assert.deepEqual(modelSelectChoices(CLI_CURRENT, true, "opus"), [
+    { id: "opus", labelKind: "keep", model: "opus" },
+    { id: "sonnet", labelKind: "option", label: "sonnet" },
+  ]);
+  assert.deepEqual(modelSelectChoices(CLI_OTHER, false, "sonnet"), [
+    { id: "", labelKind: "default", model: "gpt-5" },
+    { id: "gpt-5", labelKind: "option", label: "gpt-5" },
+    { id: "o3", labelKind: "option", label: "o3" },
+  ]);
+  assert.equal(effectiveEngineModel(CLI_OTHER, false, "opus", ""), "gpt-5");
+  assert.equal(effectiveEngineModel(CLI_CURRENT, true, "opus", ""), "opus");
+  assert.equal(resolveRememberedModel(CLI_OTHER, false, "", "o3"), "o3");
+  assert.equal(resolveRememberedModel(CLI_OTHER, false, "", "removed"), "");
+  assert.equal(resolveRememberedModel(CLI_CURRENT, true, "opus", "sonnet"), "sonnet");
+  assert.equal(resolveRememberedModel(CLI_CURRENT, true, "opus", "removed"), "opus");
+  assert.equal(resolveRememberedAccount([{ id: "cb-1", hasAuth: true }, { id: "cb-2", hasAuth: false }], "cb-1"), "cb-1");
+  assert.equal(resolveRememberedAccount([{ id: "cb-1", hasAuth: true }], "gone"), "");
+  assert.equal(resolveRememberedAccount([{ id: "cb-2", hasAuth: false }], "cb-2"), "");
+});
+
+test("单选 / 批量派发组合：当前工具没改模型账号返回 null，换模型换工具带覆盖值；批量按顺序轮流分配", () => {
+  assert.equal(
+    buildSingleEnginePick({ currentCliId: "claude", currentModel: "opus", selectedCliId: "claude", pickedModel: "opus" }),
+    null,
+  );
+  assert.deepEqual(
+    buildSingleEnginePick({ currentCliId: "claude", currentModel: "opus", selectedCliId: "claude", pickedModel: "sonnet" }),
+    { cliId: "claude", model: "sonnet" },
+  );
+  assert.deepEqual(
+    buildSingleEnginePick({ currentCliId: "claude", currentModel: "opus", selectedCliId: "codebuddy", pickedModel: "hy4.1-pro", accountId: "cb-1" }),
+    { cliId: "codebuddy", model: "hy4.1-pro", accountId: "cb-1" },
+  );
+  const split = {
+    current: { ...CLI_CURRENT, installed: true, usable: true },
+    others: [
+      { ...CLI_OTHER, installed: true, usable: true },
+      { id: "qwenwork", installed: true, usable: false, model: { default: "q" } },
+    ],
+  };
+  assert.deepEqual(buildBatchEnginePicks(split, ["codex", "claude", "qwenwork"], { claude: "sonnet", codex: "o3" }, "opus"), [
+    { cliId: "claude", model: "sonnet" },
+    { cliId: "codex", model: "o3" },
+  ]);
+  assert.deepEqual(distributeCounts(3, [{ cliId: "a" }, { cliId: "b" }]), [2, 1]);
+  assert.deepEqual(engineSlots(3, [{ cliId: "a" }, { cliId: "b" }]), [[1, 3], [2]]);
+});
+
+test("记忆补丁与清洗：单选记工具 / 模型 / 账号，批量逐个记模型；空串表示清除", () => {
+  assert.deepEqual(memoryPatchFromPick({ cliId: "codebuddy", model: "hy4.1-pro", accountId: "cb-1" }), {
+    cliId: "codebuddy",
+    models: { codebuddy: "hy4.1-pro" },
+    codebuddyAccountId: "cb-1",
+  });
+  assert.deepEqual(memoryPatchFromPick({ cliId: "loomy" }), { cliId: "loomy", models: { loomy: "" } });
+  assert.deepEqual(memoryPatchFromPicks([{ cliId: "claude", model: "opus" }, { cliId: "codebuddy", model: "hy4.1-pro", accountId: "cb-1" }]), {
+    models: { claude: "opus", codebuddy: "hy4.1-pro" },
+    codebuddyAccountId: "cb-1",
+  });
+  assert.deepEqual(cleanMemory({ cliId: " codebuddy ", models: { codebuddy: "hy4.1-pro", bad: "" }, codebuddyAccountId: "cb-1" }), {
+    cliId: "codebuddy",
+    models: { codebuddy: "hy4.1-pro" },
+    codebuddyAccountId: "cb-1",
+  });
 });
 
 test("manifest：四个招聘站点的 content script 都加载 eval-menu-pure.js", () => {
@@ -76,33 +177,62 @@ test("manifest：四个招聘站点的 content script 都加载 eval-menu-pure.j
   assert.ok(entries.length >= 4, "四个招聘站点都要加载纯逻辑模块");
 });
 
-test("background：单次评估与批量评估都经 resolveDispatchEngine 解析引擎，并提供工具列表与打开配置页消息", () => {
+test("background：工具数据带账号与记忆；单次 / 批量派发透传模型与账号，并提供记忆写入消息", () => {
   const bg = flat(BG);
   assert.match(bg, /importScripts\("eval-menu-pure\.js"\)/);
   assert.match(bg, /case "get-eval-tools":/);
+  assert.match(bg, /\/api\/codebuddy-accounts/);
+  assert.match(bg, /evalMemory: EVAL_MENU\.cleanMemory\(cfg && cfg\.evalMemory\)/);
+  assert.match(bg, /case "remember-eval-memory":/);
   assert.match(bg, /case "open-config":/);
-  const resolves = bg.match(/resolveDispatchEngine\(\{/g) ?? [];
-  assert.equal(resolves.length, 2, "single-evaluate 与 runBatch 两处派发都要解析");
-  assert.match(bg, /runBatch\(msg\.urls, msg\.cliId, msg\.model\)/);
+  assert.match(bg, /accountId: msg\.accountId/);
+  assert.match(bg, /runSingleViaApi\(\{ base, url, cliId, model, accountId,/);
+  assert.match(bg, /accountId: accountId \|\| undefined/);
+  assert.match(bg, /runBatch\(msg\.urls, msg\.cliId, msg\.model, \{ engines: msg\.engines, accountId: msg\.accountId,? \}\)/);
+  assert.match(bg, /body = \{ urls, engines \}/, "弹窗批量菜单的多工具列表直接送 batch-evaluate");
 });
 
-test("core.js：列表卡 / 聊天条 / 消息列表 / 详情浮窗都接入分段按钮与 Shadow DOM 菜单", () => {
+test("core.js：列表卡 / 聊天条 / 消息列表 / 详情浮窗都接入单选菜单，全部评估接入批量菜单，BOSS 三角避让", () => {
   const core = flat(CORE);
   assert.match(core, /let EVAL_MENU = null;/);
   assert.match(core, /EVAL_MENU = \(typeof window !== "undefined" && window\.__careerOpsEvalMenuPure\) \|\| null;/);
-  assert.match(core, /function openEvalMenu\(anchor, onPick\)/);
+  assert.match(core, /function openEvalMenu\(anchor, onPick, opts\)/);
   assert.match(core, /function ensureEvalSplit\(ops, action, onMain, onMenu\)/);
   assert.match(core, /attachShadow\(\{ mode: "open" \}\)/);
   assert.match(core, /type: "get-eval-tools"/);
-  assert.match(core, /msg\.cliId = extra\.cliId/);
-  assert.match(core, /msg\.model = extra\.model/);
+  assert.match(core, /function evalChoiceFields\(choice\)/);
+  assert.match(core, /out\.model = choice\.model/);
+  assert.match(core, /out\.accountId = choice\.accountId/);
+  assert.match(core, /msg\.accountId = extra\.accountId/);
   assert.match(core, /DETAIL_EVAL_TOGGLE_ID = "career-ext-eval-menu-btn"/);
   assert.match(core, /career-eval-split/);
   assert.match(core, /toggle\.dataset\.careerAction = `\$\{action\}-menu`/);
   assert.match(core, /onMsgRowEval\(null, action\.dataset\.careerMsgKey, btnEl, choice\)/);
+  // 单选菜单：模型下拉、账号下拉、上次选择记忆与底部派发按钮
+  assert.match(core, /function renderEvalSingleMenu\(menu, data, memory\)/);
+  assert.match(core, /evalMenuModelRow\(cli, isCurrent, cur\.model, memory\)/);
+  assert.match(core, /evalMenuAccountRow\(cli, accounts, activeAccountId, memory\)/);
+  assert.match(core, /function renderEvalBatchMenu\(menu, data, memory\)/);
+  assert.match(core, /memoryPatchFromPick/);
+  assert.match(core, /remember-eval-memory/);
+  // 全部评估：主按钮 + ▾ 批量菜单
+  assert.match(core, /career-bulk-arrow/);
+  assert.match(core, /openEvalMenu\(arrow, \(picks\) => onMsgBulkEval\(null, picks\), \{\s*mode: "batch",\s*total: msgBulkPendingCount,\s*\}\)/);
+  assert.match(core, /const pick = engines\.length \? engines\[idx % engines\.length\] : null;/);
+  // BOSS 原生三点避让
+  assert.match(core, /host\.querySelector\("\.user-operation"\)/);
+  assert.match(core, /reserve-right\{margin-right:22px;\}/);
 });
 
-test("popup：评估按钮旁 ▾ 打开同一张工具菜单，点选后按所选工具开始批量评估", () => {
+test("智联右栏：评估本职位改成主按钮 + ▾ 分段，接入同一单选菜单并透传模型 / 账号", () => {
+  const z = flat(ZHAOPIN);
+  assert.match(z, /LIST_EVAL_TOGGLE_ID = "career-ext-list-eval-menu-btn"/);
+  assert.match(z, /LIST_EVAL_SPLIT_ID = "career-ext-list-eval-split"/);
+  assert.match(z, /C\.openEvalMenu\(toggle, \(choice\) => runPaneEval\(choice\)\)/);
+  assert.match(z, /Object\.assign\(extra, C\.choiceFields\(choice\)\)/);
+});
+
+test("popup：评估选中职位改为批量菜单（多选工具 + 模型 + 账号 + 分配预览）并携带 engines", () => {
   const html = flat(POPUP_HTML);
   assert.match(html, /id="evaluateMenuBtn"/);
   assert.match(html, /id="evalMenu"/);
@@ -110,8 +240,9 @@ test("popup：评估按钮旁 ▾ 打开同一张工具菜单，点选后按所�
   const js = flat(POPUP_JS);
   assert.match(js, /function openMenu\(\)/);
   assert.match(js, /function startBatch\(urls, choice\)/);
-  assert.match(js, /if \(choice && choice\.cliId\) payload\.cliId = choice\.cliId;/);
-  assert.match(js, /evaluateMenuBtn\.addEventListener\("click"/);
+  assert.match(js, /payload\.engines = choice/);
+  assert.match(js, /buildBatchEnginePicks\(split, menuChecked, effectiveModels, cur\.model, effectiveAccounts\)/);
+  assert.match(js, /memoryPatchFromPicks\(picks\)/);
   assert.match(js, /msg\("get-eval-tools"\)/);
   assert.match(js, /evaluating = false;/);
 });

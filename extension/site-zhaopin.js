@@ -601,28 +601,42 @@
   // 由 core 的 applyAllInjections / observer 反复调用，重插同 id 时跳过）。
   const LIST_EVAL_BTN_ID = "career-ext-list-eval-btn";
   const LIST_QUICK_BTN_ID = "career-ext-list-quick-btn";
+  const LIST_EVAL_TOGGLE_ID = "career-ext-list-eval-menu-btn";
+  const LIST_EVAL_SPLIT_ID = "career-ext-list-eval-split";
 
   // 横向布局不写死在 CSS：位置由 positionPaneButtons 依据面板/摘要锚计算，
   // 两按钮同一行靠右排（修 bug2 重叠）并避开面板右侧官方 收藏/分享/举报 与 投递 按钮（修 bug3 遮盖）。
   const BUTTON_CSS =
-    "position:absolute;z-index:50;" +
     "padding:6px 12px;border:none;border-radius:6px;cursor:pointer;" +
     "background:#00c68d;color:#fff;font-size:13px;font-weight:600;" +
     "font-family:system-ui,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.2);";
   const QUICK_BUTTON_CSS = BUTTON_CSS.replace("background:#00c68d", "background:#7c5cff");
+  const PANE_EVAL_BTN_CSS =
+    "padding:6px 12px;border:none;border-radius:0;cursor:pointer;" +
+    "background:#00c68d;color:#fff;font-size:13px;font-weight:600;" +
+    "font-family:system-ui,sans-serif;height:100%;";
+  const PANE_EVAL_TOGGLE_CSS =
+    "width:26px;padding:0;border:none;border-left:1px solid rgba(0,0,0,.16);border-radius:0;cursor:pointer;" +
+    "background:#00b17e;color:#fff;display:inline-flex;align-items:center;justify-content:center;" +
+    "font-family:system-ui,sans-serif;height:100%;";
+  const PANE_CHEVRON_SVG =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 
   function ensureRightPaneButton() {
+    const cleanup = () => {
+      for (const id of [LIST_EVAL_SPLIT_ID, LIST_EVAL_BTN_ID, LIST_EVAL_TOGGLE_ID, LIST_QUICK_BTN_ID]) {
+        const el = document.getElementById(id);
+        if (el) el.remove();
+      }
+    };
     if (isDetailPath(location.pathname)) {
-      const s = document.getElementById(LIST_EVAL_BTN_ID);
-      const q = document.getElementById(LIST_QUICK_BTN_ID);
-      if (s) s.remove();
-      if (q) q.remove();
+      cleanup();
       return;
     }
     const panel = document.querySelector(".job-detail-panel");
     if (!panel) return; // 面板未渲染 — observer 会重试
     // 同排布局：两按钮同一行、右缘对齐，位于摘要段(含 立即投递/收藏/分享/举报)横线之下，避开官方按钮。
-    const positionPaneButtons = (btn, qbtn) => {
+    const positionPaneButtons = (split, qbtn) => {
       const pr = panel.getBoundingClientRect();
       let topPx = 8;
       // 横线锚 = 摘要段(含 立即投递/收藏/分享/举报 .job-detail-summary…)的底边框；
@@ -637,11 +651,11 @@
       if (anchor) topPx = anchor.getBoundingClientRect().bottom - pr.top + 10;
       const pos = getComputedStyle(panel).position;
       if (pos === "static" || pos === "" || pos === "sticky") panel.style.position = "relative";
-      btn.style.position = "absolute";
-      btn.style.right = "8px";
-      btn.style.top = topPx + "px";
+      split.style.position = "absolute";
+      split.style.right = "8px";
+      split.style.top = topPx + "px";
       if (qbtn) {
-        const w = btn.offsetWidth || 90;
+        const w = split.offsetWidth || 120;
         qbtn.style.position = "absolute";
         qbtn.style.right = 8 + w + 6 + "px";
         qbtn.style.top = topPx + "px";
@@ -667,32 +681,77 @@
       btn.dataset.extBound = tag;
       btn.addEventListener("click", handler);
     };
-    const btn = make(LIST_EVAL_BTN_ID, "评估本职位", false);
+
+    // 评估本职位 = 分段按钮（主按钮 + ▾ 菜单）：菜单与列表卡 / 详情浮窗共用同一张单选菜单。
+    let split = document.getElementById(LIST_EVAL_SPLIT_ID);
+    if (!split) {
+      // 清理旧版本留下的裸按钮，避免并排出现两个「评估本职位」。
+      for (const id of [LIST_EVAL_BTN_ID, LIST_EVAL_TOGGLE_ID]) {
+        const stale = document.getElementById(id);
+        if (stale) stale.remove();
+      }
+      split = document.createElement("span");
+      split.id = LIST_EVAL_SPLIT_ID;
+      split.style.cssText =
+        "position:absolute;z-index:50;display:inline-flex;align-items:stretch;" +
+        "border-radius:6px;overflow:hidden;box-shadow:0 2px 6px rgba(0,0,0,.2);";
+      const b = C.makeButton({ id: LIST_EVAL_BTN_ID, text: "评估本职位", css: PANE_EVAL_BTN_CSS });
+      b.dataset.careerAction = "list-eval";
+      const tg = C.makeButton({ id: LIST_EVAL_TOGGLE_ID, text: "", css: PANE_EVAL_TOGGLE_CSS });
+      tg.type = "button";
+      tg.dataset.careerAction = "list-eval-menu";
+      tg.title = "选择本次评估用的 AI 工具";
+      tg.setAttribute("aria-label", "选择本次评估用的 AI 工具");
+      tg.setAttribute("aria-haspopup", "menu");
+      tg.innerHTML = PANE_CHEVRON_SVG;
+      split.appendChild(b);
+      split.appendChild(tg);
+      panel.appendChild(split);
+    }
+    const btn = split.querySelector(`#${LIST_EVAL_BTN_ID}`);
+    const toggle = split.querySelector(`#${LIST_EVAL_TOGGLE_ID}`);
+
+    const runPaneEval = async (choice) => {
+      const el = document.getElementById(LIST_EVAL_BTN_ID);
+      const tg = document.getElementById(LIST_EVAL_TOGGLE_ID);
+      if (!el || el.disabled) return;
+      // 右栏通常直接给 jobdetail 锚；推荐/搜索页偶发只有卡片时，经缓存补齐再取。
+      const active = document.querySelector("div.job-card--active") || document.querySelector(CARD_SELECTOR);
+      const url = currentActiveUrl() || (active ? await ensureCardUrl(active) : null);
+      if (!url) {
+        C.toast("未选中职位，请先在左侧点击一个职位", true);
+        return;
+      }
+      el.disabled = true;
+      if (tg) tg.disabled = true;
+      el.textContent = "评估中...";
+      const { title, text } = extractListPaneJd();
+      const extra = {};
+      if (text) {
+        extra.jdText = [title, text].filter(Boolean).join("\n").trim().slice(0, 12000);
+        extra.company = extractPosterName();
+      }
+      Object.assign(extra, C.choiceFields(choice));
+      C.beginEval(url);
+      C.sendSingleEvaluate(url, (err) => {
+        el.disabled = false;
+        if (document.getElementById(LIST_EVAL_TOGGLE_ID)) document.getElementById(LIST_EVAL_TOGGLE_ID).disabled = false;
+        el.textContent = "评估本职位";
+        C.endEval();
+        C.toast(err, true);
+      }, extra);
+    };
     if (btn) {
       bindOnce(btn, "eval", async () => {
-        const el = document.getElementById(LIST_EVAL_BTN_ID);
-        // 右栏通常直接给 jobdetail 锚；推荐/搜索页偶发只有卡片时，经缓存补齐再取。
-        const active = document.querySelector("div.job-card--active") || document.querySelector(CARD_SELECTOR);
-        const url = currentActiveUrl() || (active ? await ensureCardUrl(active) : null);
-        if (!url) {
-          C.toast("未选中职位，请先在左侧点击一个职位", true);
-          return;
-        }
-        el.disabled = true;
-        el.textContent = "评估中...";
-        const { title, text } = extractListPaneJd();
-        const extra = {};
-        if (text) {
-          extra.jdText = [title, text].filter(Boolean).join("\n").trim().slice(0, 12000);
-          extra.company = extractPosterName();
-        }
-        C.beginEval(url);
-        C.sendSingleEvaluate(url, (err) => {
-          el.disabled = false;
-          el.textContent = "评估本职位";
-          C.endEval();
-          C.toast(err, true);
-        }, extra);
+        await runPaneEval(null);
+      });
+    }
+    if (toggle) {
+      bindOnce(toggle, "eval-menu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (toggle.disabled) return;
+        C.openEvalMenu(toggle, (choice) => runPaneEval(choice));
       });
     }
     const qbtn = make(LIST_QUICK_BTN_ID, "快评", true);
@@ -722,7 +781,7 @@
       });
     }
     // 面板每次重建/换选都重排（top/left 计算幂等，重复执行安全）。
-    if (btn && qbtn) positionPaneButtons(btn, qbtn);
+    if (split && qbtn) positionPaneButtons(split, qbtn);
   }
 
   // ---- 每卡操作区（快评 / 评估 + 状态胶囊）--------------------------------

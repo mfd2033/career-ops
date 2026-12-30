@@ -2,6 +2,7 @@ import os from "node:os";
 import { readAppConfig, writeAppConfig, UNKNOWN_EMPLOYER_OPTIONS, type AppConfig, type UnknownEmployerPolicy } from "@/lib/app-config";
 import { sanitizeCliDirs } from "@/lib/cli-dirs.mjs";
 import { dropCrossEngineModel } from "@/lib/clis";
+import { mergeEvalMemory } from "@/lib/eval-memory.mjs";
 import { logOperation } from "@/lib/op-log-server";
 
 // Config page cliId/model → server-side store. The BOSS直聘 extension reads this
@@ -12,7 +13,7 @@ import { logOperation } from "@/lib/op-log-server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const SAFE_KEYS = ["cliId", "model", "unknownEmployer", "concurrencyPool", "cliDirs"] as const;
+const SAFE_KEYS = ["cliId", "model", "unknownEmployer", "concurrencyPool", "cliDirs", "evalMemory"] as const;
 
 export async function GET() {
   return Response.json(readAppConfig());
@@ -53,6 +54,17 @@ export async function POST(req: Request) {
       const dirs = sanitizeCliDirs(rec.cliDirs, os.homedir());
       if (Object.keys(dirs).length > 0) next.cliDirs = dirs;
       else delete next.cliDirs;
+      continue;
+    }
+    if (key === "evalMemory") {
+      // 菜单「上次选择」记忆：增量合并（各入口只提交自己这次选的工具/模型/账号），
+      // 清洗后为空就删掉该键，避免脏值落盘。
+      const merged = mergeEvalMemory(next.evalMemory, rec.evalMemory);
+      if (merged.cliId || merged.codebuddyAccountId || Object.keys(merged.models).length > 0) {
+        next.evalMemory = merged;
+      } else {
+        delete next.evalMemory;
+      }
       continue;
     }
     const v = rec[key];

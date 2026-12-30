@@ -10,8 +10,16 @@ import os from "node:os";
 import path from "node:path";
 import { sanitizeCliDirs } from "./cli-dirs.mjs";
 import { sanitizeSkillDirs } from "./skill-registry.mjs";
+import { sanitizeEvalMemory } from "./eval-memory.mjs";
 
 export type UnknownEmployerPolicy = "placeholder" | "agency";
+
+/** 评估工具菜单的「上次选择」记忆：Web 与扩展共用，只影响 ▾ 菜单默认带出。 */
+export type EvalMemory = {
+  cliId?: string;
+  models: Record<string, string>;
+  codebuddyAccountId?: string;
+};
 
 export type AppConfig = {
   cliId?: string;
@@ -24,6 +32,8 @@ export type AppConfig = {
   /** 用户手动指定的技能安装目录（绝对路径）：/api/skills 展示与体检派发共用同一
    * 扫描器，额外目录也必须住服务端，理由同上。 */
   skillDirs?: string[];
+  /** 评估工具菜单记住的上次选择（工具 / 各工具模型 / CodeBuddy 账号）。 */
+  evalMemory?: EvalMemory;
 };
 
 export const UNKNOWN_EMPLOYER_OPTIONS: readonly UnknownEmployerPolicy[] = ["placeholder", "agency"];
@@ -53,6 +63,10 @@ export function readAppConfig(): AppConfig {
     // 一概丢弃，避免扫描时同一目录被算两次。
     const skillDirs = sanitizeSkillDirs(raw.skillDirs, os.homedir());
     if (skillDirs.length > 0) out.skillDirs = skillDirs;
+    const memory = sanitizeEvalMemory(raw.evalMemory);
+    if (memory.cliId || memory.codebuddyAccountId || Object.keys(memory.models).length > 0) {
+      out.evalMemory = memory;
+    }
     return out;
   } catch {
     return {};
@@ -62,6 +76,10 @@ export function readAppConfig(): AppConfig {
 export function writeAppConfig(cfg: AppConfig): AppConfig {
   const dir = path.dirname(appConfigPath());
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(appConfigPath(), JSON.stringify(cfg, null, 2));
+  // 写临时文件再替换：配置页保存与菜单记忆写入可能同时发生，半截文件会让两边都读空。
+  const target = appConfigPath();
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2));
+  fs.renameSync(tmp, target);
   return cfg;
 }

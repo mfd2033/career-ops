@@ -281,6 +281,12 @@ export const en: Dict = {
   "jobs.evalMenuManage": "Manage AI tools \u2192",
   "jobs.evalMenuGoConfig": "Open Config \u2192",
   "jobs.evalMenuPickHint": "Pick one to start evaluating",
+  "jobs.evalMenuRemembered": "Last choice",
+  "jobs.evalMenuSingleNote":
+    "Each tool can pick its own model: the current tool keeps its saved model by default, other tools use their own defaults; CodeBuddy also picks an account. Your last choice is remembered; Config's current setting does not change.",
+  "jobs.evalMenuApplySingle": "Evaluate with {name}",
+  "jobs.evalMenuApplySingleModel": "Evaluate with {name} · {model}",
+  "jobs.evalMenuSinglePickHint": "Click the button to start evaluating",
   "jobs.evalMenuNoCurrent": "Not configured",
   // 批量评估 / 批量重试的多选工具 + 逐工具选模型菜单（已确认原型）。
   "jobs.evalMenuBatchAria": "Choose AI tools for this batch evaluation",
@@ -573,6 +579,11 @@ export const zh: Dict = {
   "jobs.evalMenuManage": "管理 AI 工具 →",
   "jobs.evalMenuGoConfig": "去配置页 →",
   "jobs.evalMenuPickHint": "点选即开始评估",
+  "jobs.evalMenuRemembered": "上次选择",
+  "jobs.evalMenuSingleNote": "每个工具可选自己的模型：当前设置默认沿用已保存模型，其他工具默认用各自默认模型；CodeBuddy 可选账号。上次选择会被记住，配置页的「当前使用」不会改变。",
+  "jobs.evalMenuApplySingle": "用 {name} 评估",
+  "jobs.evalMenuApplySingleModel": "用 {name} · {model} 评估",
+  "jobs.evalMenuSinglePickHint": "点按钮才开始评估",
   "jobs.evalMenuNoCurrent": "未配置",
   // 批量评估 / 批量重试的多选工具 + 逐工具选模型菜单（已确认原型）。
   "jobs.evalMenuBatchAria": "选择本次批量评估用的 AI 工具",

@@ -1719,12 +1719,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           const port = await ensureLivePort();
           const base = `http://127.0.0.1:${port}`;
-          const [cfgRes, clisRes] = await Promise.all([
+          const [cfgRes, clisRes, accRes] = await Promise.all([
             localFetch(`${base}/api/config`, { timeoutMs: 5000 }),
             localFetch(`${base}/api/clis`, { timeoutMs: 10000 }),
+            localFetch(`${base}/api/codebuddy-accounts`, { timeoutMs: 5000 }),
           ]);
           const cfg = await cfgRes.json().catch(() => ({}));
           const clisData = await clisRes.json().catch(() => ({}));
+          const accData = await accRes.json().catch(() => ({}));
           if (!clisRes.ok) {
             sendResponse({ ok: false, error: `工具列表读取失败（HTTP ${clisRes.status}）` });
             break;
@@ -1736,8 +1738,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               model: cfg && typeof cfg.model === "string" ? cfg.model : "",
             },
             clis: Array.isArray(clisData.clis) ? clisData.clis : [],
+            // CodeBuddy 多账号（只含展示信息）与上次选择记忆：单选 / 批量菜单都从这里取。
+            accounts: accRes.ok && Array.isArray(accData.accounts) ? accData.accounts : [],
+            activeAccountId:
+              accRes.ok && typeof accData.activeAccountId === "string" ? accData.activeAccountId : "default",
+            evalMemory: EVAL_MENU.cleanMemory(cfg && cfg.evalMemory),
             configUrl: `${base}/config#engine`,
           });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+        break;
+      }
+      case "remember-eval-memory": {
+        // 菜单「上次选择」记忆：增量写服务端 ~/.career-ops-web/config.json，
+        // Web 端与扩展共用同一份；失败不影响本次派发。
+        try {
+          const port = await ensureLivePort();
+          const base = `http://127.0.0.1:${port}`;
+          const res = await localFetch(`${base}/api/config`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ evalMemory: msg.memory || {} }),
+            timeoutMs: 5000,
+          });
+          sendResponse({ ok: !!res.ok });
         } catch (err) {
           sendResponse({ ok: false, error: (err && err.message) || String(err) });
         }
@@ -2062,16 +2087,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             cfgModel: cfg.model,
             cliId: msg.cliId,
             model: msg.model,
+            accountId: msg.accountId,
           });
           const cliId = engine.cliId;
           const model = engine.model;
+          const accountId = engine.accountId || "";
           if ((await probeEvalRoute(base)) === "run") {
-            await runSingleViaApi({ base, url, cliId, model, jdText, company, role, appliedDate, tabId });
+            await runSingleViaApi({ base, url, cliId, model, accountId, jdText, company, role, appliedDate, tabId });
             return;
           }
           // 回落路径逐字保留：老 exe / 老 dev 服务上这个按钮的行为与 ADR-0051 之前一致。
           try {
-            await runBatch([url], cliId, model, { jdText, company });
+            await runBatch([url], cliId, model, { jdText, company, accountId });
           } catch (err) {
             announce({ stage: "error", error: err.message });
             // The action popup auto-closes when the user clicks the page button, so
@@ -2915,7 +2942,10 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener((msg) => {
     if (!msg || msg.type !== "batch-evaluate") return;
-    runBatch(msg.urls, msg.cliId, msg.model).catch((err) => emit({ stage: "error", error: err.message }, port));
+    runBatch(msg.urls, msg.cliId, msg.model, {
+      engines: msg.engines,
+      accountId: msg.accountId,
+    }).catch((err) => emit({ stage: "error", error: err.message }, port));
   });
 });
 
@@ -2966,7 +2996,7 @@ async function probeEvalRoute(base) {
  * 对详情页而言这与批量路无差异：收尾靠 evaluated-updated 与 3s 轮询，失败靠
  * `single-eval-error`。popup 也只认它已有的 stage 形状（事件由纯函数折叠而来）。
  */
-async function runSingleViaApi({ base, url, cliId, model, jdText, company, role, appliedDate, tabId }) {
+async function runSingleViaApi({ base, url, cliId, model, accountId, jdText, company, role, appliedDate, tabId }) {
   announce({ stage: "start", total: 1, url });
   const failToTab = (message) => {
     announce({ stage: "error", error: message });
@@ -2989,6 +3019,7 @@ async function runSingleViaApi({ base, url, cliId, model, jdText, company, role,
         input: url,
         cliId,
         model: model || undefined,
+        accountId: accountId || undefined,
         // 内联 JD/雇主名/职位标题（详情页 DOM 提取）：登录墙站靠它绕开服务端抓取；
         // role 只用于任务卡标题，老服务不认这个字段也无碍。
         jdText: jdText || undefined,
@@ -3040,14 +3071,32 @@ async function runBatch(urls, cliId, model, opts) {
   const base = `http://127.0.0.1:${await ensureLivePort()}`;
 
   const cfg = await resolveEvalConfig(base);
-  // 与 single-evaluate 同口径：显式换工具时不继承配置页的 model。
-  const engine = EVAL_MENU.resolveDispatchEngine({
-    cfgCliId: cfg.cliId,
-    cfgModel: cfg.model,
-    cliId,
-    model,
-  });
-  const body = { urls, cliId: engine.cliId, model: engine.model };
+  // 弹窗批量菜单可以直接带多工具列表（engines）；旧调用只带单个 cliId/model 时仍走
+  // resolveDispatchEngine 折算，行为不变。显式换工具时不继承配置页的 model。
+  const rawEngines = opts && Array.isArray(opts.engines) ? opts.engines : [];
+  let body;
+  if (rawEngines.length > 0) {
+    const engines = rawEngines
+      .map((e) => EVAL_MENU.resolveDispatchEngine({
+        cfgCliId: "",
+        cfgModel: "",
+        cliId: e && e.cliId,
+        model: e && e.model,
+        accountId: e && e.accountId,
+      }))
+      .filter((e) => e.cliId);
+    body = { urls, engines };
+  } else {
+    const engine = EVAL_MENU.resolveDispatchEngine({
+      cfgCliId: cfg.cliId,
+      cfgModel: cfg.model,
+      cliId,
+      model,
+      accountId: opts && opts.accountId,
+    });
+    body = { urls, cliId: engine.cliId, model: engine.model };
+    if (engine.accountId) body.accountId = engine.accountId;
+  }
   // 内联 JD/雇主名(仅详情页单评估场景;多 URL 批评估不带)。
   if (opts && opts.jdText) body.jdText = opts.jdText;
   if (opts && opts.company) body.company = opts.company;

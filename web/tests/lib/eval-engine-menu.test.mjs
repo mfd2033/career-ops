@@ -146,6 +146,22 @@ test("每个评估入口都接上了分段按钮与可选工具菜单，并把�
   assert.match(inbox, /Array\.isArray\(choice\) \? \{ engines: choice \} : \(choice \?\? \{\}\)/, "收件箱候选池评分必须把工具选择透传给 startJob");
 });
 
+test("单选菜单：选工具后可展开模型与 CodeBuddy 账号下拉，底部按钮派发并记住本次选择", () => {
+  const src = flat(MENU);
+  assert.match(src, /export function useEvalEngineMenu\(kind\?: "single"\)/);
+  assert.match(src, /role="menuitemradio"/, "单选工具项必须是单选态");
+  assert.match(src, /buildSingleEnginePick\(\{/, "单选派发走 buildSingleEnginePick");
+  assert.match(src, /eval-single-model-\$\{cli\.id\}/, "单选菜单必须有逐工具模型下拉");
+  assert.match(src, /eval-single-account-\$\{cli\.id\}/, "CodeBuddy 单选菜单必须有账号下拉");
+  assert.match(src, /resolveRememberedModel\(/, "未手动改动时带出记住的模型");
+  assert.match(src, /resolveRememberedAccount\(/, "CodeBuddy 带出记住的账号");
+  assert.match(src, /t\("jobs\.evalMenuRemembered"\)/, "记住的工具行要标出上次选择");
+  assert.match(src, /t\("jobs\.evalMenuApplySingleModel"/, "底部按钮显示工具与模型");
+  assert.match(src, /JSON\.stringify\(\{ evalMemory: patch \}\)/, "派发时把本次选择写回服务端记忆");
+  assert.match(src, /fetch\("\/api\/config", \{ cache: "no-store" \}\)/, "打开菜单时读取共用记忆");
+  assert.match(src, /memoryPatchFromPicks\(picks\)/, "批量菜单派发时记住各工具模型与账号");
+});
+
 test("菜单文案中英成对", () => {
   const keys = [
     "jobs.evalMenuAria",

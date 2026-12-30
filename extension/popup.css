@@ -80,6 +80,37 @@ button.primary:disabled { background: #c9d3cf; cursor: not-allowed; }
 }
 .em-item:hover { background: var(--bg); }
 .em-item.current { border-color: rgba(0, 198, 141, .35); background: rgba(0, 198, 141, .08); }
+.em-row { border: 1px solid transparent; border-radius: 9px; }
+.em-row.sel { border-color: rgba(0, 198, 141, .38); background: rgba(0, 198, 141, .07); }
+.em-check {
+  width: 15px; height: 15px; flex: none; border-radius: 4px; border: 1.5px solid var(--line);
+  background: var(--card); display: inline-flex; align-items: center; justify-content: center; color: #fff;
+}
+.em-check svg { width: 10px; height: 10px; display: none; }
+.em-row.sel .em-check { border-color: var(--brand); background: var(--brand); }
+.em-row.sel .em-check svg { display: block; }
+.em-extra { display: flex; flex-direction: column; gap: 5px; padding: 0 8px 8px 31px; }
+.em-fl { display: flex; align-items: center; gap: 6px; }
+.em-fl label { flex: none; width: 26px; font-size: 10px; color: var(--muted); }
+.em-fl select {
+  flex: 1; min-width: 0; height: 26px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--card); font: inherit; font-size: 11px; padding: 0 6px; color: var(--ink);
+}
+.em-badge.remembered { background: var(--line); color: #4a4f58; }
+.em-dist { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.em-dist-head { font-size: 10px; color: var(--muted); margin: 0; }
+.em-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.em-chip {
+  display: inline-flex; max-width: 100%; align-items: baseline; gap: 3px; padding: 2px 6px;
+  border-radius: 999px; background: var(--bg); font-size: 10px; color: #4a4f58;
+}
+.em-chip b { color: var(--ink); font-weight: 600; }
+.em-chip-model {
+  max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, Consolas, monospace; font-size: 9px; color: var(--muted);
+}
+.em-chip-n { color: var(--brand-strong); font-weight: 700; }
+.em-apply { margin-top: 8px; }
 .em-item[disabled] { opacity: .55; cursor: not-allowed; }
 .em-item[disabled]:hover { background: none; }
 .em-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line); flex: none; }

@@ -1,10 +1,14 @@
 // eval-menu-pure.js — 评估工具菜单的纯逻辑层（web 菜单同口径）。
 //
-// 从 content script / background / popup 里剥出三件能脱离浏览器单测的判断：
-//   • isSelectableTool     —— 已安装且可用（usable !== false）才能点选；
-//   • splitInstalledTools  —— 把已安装工具拆成「当前设置」与「其他工具」两组；
-//   • resolveDispatchEngine—— 显式选其他工具时只用该工具的默认模型，绝不继承
-//                             配置页为「当前使用」保存的 model（跨引擎脏模型）。
+// 从 content script / background / popup 里剥出能脱离浏览器单测的判断：
+//   • isSelectableTool / splitInstalledTools —— 已安装且可用才能点选；当前设置单独取出；
+//   • resolveDispatchEngine —— 显式换工具时只用该工具选定的模型（没有就交给默认），绝不继承
+//                              配置页为「当前使用」保存的 model（跨引擎脏模型）；CodeBuddy 透传账号；
+//   • modelSelectChoices / effectiveEngineModel —— 单选、批量菜单里的模型下拉项；
+//   • resolveRememberedModel / resolveRememberedAccount —— 上次选择的模型 / 账号是否仍有效；
+//   • buildSingleEnginePick / buildBatchEnginePicks —— 把菜单状态折成派发参数；
+//   • distributeCounts / engineSlots —— 批量按顺序轮流分配预览；
+//   • memoryPatchFromPick / memoryPatchFromPicks —— 折成写入服务端记忆的补丁。
 //
 // content script / popup 以经典脚本加载，经 self.__careerOpsEvalMenuPure 取用；
 // background.js 经 importScripts 引入；node 单测以 module.exports 守卫直接 import。
@@ -38,10 +42,38 @@
     return { current: current, others: others };
   }
 
+  function cleanId(v) {
+    if (typeof v !== "string") return "";
+    var s = v.trim();
+    if (!s || s.length > 200 || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/.test(s)) return "";
+    return s;
+  }
+
+  function cleanMemory(raw) {
+    var src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    var out = { models: {} };
+    var cliId = cleanId(src.cliId);
+    if (cliId) out.cliId = cliId;
+    var models = src.models && typeof src.models === "object" && !Array.isArray(src.models) ? src.models : {};
+    var count = 0;
+    Object.keys(models).forEach(function (key) {
+      if (count >= 64) return;
+      var cli = cleanId(key);
+      var model = cleanId(models[key]);
+      if (!cli || !model) return;
+      out.models[cli] = model;
+      count += 1;
+    });
+    var account = cleanId(src.codebuddyAccountId);
+    if (account) out.codebuddyAccountId = account;
+    return out;
+  }
+
   /**
    * 本次派发实际使用的引擎。
    * 未显式指定 cliId（或显式指定的就是配置页当前工具）→ 沿用配置页的 cliId + model；
-   * 显式指定其他工具 → 用该工具自己的默认模型（model 为空时不回填 cfg.model）。
+   * 显式指定其他工具 → 用显式模型或空（交给该工具的默认模型），不回填 cfg.model。
+   * accountId 仅 CodeBuddy 透传（未指定 = 跟随后端登记的当前账号）。
    */
   function resolveDispatchEngine(opts) {
     var o = opts || {};
@@ -49,17 +81,167 @@
     var cfgModel = typeof o.cfgModel === "string" && o.cfgModel ? o.cfgModel : null;
     var picked = typeof o.cliId === "string" ? o.cliId : "";
     var explicitModel = typeof o.model === "string" && o.model ? o.model : null;
+    var explicitAccount = typeof o.accountId === "string" && o.accountId ? o.accountId : "";
     var effectiveCliId = picked || cfgCliId;
-    if (picked && picked !== cfgCliId) {
-      return { cliId: effectiveCliId, model: explicitModel };
+    var model = picked && picked !== cfgCliId ? explicitModel : explicitModel || cfgModel;
+    var out = { cliId: effectiveCliId, model: model };
+    if (effectiveCliId === "codebuddy" && explicitAccount) out.accountId = explicitAccount;
+    return out;
+  }
+
+  /** 某个工具的模型下拉项（同 web modelSelectChoices）：第一项恒为「沿用/默认」档。 */
+  function modelSelectChoices(cli, isCurrent, savedModel) {
+    var saved = typeof savedModel === "string" ? savedModel : "";
+    var options = cli && cli.model && Array.isArray(cli.model.options) ? cli.model.options : [];
+    var list = options
+      .filter(function (o) {
+        return o && typeof o.id === "string" && o.id;
+      })
+      .map(function (o) {
+        return { id: o.id, labelKind: "option", label: o.label || o.id };
+      });
+    if (isCurrent) {
+      var rest = saved
+        ? list.filter(function (o) {
+            return o.id !== saved;
+          })
+        : list;
+      return [{ id: saved, labelKind: "keep", model: saved }].concat(rest);
     }
-    return { cliId: effectiveCliId, model: explicitModel || cfgModel };
+    return [{ id: "", labelKind: "default", model: (cli && cli.model && cli.model.default) || "" }].concat(list);
+  }
+
+  /** 该工具最终会用的模型（分配预览 / 按钮文案用）。 */
+  function effectiveEngineModel(cli, isCurrent, savedModel, pickedModel) {
+    var picked = typeof pickedModel === "string" ? pickedModel : "";
+    if (isCurrent) return picked || (typeof savedModel === "string" ? savedModel : "");
+    return picked || (cli && cli.model && cli.model.default) || "";
+  }
+
+  function resolveRememberedModel(cli, isCurrent, savedModel, rememberedModel) {
+    var saved = typeof savedModel === "string" ? savedModel : "";
+    var remembered = cleanId(rememberedModel);
+    var options = cli && cli.model && Array.isArray(cli.model.options) ? cli.model.options : [];
+    var known = options.some(function (o) {
+      return o && o.id === remembered;
+    });
+    if (remembered && (known || (isCurrent && remembered === saved))) return remembered;
+    return isCurrent ? saved : "";
+  }
+
+  function resolveRememberedAccount(accounts, rememberedAccountId) {
+    var id = cleanId(rememberedAccountId);
+    if (!id) return "";
+    var list = Array.isArray(accounts) ? accounts : [];
+    var hit = list.find(function (a) {
+      return a && a.id === id;
+    });
+    return hit && hit.hasAuth !== false ? id : "";
+  }
+
+  /** 单选菜单的派发参数：当前工具且模型 / 账号都没改时 null（走配置页默认）。 */
+  function buildSingleEnginePick(p) {
+    var src = p || {};
+    var cliId = cleanId(src.selectedCliId);
+    if (!cliId) return null;
+    var model = cleanId(src.pickedModel);
+    var accountId = cliId === "codebuddy" ? cleanId(src.accountId) : "";
+    var isCurrent = !!src.currentCliId && cliId === src.currentCliId;
+    var saved = typeof src.currentModel === "string" ? src.currentModel : "";
+    if (isCurrent && (!model || model === saved) && !accountId) return null;
+    var out = { cliId: cliId };
+    if (model) out.model = model;
+    if (accountId) out.accountId = accountId;
+    return out;
+  }
+
+  /** 批量菜单的勾选状态折成有序引擎列表（同 web buildBatchEnginePicks）。 */
+  function buildBatchEnginePicks(split, checkedIds, models, savedModel, accounts) {
+    var checked = checkedIds instanceof Set ? checkedIds : new Set(Array.isArray(checkedIds) ? checkedIds : []);
+    var picks = [];
+    var rows = []
+      .concat(split && split.current ? [split.current] : [])
+      .concat((split && split.others) || []);
+    rows.forEach(function (cli) {
+      if (!cli || !cli.id || !checked.has(cli.id) || !isSelectableTool(cli)) return;
+      var isCurrent = !!(split && split.current && split.current.id === cli.id);
+      var picked = models && typeof models[cli.id] === "string" ? models[cli.id] : "";
+      var model = isCurrent
+        ? picked || (typeof savedModel === "string" ? savedModel : "")
+        : picked;
+      var acct = accounts && typeof accounts[cli.id] === "string" ? accounts[cli.id] : "";
+      var pick = { cliId: cli.id };
+      if (model) pick.model = model;
+      if (acct) pick.accountId = acct;
+      picks.push(pick);
+    });
+    return picks;
+  }
+
+  function distributeCounts(total, engines, offset) {
+    var list = Array.isArray(engines) ? engines : [];
+    if (!list.length) return [];
+    var counts = list.map(function () {
+      return 0;
+    });
+    var m = Math.max(0, Math.trunc(total) || 0);
+    var base = Math.trunc(offset) || 0;
+    for (var i = 0; i < m; i++) counts[(((base + i) % list.length) + list.length) % list.length] += 1;
+    return counts;
+  }
+
+  function engineSlots(total, engines) {
+    var list = Array.isArray(engines) ? engines : [];
+    var slots = list.map(function () {
+      return [];
+    });
+    if (!list.length) return slots;
+    var m = Math.max(0, Math.trunc(total) || 0);
+    for (var i = 0; i < m; i++) slots[i % list.length].push(i + 1);
+    return slots;
+  }
+
+  function memoryPatchFromPick(pick) {
+    var cliId = cleanId(pick && pick.cliId);
+    if (!cliId) return { models: {} };
+    var model = cleanId(pick && pick.model);
+    var accountId = cliId === "codebuddy" ? cleanId(pick && pick.accountId) : "";
+    var out = { cliId: cliId, models: {} };
+    // 空串表示清除该工具记住的模型 / 账号（用户这次选了默认模型 / 跟随当前账号）。
+    out.models[cliId] = model;
+    if (cliId === "codebuddy") out.codebuddyAccountId = accountId;
+    return out;
+  }
+
+  function memoryPatchFromPicks(picks) {
+    var models = {};
+    var codebuddyAccountId = null;
+    (Array.isArray(picks) ? picks : []).forEach(function (pick) {
+      var cliId = cleanId(pick && pick.cliId);
+      if (!cliId) return;
+      models[cliId] = cleanId(pick && pick.model);
+      if (cliId === "codebuddy") codebuddyAccountId = cleanId(pick && pick.accountId);
+    });
+    var out = { models: models };
+    if (codebuddyAccountId !== null) out.codebuddyAccountId = codebuddyAccountId;
+    return out;
   }
 
   var api = {
     isSelectableTool: isSelectableTool,
     splitInstalledTools: splitInstalledTools,
+    cleanMemory: cleanMemory,
     resolveDispatchEngine: resolveDispatchEngine,
+    modelSelectChoices: modelSelectChoices,
+    effectiveEngineModel: effectiveEngineModel,
+    resolveRememberedModel: resolveRememberedModel,
+    resolveRememberedAccount: resolveRememberedAccount,
+    buildSingleEnginePick: buildSingleEnginePick,
+    buildBatchEnginePicks: buildBatchEnginePicks,
+    distributeCounts: distributeCounts,
+    engineSlots: engineSlots,
+    memoryPatchFromPick: memoryPatchFromPick,
+    memoryPatchFromPicks: memoryPatchFromPicks,
   };
 
   if (typeof self !== "undefined" && self && !self.__careerOpsEvalMenuPure) {

@@ -32,6 +32,9 @@ let toolsData = null; // get-eval-tools 的最近一次结果（仅用于说明�
 let toolsReq = 0;
 let menuOpen = false;
 let menuState = { status: "idle" };
+let menuChecked = [];
+let menuModels = {};
+let menuAccounts = {};
 
 function msg(type, payload) {
   return new Promise((resolve) => {
@@ -148,9 +151,9 @@ function paintToolNote() {
     const strong = document.createElement("strong");
     strong.textContent = currentToolName(toolsData);
     evalToolNote.appendChild(strong);
-    evalToolNote.appendChild(document.createTextNode("；点 ▾ 可临时换一个工具。"));
+    evalToolNote.appendChild(document.createTextNode("；点 ▾ 可选工具、模型和账号（可多选）。"));
   } else {
-    evalToolNote.textContent = "默认用配置页「当前使用」；点 ▾ 可临时换一个工具。";
+    evalToolNote.textContent = "默认用配置页「当前使用」；点 ▾ 可选工具、模型和账号（可多选）。";
   }
 }
 
@@ -187,6 +190,9 @@ function openMenu() {
   }
   menuOpen = true;
   evaluateMenuBtn.setAttribute("aria-expanded", "true");
+  menuChecked = [];
+  menuModels = {};
+  menuAccounts = {};
   menuState = { status: "loading" };
   renderMenu();
   // 每次点开 ▾ 都重新读一次（与 web 菜单同口径；服务端 /api/clis 自身有缓存）。
@@ -233,76 +239,214 @@ function renderMenu() {
   if (state.status === "ready") {
     const data = state.data || {};
     const cur = data.current || {};
+    const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+    const activeAccountId = data.activeAccountId || "default";
+    const memory = EVAL_MENU ? EVAL_MENU.cleanMemory(data.evalMemory) : { models: {} };
     const split = EVAL_MENU
       ? EVAL_MENU.splitInstalledTools(data.clis, cur.cliId)
       : { current: null, others: [] };
-    const name = currentToolName(data);
-    evalMenuEl.appendChild(emEl("p", "em-title", "本次评估用哪个 AI 工具？"));
-    const sub = emEl("p", "em-sub");
-    sub.appendChild(document.createTextNode("不选就用配置页的「当前使用」："));
-    const strong = document.createElement("strong");
-    strong.textContent = name;
-    sub.appendChild(strong);
+    const rows = [];
+    if (cur.cliId) rows.push({ cli: split.current || { id: cur.cliId }, isCurrent: true });
+    (split.others || []).forEach((cli) => rows.push({ cli, isCurrent: false }));
+    evalMenuEl.appendChild(emEl("p", "em-title", "本次批量评估用哪些 AI 工具？"));
+    const sub = emEl("p", "em-sub", "可多选，任务会平均分给选中的工具；不选其他工具时直接用当前设置。");
     evalMenuEl.appendChild(sub);
-    const list = emEl("div", "em-list");
-    const curRow = cur.cliId ? split.current || { id: cur.cliId } : null;
-    if (curRow) {
-      const btn = emEl("button", "em-item current");
-      btn.type = "button";
-      btn.setAttribute("role", "menuitem");
-      btn.appendChild(emEl("span", "em-dot"));
-      const body = emEl("span", "em-body");
-      const nm = emEl("span", "em-name");
-      nm.appendChild(document.createTextNode(curRow.name || curRow.id));
-      if (curRow.version) nm.appendChild(emEl("span", "em-ver", fmtVersion(curRow.version)));
-      body.appendChild(nm);
-      body.appendChild(emEl("span", "em-desc", cur.model ? `沿用已保存模型：${cur.model}` : "沿用已保存的模型设置"));
-      btn.appendChild(body);
-      btn.appendChild(emEl("span", "em-badge current", "当前设置"));
-      btn.addEventListener("click", () => {
-        closeMenu();
-        startBatch(selectedUrls, null);
-      });
-      list.appendChild(btn);
+    if (!rows.length) {
+      evalMenuEl.appendChild(emEl("div", "em-alert", "这台电脑上还没有检测到可用的 AI 工具"));
+      const foot = emEl("div", "em-foot");
+      const go = emEl("button", "em-link", "去配置页 →");
+      go.type = "button";
+      go.addEventListener("click", openConfig);
+      foot.appendChild(go);
+      evalMenuEl.appendChild(foot);
+      return;
     }
-    split.others.forEach((cli) => {
-      const selectable = EVAL_MENU ? EVAL_MENU.isSelectableTool(cli) : true;
+    const accountLabel = (a) => {
+      const base = a.isDefault ? "默认账号" : a.alias || a.id;
+      return a.nickname ? `${base} · ${a.nickname}` : base;
+    };
+    const activeAcc = accounts.find((a) => a && a.id === activeAccountId);
+    const activeAccLabel = activeAcc ? accountLabel(activeAcc) : "默认账号";
+    const effectiveModels = {};
+    const effectiveAccounts = {};
+    rows.forEach((row) => {
+      const cli = row.cli;
+      effectiveModels[cli.id] = Object.prototype.hasOwnProperty.call(menuModels, cli.id)
+        ? menuModels[cli.id]
+        : EVAL_MENU.resolveRememberedModel(cli, row.isCurrent, cur.model, memory.models && memory.models[cli.id]);
+      effectiveAccounts[cli.id] =
+        cli.id === "codebuddy"
+          ? Object.prototype.hasOwnProperty.call(menuAccounts, cli.id)
+            ? menuAccounts[cli.id]
+            : EVAL_MENU.resolveRememberedAccount(accounts, memory.codebuddyAccountId)
+          : "";
+    });
+    const picks = EVAL_MENU
+      ? EVAL_MENU.buildBatchEnginePicks(split, menuChecked, effectiveModels, cur.model, effectiveAccounts)
+      : [];
+    const list = emEl("div", "em-list");
+    rows.forEach((row) => {
+      const cli = row.cli;
+      const isCurrent = row.isCurrent;
+      const selectable = isCurrent || EVAL_MENU.isSelectableTool(cli);
+      const selected = selectable && menuChecked.indexOf(cli.id) >= 0;
+      const wrap = emEl("div", "em-row" + (selected ? " sel" : ""));
       const btn = emEl("button", "em-item");
       btn.type = "button";
-      btn.setAttribute("role", "menuitem");
+      btn.setAttribute("role", "menuitemcheckbox");
+      btn.setAttribute("aria-checked", selected ? "true" : "false");
       if (!selectable) {
         btn.disabled = true;
         btn.setAttribute("aria-disabled", "true");
       }
-      btn.appendChild(emEl("span", "em-dot"));
+      const check = emEl("span", "em-check");
+      check.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+      btn.appendChild(check);
       const body = emEl("span", "em-body");
       const nm = emEl("span", "em-name");
       nm.appendChild(document.createTextNode(cli.name || cli.id));
       if (cli.version) nm.appendChild(emEl("span", "em-ver", fmtVersion(cli.version)));
       body.appendChild(nm);
-      body.appendChild(
-        emEl("span", "em-desc", selectable ? "使用该工具默认模型" : "已安装，但 --version 无输出，暂时不可用"),
-      );
+      const note = isCurrent
+        ? cur.model
+          ? `沿用已保存模型：${cur.model}`
+          : "沿用已保存的模型设置"
+        : selectable
+          ? cli.model && cli.model.default
+            ? `默认模型：${cli.model.default}`
+            : "使用该工具默认模型"
+          : "已安装，但 --version 无输出，暂时不可用";
+      body.appendChild(emEl("span", "em-desc", note));
       btn.appendChild(body);
+      if (isCurrent) btn.appendChild(emEl("span", "em-badge current", "当前设置"));
+      if (memory.cliId === cli.id && !isCurrent) btn.appendChild(emEl("span", "em-badge remembered", "上次选择"));
       if (!selectable) btn.appendChild(emEl("span", "em-badge unusable", "不可用"));
       if (selectable) {
         btn.addEventListener("click", () => {
-          closeMenu();
-          startBatch(selectedUrls, { cliId: cli.id });
+          menuChecked = selected ? menuChecked.filter((x) => x !== cli.id) : menuChecked.concat([cli.id]);
+          renderMenu();
         });
       }
-      list.appendChild(btn);
+      wrap.appendChild(btn);
+      if (selected) {
+        const extra = emEl("div", "em-extra");
+        const choices = EVAL_MENU.modelSelectChoices(cli, isCurrent, cur.model);
+        if (choices.length) {
+          const line = emEl("div", "em-fl");
+          line.appendChild(emEl("label", null, "模型"));
+          const sel = document.createElement("select");
+          choices.forEach((o) => {
+            const opt = document.createElement("option");
+            opt.value = o.id;
+            opt.textContent =
+              o.labelKind === "keep"
+                ? o.model
+                  ? `沿用已保存模型：${o.model}`
+                  : "沿用已保存的模型设置"
+                : o.labelKind === "default"
+                  ? `默认模型（${o.model || "自动"}）`
+                  : o.label;
+            sel.appendChild(opt);
+          });
+          sel.value = effectiveModels[cli.id] || "";
+          sel.addEventListener("change", () => {
+            menuModels[cli.id] = sel.value;
+            renderMenu();
+          });
+          line.appendChild(sel);
+          extra.appendChild(line);
+        }
+        if (cli.id === "codebuddy" && accounts.length) {
+          const line = emEl("div", "em-fl");
+          line.appendChild(emEl("label", null, "账号"));
+          const sel = document.createElement("select");
+          const follow = document.createElement("option");
+          follow.value = "";
+          follow.textContent = `跟随当前账号（${activeAccLabel}）`;
+          sel.appendChild(follow);
+          accounts.forEach((a) => {
+            const opt = document.createElement("option");
+            opt.value = a.id;
+            opt.textContent = accountLabel(a) + (a.hasAuth === false ? " · 未登录" : "");
+            sel.appendChild(opt);
+          });
+          sel.value = effectiveAccounts[cli.id] || "";
+          sel.addEventListener("change", () => {
+            menuAccounts[cli.id] = sel.value;
+            renderMenu();
+          });
+          line.appendChild(sel);
+          extra.appendChild(line);
+        }
+        wrap.appendChild(extra);
+      }
+      list.appendChild(wrap);
     });
     evalMenuEl.appendChild(list);
+
+    const total = selectedUrls.length;
+    const counts = picks.length ? EVAL_MENU.distributeCounts(total, picks) : [];
+    const dist = emEl("div", "em-dist");
+    dist.appendChild(
+      emEl(
+        "p",
+        "em-dist-head",
+        picks.length === 0
+          ? "分配预览：未选择工具"
+          : picks.length === 1
+            ? `分配预览：全部 ${total} 项交给 1 个工具`
+            : `分配预览：${total} 项平均分给 ${picks.length} 个工具`,
+      ),
+    );
+    if (picks.length) {
+      const chips = emEl("div", "em-chips");
+      picks.forEach((p, i) => {
+        const row = rows.find((r) => r.cli.id === p.cliId);
+        const name = (row && row.cli.name) || p.cliId;
+        const model = EVAL_MENU.effectiveEngineModel(
+          row && row.cli,
+          row && row.isCurrent,
+          cur.model,
+          effectiveModels[p.cliId],
+        );
+        const chip = emEl("span", "em-chip");
+        chip.appendChild(emEl("b", null, name));
+        if (model) chip.appendChild(emEl("span", "em-chip-model", model));
+        chip.appendChild(emEl("span", "em-chip-n", String(counts[i] || 0)));
+        chip.appendChild(document.createTextNode(" 项"));
+        chips.appendChild(chip);
+      });
+      dist.appendChild(chips);
+    }
+    evalMenuEl.appendChild(dist);
+
+    const apply = emEl(
+      "button",
+      "primary em-apply",
+      picks.length === 0
+        ? "请选择 AI 工具"
+        : picks.length === 1
+          ? `用 ${(rows.find((r) => r.cli.id === picks[0].cliId) || {}).cli?.name || picks[0].cliId} 评估 ${total} 项`
+          : `用 ${picks.length} 个工具评估 ${total} 项`,
+    );
+    apply.type = "button";
+    apply.disabled = picks.length === 0;
+    apply.addEventListener("click", () => {
+      if (!picks.length) return;
+      msg("remember-eval-memory", { memory: EVAL_MENU.memoryPatchFromPicks(picks) });
+      startBatch(selectedUrls, picks);
+    });
+    evalMenuEl.appendChild(apply);
+
     evalMenuEl.appendChild(
-      emEl("p", "em-note", "切到其他工具时使用它的默认模型；配置页的「当前使用」和已保存的模型都不会改变。"),
+      emEl("p", "em-note", "每个工具可选自己的模型；CodeBuddy 可选账号。上次选择会被记住，配置页的「当前使用」不会改变。"),
     );
     const foot = emEl("div", "em-foot");
     const manage = emEl("button", "em-link", "管理 AI 工具 →");
     manage.type = "button";
     manage.addEventListener("click", openConfig);
     foot.appendChild(manage);
-    foot.appendChild(emEl("span", "em-hint", "点选即开始评估"));
+    foot.appendChild(emEl("span", "em-hint", "点按钮才开始评估"));
     evalMenuEl.appendChild(foot);
     return;
   }
@@ -338,8 +482,8 @@ function renderMenu() {
     evalMenuEl.appendChild(foot);
     return;
   }
-  evalMenuEl.appendChild(emEl("p", "em-title", "本次评估用哪个 AI 工具？"));
-  evalMenuEl.appendChild(emEl("p", "em-sub", "不选就用配置页「当前使用」的 AI 工具。"));
+  evalMenuEl.appendChild(emEl("p", "em-title", "本次批量评估用哪些 AI 工具？"));
+  evalMenuEl.appendChild(emEl("p", "em-sub", "正在读取这台电脑上已安装的 AI 工具…"));
   const list = emEl("div", "em-list");
   for (let i = 0; i < 3; i++) {
     const sk = emEl("div", "em-skel");
@@ -354,7 +498,6 @@ function renderMenu() {
     list.appendChild(sk);
   }
   evalMenuEl.appendChild(list);
-  evalMenuEl.appendChild(emEl("p", "em-note", "正在读取这台电脑上已安装的 AI 工具…"));
 }
 
 function renderItem(url) {
@@ -405,8 +548,14 @@ function startBatch(urls, choice) {
   worker.onMessage.addListener(handleEvalEvent);
   worker.onDisconnect.addListener(() => worker = null);
   const payload = { type: "batch-evaluate", urls };
-  if (choice && choice.cliId) payload.cliId = choice.cliId;
-  if (choice && choice.model) payload.model = choice.model;
+  // 批量菜单选出的多工具引擎列表；旧调用传单个工具对象时保持原字段。
+  if (Array.isArray(choice) && choice.length) {
+    payload.engines = choice;
+  } else if (choice && choice.cliId) {
+    payload.cliId = choice.cliId;
+    if (choice.model) payload.model = choice.model;
+    if (choice.accountId) payload.accountId = choice.accountId;
+  }
   worker.postMessage(payload);
   renderAll();
   refreshSummary();
