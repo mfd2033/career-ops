@@ -3,19 +3,23 @@
 import { useEffect, useMemo } from "react";
 import { X } from "lucide-react";
 import qrcode from "qrcode-generator";
+import { chatQrContentForUrl } from "@/lib/followup-chat.mjs";
 import type { CadenceEntry } from "@/lib/followups";
 import { useI18n } from "@/lib/i18n/context";
 
-// 前程无忧聊天只在手机 App 上：💬 入口在这里弹二维码，用 App 扫码打开职位页再聊。
+// 前程无忧聊天只在手机 App 上：💬 入口在这里弹二维码，用 App 扫码打开该职位再聊。
+// 二维码内容用 51job 官方「来 App 与 HR 沟通」同款深链（app.51job.com + qiancheng://），
+// 不能直接编码职位网页链接——51job App 的扫一扫不认，会报「二维码错误」。
 // 二维码在浏览器本地生成（qrcode-generator），不把职位链接发给任何第三方。
 export function QrChatDialog({ entry, onClose }: { entry: CadenceEntry; onClose: () => void }) {
   const { t } = useI18n();
   const url = entry.postingUrl ?? "";
+  const qrContent = useMemo(() => (url ? chatQrContentForUrl(url) : ""), [url]);
   const qrSrc = useMemo(() => {
-    if (!url) return "";
+    if (!qrContent) return "";
     try {
       const qr = qrcode(0, "M");
-      qr.addData(url);
+      qr.addData(qrContent);
       qr.make();
       // SVG 走 data URL：矢量缩放到 196px 仍然边缘锐利，模块宽度均匀，比 GIF 放大利于扫码。
       const svg = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
@@ -23,7 +27,7 @@ export function QrChatDialog({ entry, onClose }: { entry: CadenceEntry; onClose:
     } catch {
       return "";
     }
-  }, [url]);
+  }, [qrContent]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

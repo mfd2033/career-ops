@@ -41,3 +41,36 @@ export function chatJumpForUrl(url) {
   if (!platform || !CHAT_ENTRY_MODES[platform]) return null;
   return { id: platform, mode: CHAT_ENTRY_MODES[platform] };
 }
+
+/** 从前程无忧职位链接里取职位编号：路径 `/all/<id>.html` 或查询参数 `jobId=<id>`。 */
+function fiftyOneJobId(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const fromQuery = parsed.searchParams.get("jobId") || parsed.searchParams.get("jobid");
+  if (fromQuery && /^\d+$/.test(fromQuery)) return fromQuery;
+  const fromPath = parsed.pathname.match(/\/(\d{5,})\.html?$/i);
+  return fromPath ? fromPath[1] : null;
+}
+
+/**
+ * 前程无忧 App 扫码打开的官方深链（就是 51job 自己「来 App 与 HR 沟通」二维码的内容）。
+ * 见 we.51job.com 职位页 HrCommunicate：不允许微信聊时二维码编码 `hrInfo.jobScheme`，
+ * 由 cupid.51job.com/open/noauth/hr/card 返回：
+ *   https://app.51job.com/?c=pc_myjobhr_app&deeplink=qiancheng%3A%2F%2Fhome%2Fshow_job_info%3Fjobid%3D<jobId>
+ * 51job App 的「扫一扫」不认普通职位网页链接（扫了报「二维码错误」），只认这种自家深链。
+ *
+ * @param {string} url 职位链接
+ * @returns {string} 二维码内容；取不到职位编号时退回职位链接本身
+ */
+export function chatQrContentForUrl(url) {
+  const jump = chatJumpForUrl(url);
+  if (!jump || jump.mode !== "qr") return "";
+  const jobId = fiftyOneJobId(url);
+  if (!jobId) return url;
+  const deeplink = `qiancheng://home/show_job_info?jobid=${jobId}`;
+  return `https://app.51job.com/?c=pc_myjobhr_app&deeplink=${encodeURIComponent(deeplink)}`;
+}
