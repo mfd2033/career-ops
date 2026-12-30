@@ -10,6 +10,7 @@ import { after } from "next/server";
 import { resolveCli, dropCrossEngineModel } from "@/lib/clis";
 import { cliDisplayName } from "@/lib/cli-labels.mjs";
 import { resolveWorkerInvocation } from "@/lib/worker-invocation.mjs";
+import { codebuddyAccountEnv, hasCodebuddyAccount, resolveCodebuddyAccountId } from "@/lib/codebuddy-accounts.mjs";
 import { accumulateTokens, authExpiredHint, usageLimitHint, blacklistGateLedgerFields, checkupArtifactRowCount, checkupArtifactTodayForTracker, classifyFatalStderr, fatalStopMessage, makeCheckupHtmlProbe, detectBlacklistGate, failureEvidence, failureLedgerMsg, isFatalGenericStderr, persistRunOutcome, PERSISTENCE_GATED_KINDS, RUN_SILENCE_MS, silenceStopMessage, withModelFlag } from "@/lib/run-cli-support.mjs";
 import { spawnHeadlessCli, terminateCli } from "@/lib/spawn-cli.mjs";
 import { careerOpsRoot, readMemory, findReportFile, readInbox, readScanDates, findCheckupTarget, readApplications, rootScript, readMarketModesDir, listMarketModes, type InboxJob } from "@/lib/career-ops";
@@ -135,13 +136,20 @@ export const maxDuration = 800; // a real oferta evaluation / pdf-mode CV tailor
 // through POST /api/run/cancel (the worker card's X button).
 
 export async function POST(req: Request) {
-  let body: { kind?: string; input?: string; cliId?: string; model?: string; jdText?: string; company?: string; role?: string };
+  let body: { kind?: string; input?: string; cliId?: string; model?: string; jdText?: string; company?: string; role?: string; accountId?: string };
   try {
     body = await req.json();
   } catch {
     return new Response(JSON.stringify({ error: "bad json" }), { status: 400 });
   }
-  const { kind = "evaluate", input, cliId, model } = body;
+  const { kind = "evaluate", input, cliId, model, accountId } = body;
+  // CodeBuddy 多账号：可选 accountId（缺省 = default，用真实 USERPROFILE，行为不变）。
+  if (cliId === "codebuddy" && accountId && !hasCodebuddyAccount(accountId, careerOpsRoot())) {
+    return new Response(JSON.stringify({ error: `Unknown CodeBuddy account '${accountId}'` }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
   // ADR-0051: the browser extension hands over the posting text it read out of
   // the logged-in page's DOM (the Chinese boards wall off server-side fetching).
   // Clamped HERE at the edge — the extension already trims to this budget, but it
@@ -403,6 +411,7 @@ export async function POST(req: Request) {
         input,
         cliId,
         model: knownModel,
+        accountId,
         spec,
         binPath,
         recordEnd,
@@ -483,6 +492,7 @@ async function runPipeline({
   input,
   cliId,
   model,
+  accountId,
   spec,
   binPath,
   recordEnd,
@@ -501,6 +511,8 @@ async function runPipeline({
   input: string;
   cliId: string;
   model?: string;
+  /** CodeBuddy 多账号：登记账号 id（缺省/default 用真实 USERPROFILE）。 */
+  accountId?: string;
   spec: import("@/lib/clis").CliSpec;
   binPath: string;
   /** 「查看 CLI 会话」的会话 id holder：init 帧解析时写入（claude/qoder-cn），
@@ -665,7 +677,18 @@ async function runPipeline({
   // 把 /api/events 的帧接到接管卡片上，否则单任务永远只显示「处理中」占位。
   // 池卡片的标题就是要显示在列表上的那行字：能带出「公司 · 岗位」就带（扩展发起的
   // 单次评估没有本地卡，快照之外没有别的标题来源），拼不出仍回退 URL（poolTitle）。
-  const poolHandle = acquire({ url: input, title: poolTitle, source: "run", cliId, model: model || undefined, runId, kind, reportNum: reservedReportNum });
+  const poolHandle = acquire({
+    url: input,
+    title: poolTitle,
+    source: "run",
+    cliId,
+    model: model || undefined,
+    // 同账号串行：codebuddy 按有效账号分桶（每桶 1 个），其余引擎忽略。
+    accountId: resolveCodebuddyAccountId(cliId, accountId, careerOpsRoot()) || undefined,
+    runId,
+    kind,
+    reportNum: reservedReportNum,
+  });
 
   // Spawned/guarded only AFTER the pool grants a slot. `child`/`writeToken` are
   // outer lets so cancel() can reach them whether the run is queued
@@ -1026,7 +1049,9 @@ async function runPipeline({
       // Codex's `exec` blocks reading stdin, hangs until the kill timer, then
       // reports a generic auth-flavoured error (#1973 fixed it via an inline
       // stdio:["ignore",…], generalized into spawnHeadlessCli).
-      child = spawnHeadlessCli(binPath, dispatchArgs, { cwd: careerOpsRoot(), env: process.env });
+      // CodeBuddy 多账号：非 default 账号把 USERPROFILE/HOME 指到该账号的独立 home
+      // （CLI 的 auth 由 os.homedir() 派生，见 codebuddy-accounts.mjs）；其它引擎/账号返回 {}。
+      child = spawnHeadlessCli(binPath, dispatchArgs, { cwd: careerOpsRoot(), env: { ...process.env, ...codebuddyAccountEnv(cliId, accountId, careerOpsRoot()) } });
       // 子进程真的不在了的信号：'close'（stdio 全关，不可能再写文件——替换路径等的
       // 就是它）与 'error'（spawn 失败，进程从未存在）。体检把它交给在跑登记表当等死
       // 信号（ADR-0033 决议 6）；childClosed 同时供 clearCheckupLiveOnce 区分

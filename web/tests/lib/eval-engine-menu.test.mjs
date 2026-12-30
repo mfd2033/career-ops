@@ -71,17 +71,36 @@ test("菜单打开时读取当前引擎与本机工具，只渲染已安装项�
   assert.match(MENU, /createPortal\(/, "菜单 portal 到 body，避免卡片 transform 影响 fixed 定位");
 });
 
+test("菜单直接使用配置页缓存的 AI 工具，不每次打开都请求 /api/clis", () => {
+  assert.match(MENU, /import \{ readClisCache, writeClisCache \} from "@\/lib\/clis-cache\.mjs"/);
+  const from = MENU.indexOf("const load = useCallback(");
+  assert.ok(from >= 0, "load 不见了");
+  const block = flat(MENU.slice(from, from + 1800));
+  assert.match(block, /const cached = readClisCache\(\)/, "打开菜单应先读配置页写下的浏览器缓存");
+  assert.match(
+    block,
+    /cached \? Promise\.resolve\(cached\.clis as CliRow\[\]\) : fetchClisAndCache\(\)/,
+    "有缓存时直接用，不再发 /api/clis",
+  );
+  // 只有缓存缺失/过期时才真的检测，且结果写回同一份缓存，下次打开不再重复请求。
+  const fallbackAt = MENU.indexOf("async function fetchClisAndCache");
+  assert.ok(fallbackAt >= 0, "缓存未命中时的兜底检测不见了");
+  const fallback = flat(MENU.slice(fallbackAt, fallbackAt + 500));
+  assert.match(fallback, /fetch\("\/api\/clis"/, "缓存未命中时必须回落到 /api/clis");
+  assert.match(fallback, /writeClisCache\(list\)/, "检测结果必须写回配置页同一份缓存");
+});
+
 test("job-store：显式覆盖只影响这一次派发，未传覆盖值时仍走共享解析", () => {
   assert.match(
     JOB_STORE,
-    /type StartOpts = \{[^}]*cliId\?: string; model\?: string; engines\?: EvalEnginePick\[\] \};/,
+    /type StartOpts = \{[^}]*cliId\?: string; model\?: string; (?:accountId\?: string; )?engines\?: EvalEnginePick\[\] \};/,
     "StartOpts 必须支持可选的 cliId/model 或批量 engines 覆盖",
   );
   const from = JOB_STORE.indexOf("const startJob = useCallback(");
   assert.ok(from >= 0, "startJob 不见了");
   const block = flat(JOB_STORE.slice(from, from + 2200));
   assert.match(block, /const engines = opts\.engines\?\.length \? opts\.engines/, "批量显式 engines 优先");
-  assert.match(block, /opts\.cliId \? \[\{ cliId: opts\.cliId/, "单工具显式覆盖折成单元素引擎列表");
+  assert.match(block, /opts\.cliId \? \[\s*\{ cliId: opts\.cliId/, "单工具显式覆盖折成单元素引擎列表");
   assert.match(block, /await resolveEngineFallback\(\)/, "没传覆盖值时仍取派发这一刻的当前设置");
   assert.match(block, /dispatchJob\(id, opts, engines, 0\)/, "解析后的引擎交给共享派发体");
 });

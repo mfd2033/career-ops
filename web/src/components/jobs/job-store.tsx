@@ -152,7 +152,7 @@ export type Job = {
   endedAt?: number;
 };
 
-type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; urls?: string[]; ns?: string[]; reportNum?: string; cliId?: string; model?: string; engines?: EvalEnginePick[] };
+type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; urls?: string[]; ns?: string[]; reportNum?: string; cliId?: string; model?: string; accountId?: string; engines?: EvalEnginePick[] };
 
 // /api/runs/history 的台账行形状（服务端 run 账本，终态）。tolerant reader：
 // 旧行可能缺字段（ADR-0043 前无 cliId/model，ADR-0045 前无 items/total）。
@@ -232,9 +232,14 @@ async function resolveEngineFallback(): Promise<EvalEnginePick[]> {
 }
 
 /** 把重试入口传来的单选 / 多选覆盖值折成 startJob 的 opts 字段（ledger-only 卡重试用）。 */
-function engineChoiceOpts(choice: EvalEngineChoice | EvalEnginePick[]): { cliId?: string; model?: string; engines?: EvalEnginePick[] } {
+function engineChoiceOpts(choice: EvalEngineChoice | EvalEnginePick[]): { cliId?: string; model?: string; accountId?: string; engines?: EvalEnginePick[] } {
   if (Array.isArray(choice)) return choice.length ? { engines: choice } : {};
-  if (choice?.cliId) return { cliId: choice.cliId, model: choice.model };
+  if (choice?.cliId)
+    return {
+      cliId: choice.cliId,
+      model: choice.model,
+      ...(choice.accountId ? { accountId: choice.accountId } : {}),
+    };
   return {};
 }
 
@@ -821,7 +826,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
         (async () => {
           // 单任务：多张卡一起重试时按累计顺位轮流取一个工具（与批量分配同一套规则）。
           const engine = engineForIndex(engines, 0, engineOffset) ?? engines[0] ?? {};
-          const { cliId, model } = engine;
+          const { cliId, model, accountId } = engine;
           if (!cliId) {
             patch(id, (j) => ({
               ...j,
@@ -839,7 +844,13 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
             const res = await fetch("/api/run", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ kind: opts.kind, input: opts.input, cliId, model }),
+              body: JSON.stringify({
+                kind: opts.kind,
+                input: opts.input,
+                cliId,
+                model,
+                ...(accountId ? { accountId } : {}),
+              }),
             });
             if (!res.ok) {
               const e = await res.json().catch(() => ({}));
@@ -944,16 +955,24 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
         }
         const cliId = first.cliId;
         const model = first.model;
+        const accountId = first.accountId;
         const itemCount = (opts.urls ?? opts.ns ?? []).length;
         const effective = assignedEngines(itemCount, engines, engineOffset);
         // ADR-0043 运行引擎：与送进批量路由的同一套值（批量卡片也在 /jobs 上）。
         patch(id, (j) => ({ ...j, cliId, model, engines: effective.length > 1 ? effective : undefined }));
         // 多工具：发完整 engines + engineOffset 让服务端按同一顺位逐项分配；
-        // 单工具仍发旧的 {cliId, model}，扩展/旧服务端契约不变。
+        // 单工具仍发旧的 {cliId, model}，扩展/旧服务端契约不变（accountId 仅 CodeBuddy 多账号带）。
         const engineBody =
           engines.length > 1
-            ? { engines: engines.map((e) => (e.model ? { cliId: e.cliId, model: e.model } : { cliId: e.cliId })), engineOffset }
-            : { cliId, model };
+            ? {
+                engines: engines.map((e) => ({
+                  cliId: e.cliId,
+                  ...(e.model ? { model: e.model } : {}),
+                  ...(e.accountId ? { accountId: e.accountId } : {}),
+                })),
+                engineOffset,
+              }
+            : { cliId, model, ...(accountId ? { accountId } : {}) };
         const finish = (status: "done" | "error", lastLabel?: string) => {
         const result = status === "done" ? parseVerdict(acc.verdictLine || acc.text) : undefined;
         const cost = status === "done" && acc.doneTokens > 0 ? { tokens: acc.doneTokens, usd: acc.doneCostUsd ?? undefined } : undefined;
@@ -1190,7 +1209,13 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
         const engines = opts.engines?.length
           ? opts.engines
           : opts.cliId
-            ? [{ cliId: opts.cliId, ...(opts.model ? { model: opts.model } : {}) }]
+            ? [
+                {
+                  cliId: opts.cliId,
+                  ...(opts.model ? { model: opts.model } : {}),
+                  ...(opts.accountId ? { accountId: opts.accountId } : {}),
+                },
+              ]
             : await resolveEngineFallback();
         dispatchJob(id, opts, engines, 0);
       })();
@@ -1234,7 +1259,13 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
             ? choice
             : await resolveEngineFallback()
           : choice?.cliId
-            ? [{ cliId: choice.cliId, ...(choice.model ? { model: choice.model } : {}) }]
+            ? [
+                {
+                  cliId: choice.cliId,
+                  ...(choice.model ? { model: choice.model } : {}),
+                  ...(choice.accountId ? { accountId: choice.accountId } : {}),
+                },
+              ]
             : await resolveEngineFallback();
         dispatchJob(
           local.id,

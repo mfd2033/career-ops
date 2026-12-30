@@ -5,6 +5,7 @@ import { careerOpsRoot } from "@/lib/career-ops";
 import { resolveCli } from "@/lib/clis";
 import { ensureLauncherFile, launcherCommand } from "@/lib/cli-session.mjs";
 import { hasCliTui, openTuiArgv } from "@/lib/cli-account-shared.mjs";
+import { codebuddyAccountEnv, hasCodebuddyAccount } from "@/lib/codebuddy-accounts.mjs";
 
 export const runtime = "nodejs";
 
@@ -17,15 +18,20 @@ export const runtime = "nodejs";
 //
 // 契约同前两条：引擎在白名单里、argv 由服务端拼、仅 Windows、202 = spawn 已发生。
 export async function POST(req: Request) {
-  let body: { cliId?: unknown };
+  let body: { cliId?: unknown; accountId?: unknown };
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
   const cliId = typeof body.cliId === "string" ? body.cliId : "";
+  const accountId = typeof body.accountId === "string" ? body.accountId : "";
   if (!hasCliTui(cliId)) {
     return NextResponse.json({ error: `Engine has no terminal entry: ${cliId || "(none)"}` }, { status: 400 });
+  }
+  // CodeBuddy 多账号：可指定在哪个账号的独立 home 里打开终端（空 = 当前账号）。
+  if (cliId === "codebuddy" && accountId && !hasCodebuddyAccount(accountId, careerOpsRoot())) {
+    return NextResponse.json({ error: `Unknown CodeBuddy account '${accountId}'` }, { status: 400 });
   }
   if (process.platform !== "win32") {
     return NextResponse.json({ error: `Unsupported platform: ${process.platform}` }, { status: 501 });
@@ -45,7 +51,7 @@ export async function POST(req: Request) {
   const command = launcherCommand(argv);
   const child = spawn("cmd.exe", ["/c", "start", "career-ops terminal", launcher, command.command, ...command.args], {
     cwd: careerOpsRoot(),
-    env: { ...process.env, ...command.env },
+    env: { ...process.env, ...command.env, ...codebuddyAccountEnv(cliId, accountId, careerOpsRoot()) },
     detached: true,
     stdio: "ignore",
   });

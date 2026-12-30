@@ -31,6 +31,7 @@ import { buildBatchLedgerRecord } from "@/lib/batch-ledger.mjs";
 import { buildBatchChildRecord } from "@/lib/batch-child-ledger.mjs";
 import { resolveCli, dropCrossEngineModel, type CliSpec } from "@/lib/clis";
 import { readRequestedEngines, engineForIndex } from "@/lib/batch-engines.mjs";
+import { codebuddyAccountEnv, hasCodebuddyAccount, resolveCodebuddyAccountId } from "@/lib/codebuddy-accounts.mjs";
 import { withModelFlag, isFatalGenericStderr, classifyFatalStderr, fatalStopMessage, parseReservationOutput } from "@/lib/run-cli-support.mjs";
 import { resolveWorkerInvocation } from "@/lib/worker-invocation.mjs";
 import { isReservedReportFile } from "@/lib/report-files.mjs";
@@ -48,7 +49,7 @@ import { normalizeUrl } from "@/lib/core/url-key.mjs";
 // 评估模式（CO-65）：profile.yml 的 language.modes_dir → 实际评估模式文件。
 import { resolveMarketMode } from "@/lib/market-modes.mjs";
 import { acquireTrackerWrite, releaseTrackerWrite } from "@/lib/core/run-registry";
-import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE, type PoolHandle } from "@/lib/core/concurrency-pool";
+import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE, poolBucketKey, poolBucketCap, type PoolHandle } from "@/lib/core/concurrency-pool";
 
 // Feed the per-tool concurrency pool the live configured size (app-config), re-read
 // on every dispatch so a config-page edit takes effect without restart.
@@ -95,8 +96,14 @@ export async function POST(req: Request) {
   // 多工具批量：body.engines 可带多个 {cliId, model}（按菜单顺序轮流分给各项任务）；
   // 旧调用方只带 {cliId, model} 时退回单工具路径，行为不变。
   const requestedEngines = readRequestedEngines(body);
-  const resolvedEngines: Array<{ cliId: string; model: string; spec: CliSpec; binPath: string }> = [];
+  const resolvedEngines: Array<{ cliId: string; model: string; accountId?: string; spec: CliSpec; binPath: string }> = [];
   for (const pick of requestedEngines) {
+    if (pick.cliId === "codebuddy" && pick.accountId && !hasCodebuddyAccount(pick.accountId, careerOpsRoot())) {
+      return new Response(JSON.stringify({ error: `Unknown CodeBuddy account '${pick.accountId}'` }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const resolved = await resolveCli(pick.cliId);
     if (!resolved) {
       return new Response(JSON.stringify({ error: `CLI '${pick.cliId}' not found` }), {
@@ -110,6 +117,7 @@ export async function POST(req: Request) {
     resolvedEngines.push({
       cliId: pick.cliId,
       model: dropCrossEngineModel(pick.cliId, pick.model || ""),
+      ...(pick.accountId ? { accountId: pick.accountId } : {}),
       spec: resolved.spec,
       binPath: resolved.binPath,
     });
@@ -328,7 +336,16 @@ export async function POST(req: Request) {
             // 本轮这一项实际分到的工具与模型（round-robin，跨工具各自独立清洗）。
             const engine = engineForIndex(resolvedEngines, i, engineOffset) ?? resolvedEngines[0];
             const { spec, binPath } = engine;
-            const poolHandle = acquire({ url, title: dispatchedLabel(url), reportNum: num, source: "batch", cliId: engine.cliId, model: engine.model || undefined });
+            const poolHandle = acquire({
+              url,
+              title: dispatchedLabel(url),
+              reportNum: num,
+              source: "batch",
+              cliId: engine.cliId,
+              model: engine.model || undefined,
+              // 同账号串行：codebuddy 按有效账号分桶（每桶 1 个），其余引擎忽略。
+              accountId: resolveCodebuddyAccountId(engine.cliId, engine.accountId, root) || undefined,
+            });
             poolHandles.add(poolHandle);
             const postedAt = inboxPostedAt.get(url) ?? scanDates.get(url);
             // 内联 JD/雇主名只对唯一 URL(扩展详情页单评估)有意义;多 URL 时
@@ -377,7 +394,7 @@ export async function POST(req: Request) {
                 return;
               }
               startedMs = Date.now();
-              const child = spawnHeadlessCli(binPath, args, { cwd: root, env: process.env });
+              const child = spawnHeadlessCli(binPath, args, { cwd: root, env: { ...process.env, ...codebuddyAccountEnv(engine.cliId, engine.accountId, root) } });
               children.add(child);
               child.stdout?.setEncoding("utf-8");
               child.stderr?.setEncoding("utf-8");
@@ -515,7 +532,14 @@ export async function POST(req: Request) {
         // 每完成一项补上的下一顺位正好回到刚空出的那个工具；真正的跨批次/跨卡
         // 互斥仍由 per-tool 并发池按 cliId 分桶把关。
         const perToolCap = Math.max(1, Math.trunc(readAppConfig().concurrencyPool ?? DEFAULT_POOL_SIZE) || DEFAULT_POOL_SIZE);
-        const poolLimit = Math.max(1, Math.min(urls.length, resolvedEngines.length * perToolCap));
+        // 放行上限 = 各桶上限之和：普通工具每桶 perToolCap；codebuddy 按有效账号分桶、每桶 1
+        // （同账号串行，见 concurrency-pool.ts）。
+        const bucketCaps = new Map<string, number>();
+        for (const e of resolvedEngines) {
+          const k = poolBucketKey({ cliId: e.cliId, accountId: resolveCodebuddyAccountId(e.cliId, e.accountId, root) });
+          bucketCaps.set(k, poolBucketCap(k, perToolCap));
+        }
+        const poolLimit = Math.max(1, Math.min(urls.length, [...bucketCaps.values()].reduce((s, n) => s + n, 0)));
         let cursor = 0;
         let active = 0;
         await new Promise<void>((poolDone) => {

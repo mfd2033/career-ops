@@ -292,6 +292,10 @@ export const en: Dict = {
   "jobs.evalMenuBatchNote":
     "Each tool can use its own model: the current setting keeps the saved model by default; other tools default to their own default model. The Current setting in Config stays unchanged.",
   "jobs.evalMenuModelLabel": "Model",
+  "jobs.evalMenuAccountLabel": "Account",
+  "jobs.evalMenuAccountFollow": "Use current account ({name})",
+  "jobs.evalMenuAccountDefault": "Default account",
+  "jobs.evalMenuAccountNotSignedIn": "not signed in",
   "jobs.evalMenuBatchDefaultNote": "Uses this tool's default model ({model})",
   "jobs.evalMenuDefaultOpt": "Default model ({model})",
   "jobs.evalMenuAutoModel": "auto",
@@ -580,6 +584,10 @@ export const zh: Dict = {
   "jobs.evalMenuBatchNote":
     "每个工具可选自己的模型：当前设置默认沿用已保存模型，其他工具默认用各自默认模型。配置页的「当前使用」不会改变。",
   "jobs.evalMenuModelLabel": "模型",
+  "jobs.evalMenuAccountLabel": "账号",
+  "jobs.evalMenuAccountFollow": "跟随当前账号（{name}）",
+  "jobs.evalMenuAccountDefault": "默认账号",
+  "jobs.evalMenuAccountNotSignedIn": "未登录",
   "jobs.evalMenuBatchDefaultNote": "默认使用该工具默认模型（{model}）",
   "jobs.evalMenuDefaultOpt": "默认模型（{model}）",
   "jobs.evalMenuAutoModel": "自动",

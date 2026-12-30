@@ -190,6 +190,12 @@ test("buildBatchEnginePicks：按菜单顺序（当前设置在前）只取已�
     { cliId: "claude", model: "sonnet" },
   ]);
   assert.deepEqual(buildBatchEnginePicks({ current: null, others: [] }, ["claude"], {}, "opus"), []);
+  // CodeBuddy 多账号：选了账号才带 accountId；空串 = 跟随当前账号（不带）
+  const cb = { current: null, others: [{ id: "codebuddy", installed: true, usable: true, model: { default: "hy4.1-flash" } }] };
+  assert.deepEqual(buildBatchEnginePicks(cb, ["codebuddy"], { codebuddy: "" }, "", { codebuddy: "cb-1" }), [
+    { cliId: "codebuddy", accountId: "cb-1" },
+  ]);
+  assert.deepEqual(buildBatchEnginePicks(cb, ["codebuddy"], { codebuddy: "" }, "", { codebuddy: "" }), [{ cliId: "codebuddy" }]);
 });
 
 // ── 纯逻辑：展示与计数 ──────────────────────────────────────────────────────
@@ -301,7 +307,7 @@ test("批量菜单：勾选多工具、逐工具模型下拉、分配预览与�
   assert.match(src, /role="menuitemcheckbox"/, "批量工具项必须可多选");
   assert.match(src, /modelSelectChoices\(cli, isCurrent, loadState\.currentModel\)/, "逐工具模型选项来自该工具自己的目录");
   assert.match(src, /selected && \(/, "勾选工具后才显示模型下拉");
-  assert.match(src, /buildBatchEnginePicks\(split, checked, models, loadState\.currentModel\)/);
+  assert.match(src, /buildBatchEnginePicks\(split, checked, models, loadState\.currentModel, accounts\)/);
   assert.match(src, /distributeCounts\(total, picks\)/);
   assert.match(src, /engineSlots\(total, picks\)/);
   assert.match(src, /evalMenuDistEmpty/, "未勾选时展示空态提示");
@@ -338,7 +344,7 @@ test("任务卡派发：批量卡记录用到的引擎组合，多工具请求�
   assert.match(src, /const effective = assignedEngines\(itemCount, engines, engineOffset\);/);
   assert.match(src, /engines: effective\.length > 1 \? effective : undefined/, "只记录本卡实际用到的工具");
   assert.match(src, /engines\.length > 1 \? \{ engines: engines\.map\(/, "多工具才发新字段，旧契约保留");
-  assert.match(src, /engineOffset \}/, "跨卡顺位要带给服务端");
+  assert.match(src, /engineOffset,\s*\}/, "跨卡顺位要带给服务端");
   assert.match(src, /const itemCliId = typeof ev\.cliId === "string" && ev\.cliId \? ev\.cliId : undefined;/, "流事件逐项记录工具");
   assert.match(src, /const itemModel = typeof ev\.model === "string" && ev\.model \? ev\.model : undefined;/);
 });
@@ -348,22 +354,25 @@ test("并发上限按工具分桶：批量路由不再被旧的单批总数上�
     [
       "/api/batch-evaluate",
       flat(BATCH_EVAL),
-      /const poolLimit = Math\.max\(1, Math\.min\(urls\.length, resolvedEngines\.length \* perToolCap\)\);/,
+      /const poolLimit = Math\.max\(1, Math\.min\(urls\.length, \[\.\.\.bucketCaps\.values\(\)\]\.reduce\(\(s, n\) => s \+ n, 0\)\)\);/,
     ],
     [
       "/api/batch-checkup",
       flat(BATCH_CHECKUP),
-      /const poolLimit = Math\.max\(1, Math\.min\(targets\.length, resolvedEngines\.length \* perToolCap\)\);/,
+      /const poolLimit = Math\.max\(1, Math\.min\(targets\.length, \[\.\.\.bucketCaps\.values\(\)\]\.reduce\(\(s, n\) => s \+ n, 0\)\)\);/,
     ],
   ]) {
-    assert.match(src, expected, `${label} 必须按本轮工具数 × 每工具上限放行`);
+    assert.match(src, expected, `${label} 必须按本轮各桶上限之和放行（codebuddy 按账号桶，每桶 1 个）`);
     assert.match(src, /const perToolCap = Math\.max\(1, Math\.trunc\(readAppConfig\(\)\.concurrencyPool \?\? DEFAULT_POOL_SIZE\)/, `${label} 要读取每工具并发上限`);
+    assert.match(src, /poolBucketCap\(k, perToolCap\)/, `${label} 放行上限必须按桶上限（codebuddy 账号桶恒 1）计算`);
     assert.ok(!/MAX_PARALLEL/.test(src), `${label} 还留着旧的单批总数上限 MAX_PARALLEL`);
   }
   const pool = flat(read("lib/core/concurrency-pool.ts"));
   assert.match(pool, /function engineKey\(/, "并发池必须按 AI 工具分桶");
-  assert.match(pool, /const used = busy\.get\(key\) \?\? 0;/, "放行判定必须看该工具已占用的名额");
-  assert.match(pool, /if \(used >= cap\)/, "名额按工具分别与上限比较");
+  assert.match(pool, /export function poolBucketKey\(/, "并发池必须暴露分桶键（codebuddy 按账号分桶）");
+  assert.match(pool, /export function poolBucketCap\(/, "并发池必须暴露桶上限（codebuddy 账号桶恒 1）");
+  assert.match(pool, /const used = busy\.get\(key\) \?\? 0;/, "放行判定必须看该桶已占用的名额");
+  assert.match(pool, /if \(used >= poolBucketCap\(key, cap\)\)/, "名额按桶分别与上限比较");
   const config = read("lib/i18n/clusters/config.ts");
   assert.ok(config.includes('"config.concurrencyTitle": "每个 AI 工具并发上限"'), "中文配置项名称要改为每工具上限");
   assert.ok(config.includes('"config.concurrencyTitle": "Per-tool concurrency limit"'), "英文配置项名称要同步");
@@ -386,5 +395,7 @@ test("服务端批量路由：按每个工具清洗模型，worker 逐项取引�
   assert.match(checkup, /withModelFlag\(workerArgs, spec\.model, engine\.model\)/);
   const evaluate = flat(BATCH_EVAL);
   assert.match(evaluate, /withModelFlag\(\s*invocation\.args, spec\.model, engine\.model,?\s*\)/);
-  assert.match(evaluate, /acquire\(\{ url, title: dispatchedLabel\(url\), reportNum: num, source: "batch", cliId: engine\.cliId, model: engine\.model \|\| undefined \}\)/);
+  assert.match(evaluate, /acquire\(\{\s*url,\s*title: dispatchedLabel\(url\),\s*reportNum: num,\s*source: "batch",\s*cliId: engine\.cliId,\s*model: engine\.model \|\| undefined,/);
+  assert.match(evaluate, /accountId: resolveCodebuddyAccountId\(engine\.cliId, engine\.accountId, root\) \|\| undefined/, "入池必须带有效账号（同账号串行分桶）");
+  assert.match(checkup, /accountId: resolveCodebuddyAccountId\(engine\.cliId, engine\.accountId, root\) \|\| undefined/, "体检入池也必须带有效账号");
 });

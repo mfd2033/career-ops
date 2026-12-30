@@ -35,6 +35,7 @@ import { buildBatchLedgerRecord } from "@/lib/batch-ledger.mjs";
 import { buildBatchChildRecord } from "@/lib/batch-child-ledger.mjs";
 import { resolveCli, dropCrossEngineModel, type CliSpec } from "@/lib/clis";
 import { readRequestedEngines, engineForIndex } from "@/lib/batch-engines.mjs";
+import { codebuddyAccountEnv, hasCodebuddyAccount, resolveCodebuddyAccountId } from "@/lib/codebuddy-accounts.mjs";
 import {
   withModelFlag,
   isFatalGenericStderr,
@@ -54,7 +55,7 @@ import { decideBatchCheckupConflict } from "@/lib/checkup-request.mjs";
 import { probeBskDaemon, bskUnavailableBody } from "@/lib/bsk-daemon.mjs";
 import { readAppConfig } from "@/lib/app-config";
 import { buildPrompt } from "@/lib/run-prompts.mjs";
-import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE, type PoolHandle } from "@/lib/core/concurrency-pool";
+import { acquire, release, __setSizeSource, DEFAULT_POOL_SIZE, poolBucketKey, poolBucketCap, type PoolHandle } from "@/lib/core/concurrency-pool";
 
 // Feed the per-tool concurrency pool the live configured size (app-config), re-read
 // on every dispatch so a config-page edit takes effect without restart. Same
@@ -85,7 +86,7 @@ const STAR_FALLBACK_RE = /VERDICT:[^\n]*?([0-5](?:\.\d)?)\s*\/\s*5/;
 const STDERR_TAIL_CHARS = 400;
 
 type Target = { n: string; company: string };
-type ResolvedEngine = { cliId: string; model: string; spec: CliSpec; binPath: string };
+type ResolvedEngine = { cliId: string; model: string; accountId?: string; spec: CliSpec; binPath: string };
 type CheckupOutcome = {
   cleanExit: boolean;
   sawError: boolean;
@@ -121,6 +122,12 @@ export async function POST(req: Request) {
   const requestedEngines = readRequestedEngines(body);
   const resolvedEngines: ResolvedEngine[] = [];
   for (const pick of requestedEngines) {
+    if (pick.cliId === "codebuddy" && pick.accountId && !hasCodebuddyAccount(pick.accountId, careerOpsRoot())) {
+      return new Response(JSON.stringify({ error: `Unknown CodeBuddy account '${pick.accountId}'` }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const resolved = await resolveCli(pick.cliId);
     if (!resolved) {
       return new Response(JSON.stringify({ error: `CLI '${pick.cliId}' not found` }), {
@@ -133,6 +140,7 @@ export async function POST(req: Request) {
     resolvedEngines.push({
       cliId: pick.cliId,
       model: dropCrossEngineModel(pick.cliId, pick.model || ""),
+      ...(pick.accountId ? { accountId: pick.accountId } : {}),
       spec: resolved.spec,
       binPath: resolved.binPath,
     });
@@ -310,7 +318,16 @@ export async function POST(req: Request) {
               if (killer) { clearTimeout(killer); killer = null; }
               if (idle) { clearTimeout(idle); idle = null; }
             };
-            const poolHandle = acquire({ url: `#${t.n}`, title: t.company, reportNum: Number(t.n), source: "batch", cliId: engine.cliId, model: engine.model || undefined });
+            const poolHandle = acquire({
+              url: `#${t.n}`,
+              title: t.company,
+              reportNum: Number(t.n),
+              source: "batch",
+              cliId: engine.cliId,
+              model: engine.model || undefined,
+              // 同账号串行：codebuddy 按有效账号分桶（每桶 1 个），其余引擎忽略。
+              accountId: resolveCodebuddyAccountId(engine.cliId, engine.accountId, root) || undefined,
+            });
             poolHandles.add(poolHandle);
             // 当天已有该行的台账行 = 这一项是复检（同 /api/run，2026-11-18 #1360 后续）：
             // prompt 据此要求覆盖 HTML 并追加新行，避免 already-current 把残缺产物固化。
@@ -365,7 +382,10 @@ export async function POST(req: Request) {
               }
               const rowsBefore = artifactRowsFor(t.n);
               const startedMs = Date.now();
-              const child = spawnHeadlessCli(binPath, args, { cwd: root, env: process.env });
+              const child = spawnHeadlessCli(binPath, args, {
+                cwd: root,
+                env: { ...process.env, ...codebuddyAccountEnv(engine.cliId, engine.accountId, root) },
+              });
               children.add(child);
               let stderrBuf = "";
               let stderrTail = "";
@@ -465,7 +485,13 @@ export async function POST(req: Request) {
         // 同 batch-evaluate：同时放行上限 = 本轮工具数 × 每工具并发上限（配置项
         // concurrencyPool），跨批次/跨卡的工具名额由 per-tool 并发池分桶把关。
         const perToolCap = Math.max(1, Math.trunc(readAppConfig().concurrencyPool ?? DEFAULT_POOL_SIZE) || DEFAULT_POOL_SIZE);
-        const poolLimit = Math.max(1, Math.min(targets.length, resolvedEngines.length * perToolCap));
+        // 放行上限 = 各桶上限之和：普通工具每桶 perToolCap；codebuddy 按有效账号分桶、每桶 1。
+        const bucketCaps = new Map<string, number>();
+        for (const e of resolvedEngines) {
+          const k = poolBucketKey({ cliId: e.cliId, accountId: resolveCodebuddyAccountId(e.cliId, e.accountId, root) });
+          bucketCaps.set(k, poolBucketCap(k, perToolCap));
+        }
+        const poolLimit = Math.max(1, Math.min(targets.length, [...bucketCaps.values()].reduce((s, n) => s + n, 0)));
         let cursor = 0;
         let active = 0;
         await new Promise<void>((poolDone) => {

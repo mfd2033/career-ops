@@ -250,3 +250,48 @@ test("ADR-0044: an immediately-granted task has startedAt ~= enqueuedAt (no mean
   assert.ok(r.startedAt >= r.enqueuedAt, "start is never before enqueue");
   assert.ok(r.startedAt - r.enqueuedAt < 1000, "an unqueued task starts within the same tick");
 });
+
+// ── 同账号串行：CodeBuddy 按账号分桶，每桶上限恒为 1（不随 concurrencyPool 放宽） ──
+
+test("codebuddy：同一账号（缺省 = default）只放行 1 个进程，其余排队", async () => {
+  __setPoolSizeForTest(4); // 配置页并发上限再大，同账号也串行
+  const a = acquire({ url: "a", title: "a", source: "batch", cliId: "codebuddy" });
+  const b = acquire({ url: "b", title: "b", source: "batch", cliId: "codebuddy", accountId: "default" });
+  assert.equal(await a.ready, true);
+  assert.equal(listPool().running.length, 1, "同账号只放行 1 个");
+  assert.equal(listPool().queued.length, 1, "同账号第二个进程必须排队");
+  assert.equal(listPool().queued[0].url, "b");
+  let bSettled = false;
+  void b.ready.then(() => (bSettled = true));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(bSettled, false, "排队中的同账号任务不得被放行");
+  release(a.id);
+  assert.equal(await b.ready, true, "前一个结束后 FIFO 放行下一个");
+  assert.equal(listPool().running[0].url, "b");
+  assert.equal(listPool().queued.length, 0);
+});
+
+test("codebuddy：不同账号各自 1 个可并行，同账号第 2 个仍排队", async () => {
+  __setPoolSizeForTest(4);
+  const a1 = acquire({ url: "a1", title: "a1", source: "batch", cliId: "codebuddy", accountId: "cb-1" });
+  const a2 = acquire({ url: "a2", title: "a2", source: "batch", cliId: "codebuddy", accountId: "cb-1" });
+  const b1 = acquire({ url: "b1", title: "b1", source: "batch", cliId: "codebuddy", accountId: "cb-2" });
+  assert.equal(await a1.ready, true);
+  assert.equal(await b1.ready, true);
+  assert.equal(listPool().running.length, 2, "两个账号各跑一个");
+  assert.deepEqual(listPool().queued.map((q) => q.url), ["a2"]);
+});
+
+test("codebuddy 账号 id 随快照带出；accountId 不影响其它引擎的桶", async () => {
+  __setPoolSizeForTest(2);
+  const cb = acquire({ url: "cb", title: "cb", source: "run", cliId: "codebuddy", accountId: "cb-1" });
+  const a = acquire({ url: "a", title: "a", source: "run", cliId: "claude", accountId: "cb-1" });
+  const b = acquire({ url: "b", title: "b", source: "run", cliId: "claude" });
+  assert.equal(await cb.ready, true);
+  assert.equal(await a.ready, true);
+  assert.equal(await b.ready, true, "claude 仍按工具桶（上限 2）计，不受 accountId 影响");
+  const running = listPool().running;
+  assert.equal(running.find((r) => r.url === "cb").accountId, "cb-1", "账号 id 带进池快照");
+  assert.equal(running.find((r) => r.url === "a").accountId, "cb-1");
+  assert.equal(running.find((r) => r.url === "b").accountId, undefined);
+});

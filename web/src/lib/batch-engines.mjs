@@ -12,7 +12,7 @@
  * 否则退回旧的单个 `{cliId, model}`。去重（同 cliId 只留第一项）、去空、保序。
  *
  * @param {unknown} body
- * @returns {{ cliId: string, model?: string }[]}
+ * @returns {{ cliId: string, model?: string, accountId?: string }[]}
  */
 export function readRequestedEngines(body) {
   const src = body && typeof body === "object" ? body : {};
@@ -25,13 +25,15 @@ export function readRequestedEngines(body) {
     if (!cliId || seen.has(cliId)) continue;
     seen.add(cliId);
     const model = typeof item.model === "string" ? item.model.trim() : "";
-    picks.push(model ? { cliId, model } : { cliId });
+    const accountId = typeof item.accountId === "string" ? item.accountId.trim() : "";
+    picks.push({ cliId, ...(model ? { model } : {}), ...(accountId ? { accountId } : {}) });
   }
   if (picks.length > 0) return picks;
   const cliId = typeof src.cliId === "string" ? src.cliId.trim() : "";
   if (!cliId) return [];
   const model = typeof src.model === "string" ? src.model.trim() : "";
-  return [model ? { cliId, model } : { cliId }];
+  const accountId = typeof src.accountId === "string" ? src.accountId.trim() : "";
+  return [{ cliId, ...(model ? { model } : {}), ...(accountId ? { accountId } : {}) }];
 }
 
 /**

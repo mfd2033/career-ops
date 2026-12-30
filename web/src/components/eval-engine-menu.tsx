@@ -15,10 +15,12 @@ import {
   splitInstalledTools,
 } from "@/lib/eval-engine-menu.mjs";
 import { distributeCounts, engineSlots } from "@/lib/batch-engines.mjs";
+import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
 import { cn } from "@/lib/cn";
 
-/** 本次评估临时指定的 AI 工具；null = 沿用配置页「当前使用」的默认路径。 */
-export type EvalEnginePick = { cliId: string; model?: string };
+/** 本次评估临时指定的 AI 工具；null = 沿用配置页「当前使用」的默认路径。
+ *  accountId 仅 CodeBuddy 用（多账号：选哪个账号的独立 home；缺省 = 配置页当前账号）。 */
+export type EvalEnginePick = { cliId: string; model?: string; accountId?: string };
 export type EvalEngineChoice = EvalEnginePick | null;
 /** 批量菜单勾选的有序工具列表（至少 1 个；每项自带模型）。 */
 export type EvalEnginePicks = EvalEnginePick[];
@@ -37,13 +39,33 @@ type CliRow = {
   model?: { default?: string; options?: { id: string; label?: string }[] };
 };
 
+/** CodeBuddy CLI 的账号（/api/codebuddy-accounts 只给展示信息，不含 token）。 */
+type CbAccount = { id: string; alias: string; isDefault?: boolean; hasAuth: boolean; nickname?: string };
+
 type LoadState =
   | { status: "loading" }
   | { status: "error" }
-  | { status: "ready"; currentCliId: string | null; currentModel: string | null; clis: CliRow[] };
+  | {
+      status: "ready";
+      currentCliId: string | null;
+      currentModel: string | null;
+      clis: CliRow[];
+      cbAccounts: CbAccount[];
+      cbActiveAccountId: string;
+    };
 
 // 同一时刻只允许一个菜单打开（列表里每张卡各持一个 hook 实例）。
 let closeActiveMenu: (() => void) | null = null;
+
+/** 没有配置页缓存时（首次使用 / 缓存过期）才真的检测一次，并写回同一份浏览器缓存。 */
+async function fetchClisAndCache(): Promise<CliRow[]> {
+  const res = await fetch("/api/clis", { cache: "no-store" });
+  if (!res.ok) throw new Error(`clis ${res.status}`);
+  const data = (await res.json()) as { clis?: CliRow[] };
+  const list = Array.isArray(data.clis) ? data.clis : [];
+  writeClisCache(list);
+  return list;
+}
 
 function fmtVersion(version?: string): string {
   if (!version) return "";
@@ -80,6 +102,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
   // 批量菜单的临时勾选与逐工具模型选择（只在本次菜单打开期间有效）。
   const [checked, setChecked] = useState<string[]>([]);
   const [models, setModels] = useState<Record<string, string>>({});
+  const [accounts, setAccounts] = useState<Record<string, string>>({});
   const [total, setTotal] = useState(0);
   const onPickRef = useRef<SinglePickHandler | BatchPickHandler>(() => {});
   const popRef = useRef<HTMLDivElement | null>(null);
@@ -95,18 +118,29 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
     const req = ++reqRef.current;
     setLoadState({ status: "loading" });
     try {
-      const [engine, res] = await Promise.all([
+      // AI 工具列表直接用配置页检测后写入的浏览器缓存（career-ops:clis），
+      // 不再每次打开菜单都请求 /api/clis；只有没有可用缓存时才重查一次并写回。
+      const cached = readClisCache();
+      const [engine, clis, accRes] = await Promise.all([
         resolveEngineConfig(),
-        fetch("/api/clis", { cache: "no-store" }),
+        cached ? Promise.resolve(cached.clis as CliRow[]) : fetchClisAndCache(),
+        fetch("/api/codebuddy-accounts", { cache: "no-store" }).catch(() => null),
       ]);
-      if (!res.ok) throw new Error(`clis ${res.status}`);
-      const data = (await res.json()) as { clis?: CliRow[] };
+      let cbAccounts: CbAccount[] = [];
+      let cbActiveAccountId = "default";
+      if (accRes?.ok) {
+        const acc = (await accRes.json()) as { accounts?: CbAccount[]; activeAccountId?: string };
+        if (Array.isArray(acc.accounts)) cbAccounts = acc.accounts;
+        if (typeof acc.activeAccountId === "string") cbActiveAccountId = acc.activeAccountId;
+      }
       if (req !== reqRef.current) return;
       setLoadState({
         status: "ready",
         currentCliId: engine.cliId || null,
         currentModel: engine.model || null,
-        clis: Array.isArray(data.clis) ? data.clis : [],
+        clis,
+        cbAccounts,
+        cbActiveAccountId,
       });
     } catch {
       if (req === reqRef.current) setLoadState({ status: "error" });
@@ -131,6 +165,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
       setPos(null);
       setChecked([]);
       setModels({});
+      setAccounts({});
       setTotal(batch ? Math.max(0, Math.trunc(pickTotal ?? 0)) : 0);
       void load();
     },
@@ -198,6 +233,10 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
     setModels((prev) => ({ ...prev, [id]: value }));
   };
 
+  const setToolAccount = (id: string, value: string) => {
+    setAccounts((prev) => ({ ...prev, [id]: value }));
+  };
+
   let content: React.ReactNode = null;
   let currentName = "";
   if (loadState.status === "ready") {
@@ -205,6 +244,33 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
     currentName =
       (loadState.currentCliId ? current?.name || cliDisplayName(loadState.currentCliId) : "") ||
       t("jobs.evalMenuNoCurrent");
+    const accountLabel = (a: CbAccount) => {
+      const name = a.isDefault ? t("jobs.evalMenuAccountDefault") : a.alias;
+      return a.nickname ? `${name} · ${a.nickname}` : name;
+    };
+    const activeAccount = loadState.cbAccounts.find((a) => a.id === loadState.cbActiveAccountId);
+    const activeAccountLabel = activeAccount ? accountLabel(activeAccount) : t("jobs.evalMenuAccountDefault");
+    // 单选菜单里 CodeBuddy 行下方的账号快捷按钮：点哪个账号就用哪个账号派发这一次。
+    const accountChips = (cliId: string) => {
+      if (cliId !== "codebuddy" || loadState.cbAccounts.length === 0) return null;
+      return (
+        <div className="flex flex-wrap items-center gap-1 pr-1 pb-1 pl-[26px]">
+          <span className="shrink-0 text-[10px] text-faint">{t("jobs.evalMenuAccountLabel")}</span>
+          {loadState.cbAccounts.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              role="menuitem"
+              onClick={() => pick({ cliId: "codebuddy", accountId: a.id })}
+              className="cursor-pointer rounded-full border border-border bg-surface px-2 py-0.5 text-[10.5px] text-muted transition-colors hover:border-brand hover:text-foreground"
+            >
+              {accountLabel(a)}
+              {!a.hasAuth && <span className="text-faint"> · {t("jobs.evalMenuAccountNotSignedIn")}</span>}
+            </button>
+          ))}
+        </div>
+      );
+    };
 
     if (batch) {
       if (others.length === 0) {
@@ -229,7 +295,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           ...(current ? [{ cli: current, isCurrent: true }] : []),
           ...others.map((cli) => ({ cli, isCurrent: false })),
         ];
-        const picks = buildBatchEnginePicks(split, checked, models, loadState.currentModel);
+        const picks = buildBatchEnginePicks(split, checked, models, loadState.currentModel, accounts);
         const counts = distributeCounts(total, picks);
         const slots = engineSlots(total, picks);
         const pickedInfo = picks.map((p, idx) => {
@@ -322,34 +388,62 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                       )}
                     </button>
                     {selected && (
-                      <div className="flex items-center gap-2 pr-2.5 pb-2.5 pl-9">
-                        <label
-                          htmlFor={`eval-engine-model-${cli.id}`}
-                          className="shrink-0 text-[10.5px] text-faint"
-                        >
-                          {t("jobs.evalMenuModelLabel")}
-                        </label>
-                        {choices.length > 0 ? (
-                          <select
-                            id={`eval-engine-model-${cli.id}`}
-                            value={selectValue}
-                            onChange={(e) => setToolModel(cli.id, e.target.value)}
-                            className="h-7 min-w-0 flex-1 cursor-pointer rounded-lg border border-border bg-surface px-2 text-[11px] text-foreground outline-none transition-colors hover:border-brand focus-visible:ring-2 focus-visible:ring-brand/40"
+                      <div className="flex flex-col gap-1.5 pr-2.5 pb-2.5 pl-9">
+                        <div className="flex items-center gap-2">
+                          <label
+                            htmlFor={`eval-engine-model-${cli.id}`}
+                            className="shrink-0 text-[10.5px] text-faint"
                           >
-                            {choices.map((o) => (
-                              <option key={o.id || "__default"} value={o.id}>
-                                {o.labelKind === "keep"
-                                  ? o.model
-                                    ? t("jobs.evalMenuKeepModel", { model: o.model })
-                                    : t("jobs.evalMenuKeepModelAuto")
-                                  : o.labelKind === "default"
-                                    ? t("jobs.evalMenuDefaultOpt", { model: o.model || t("jobs.evalMenuAutoModel") })
-                                    : o.label}
+                            {t("jobs.evalMenuModelLabel")}
+                          </label>
+                          {choices.length > 0 ? (
+                            <select
+                              id={`eval-engine-model-${cli.id}`}
+                              value={selectValue}
+                              onChange={(e) => setToolModel(cli.id, e.target.value)}
+                              className="h-7 min-w-0 flex-1 cursor-pointer rounded-lg border border-border bg-surface px-2 text-[11px] text-foreground outline-none transition-colors hover:border-brand focus-visible:ring-2 focus-visible:ring-brand/40"
+                            >
+                              {choices.map((o) => (
+                                <option key={o.id || "__default"} value={o.id}>
+                                  {o.labelKind === "keep"
+                                    ? o.model
+                                      ? t("jobs.evalMenuKeepModel", { model: o.model })
+                                      : t("jobs.evalMenuKeepModelAuto")
+                                    : o.labelKind === "default"
+                                      ? t("jobs.evalMenuDefaultOpt", { model: o.model || t("jobs.evalMenuAutoModel") })
+                                      : o.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-[10.5px] text-faint">{t("jobs.evalMenuNoModels")}</span>
+                          )}
+                        </div>
+                        {cli.id === "codebuddy" && loadState.cbAccounts.length > 0 && (
+                          <div className="flex items-center gap-2">
+                            <label
+                              htmlFor={`eval-engine-account-${cli.id}`}
+                              className="shrink-0 text-[10.5px] text-faint"
+                            >
+                              {t("jobs.evalMenuAccountLabel")}
+                            </label>
+                            <select
+                              id={`eval-engine-account-${cli.id}`}
+                              value={accounts[cli.id] ?? ""}
+                              onChange={(e) => setToolAccount(cli.id, e.target.value)}
+                              className="h-7 min-w-0 flex-1 cursor-pointer rounded-lg border border-border bg-surface px-2 text-[11px] text-foreground outline-none transition-colors hover:border-brand focus-visible:ring-2 focus-visible:ring-brand/40"
+                            >
+                              <option value="">
+                                {t("jobs.evalMenuAccountFollow", { name: activeAccountLabel })}
                               </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="text-[10.5px] text-faint">{t("jobs.evalMenuNoModels")}</span>
+                              {loadState.cbAccounts.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {accountLabel(a)}
+                                  {!a.hasAuth ? ` · ${t("jobs.evalMenuAccountNotSignedIn")}` : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         )}
                       </div>
                     )}
@@ -453,64 +547,69 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         <>
           <div className="grid gap-1">
             {currentRow && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => pick(null)}
-                className="flex w-full items-center gap-2.5 rounded-xl border border-brand/30 bg-brand-soft/60 px-2.5 py-2 text-left transition-colors hover:bg-surface-hover"
-              >
-                <span className="size-2 shrink-0 rounded-full bg-brand" aria-hidden="true" />
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-baseline gap-1.5 text-[12.5px] font-medium text-foreground">
-                    {currentRow.name || cliDisplayName(currentRow.id)}
-                    {currentRow.version && (
-                      <span className="font-mono text-[10px] font-normal text-faint">{fmtVersion(currentRow.version)}</span>
-                    )}
+              <div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => pick(null)}
+                  className="flex w-full items-center gap-2.5 rounded-xl border border-brand/30 bg-brand-soft/60 px-2.5 py-2 text-left transition-colors hover:bg-surface-hover"
+                >
+                  <span className="size-2 shrink-0 rounded-full bg-brand" aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-baseline gap-1.5 text-[12.5px] font-medium text-foreground">
+                      {currentRow.name || cliDisplayName(currentRow.id)}
+                      {currentRow.version && (
+                        <span className="font-mono text-[10px] font-normal text-faint">{fmtVersion(currentRow.version)}</span>
+                      )}
+                    </span>
+                    <span className="mt-0.5 block text-[10.5px] text-faint">
+                      {loadState.currentModel
+                        ? t("jobs.evalMenuKeepModel", { model: loadState.currentModel })
+                        : t("jobs.evalMenuKeepModelAuto")}
+                    </span>
                   </span>
-                  <span className="mt-0.5 block text-[10.5px] text-faint">
-                    {loadState.currentModel
-                      ? t("jobs.evalMenuKeepModel", { model: loadState.currentModel })
-                      : t("jobs.evalMenuKeepModelAuto")}
+                  <span className="shrink-0 rounded-md bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand-text">
+                    {t("jobs.evalMenuBadgeCurrent")}
                   </span>
-                </span>
-                <span className="shrink-0 rounded-md bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand-text">
-                  {t("jobs.evalMenuBadgeCurrent")}
-                </span>
-              </button>
+                </button>
+                {accountChips(currentRow.id)}
+              </div>
             )}
             {others.map((cli) => {
               const selectable = isSelectableTool(cli);
               return (
-                <button
-                  key={cli.id}
-                  type="button"
-                  role="menuitem"
-                  disabled={!selectable}
-                  aria-disabled={!selectable}
-                  onClick={selectable ? () => pick({ cliId: cli.id }) : undefined}
-                  className={cn(
-                    "flex w-full items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-left transition-colors",
-                    selectable ? "hover:bg-surface-hover" : "cursor-not-allowed opacity-55",
-                  )}
-                >
-                  <span className="size-2 shrink-0 rounded-full bg-border" aria-hidden="true" />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex flex-wrap items-baseline gap-1.5 text-[12.5px] font-medium text-foreground">
-                      {cli.name || cliDisplayName(cli.id)}
-                      {cli.version && (
-                        <span className="font-mono text-[10px] font-normal text-faint">{fmtVersion(cli.version)}</span>
-                      )}
+                <div key={cli.id}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!selectable}
+                    aria-disabled={!selectable}
+                    onClick={selectable ? () => pick({ cliId: cli.id }) : undefined}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 rounded-xl border border-transparent px-2.5 py-2 text-left transition-colors",
+                      selectable ? "hover:bg-surface-hover" : "cursor-not-allowed opacity-55",
+                    )}
+                  >
+                    <span className="size-2 shrink-0 rounded-full bg-border" aria-hidden="true" />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-baseline gap-1.5 text-[12.5px] font-medium text-foreground">
+                        {cli.name || cliDisplayName(cli.id)}
+                        {cli.version && (
+                          <span className="font-mono text-[10px] font-normal text-faint">{fmtVersion(cli.version)}</span>
+                        )}
+                      </span>
+                      <span className="mt-0.5 block text-[10.5px] text-faint">
+                        {selectable ? t("jobs.evalMenuDefaultModel") : t("jobs.evalMenuUnusableHint")}
+                      </span>
                     </span>
-                    <span className="mt-0.5 block text-[10.5px] text-faint">
-                      {selectable ? t("jobs.evalMenuDefaultModel") : t("jobs.evalMenuUnusableHint")}
-                    </span>
-                  </span>
-                  {!selectable && (
-                    <span className="shrink-0 rounded-md border border-border px-1.5 py-0.5 text-[10px] font-medium text-faint">
-                      {t("jobs.evalMenuBadgeUnusable")}
-                    </span>
-                  )}
-                </button>
+                    {!selectable && (
+                      <span className="shrink-0 rounded-md border border-border px-1.5 py-0.5 text-[10px] font-medium text-faint">
+                        {t("jobs.evalMenuBadgeUnusable")}
+                      </span>
+                    )}
+                  </button>
+                  {selectable && accountChips(cli.id)}
+                </div>
               );
             })}
           </div>

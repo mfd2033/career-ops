@@ -60,6 +60,10 @@ export type PoolTaskMeta = {
   // Display-only facts: the pool never inspects them, it just holds them.
   cliId?: string;
   model?: string;
+  // 同账号串行（CodeBuddy）：codebuddy 的桶按「账号」切——同一账号（同一 home/auth）
+  // 同一时刻只允许 1 个 CLI 进程（上限恒为 1），不同账号各 1 个、可并行。
+  // 缺省 "default"（真实 USERPROFILE）。其它引擎忽略此字段。
+  accountId?: string;
   // 影子卡片接通：/api/run 的事件总线 runId（UUID）。/api/events 的帧按这个
   // UUID 索引，而工作器卡片按 pool id 键控——快照不带它，前端就无法把别的
   // 页签/扩展发起的单任务接到步骤流上，卡片永远停在「处理中」占位。仅
@@ -88,6 +92,7 @@ type Entry = {
   source: PoolSource;
   cliId?: string;
   model?: string;
+  accountId?: string;
   runId?: string;
   kind?: string;
   enqueuedAt: number;
@@ -114,9 +119,36 @@ function currentPoolSize(): number {
 
 let _testSize: number | null = null;
 
-/** 并发槽按 AI 工具分桶：同 cliId 的任务共用「每个工具 N 个」的名额；缺省合入默认桶。 */
-function engineKey(meta: { cliId?: string }): string {
-  return typeof meta.cliId === "string" ? meta.cliId.trim() : "";
+// 同账号串行的引擎：桶键 = `<cliId>:<accountId>`，桶上限恒为 1（不随 concurrencyPool 放宽）。
+// 原因：CodeBuddy CLI 的登录态是「一个 home 一份 auth」，多个进程同时启动会各自
+// AuthRefresh；refresh token 一次一换，并发刷新时其余进程拿到 401 且整条会话作废
+// （2026-12-29 日志：多进程同时 refresh，一个成功其余 401）。按账号串行从源头避开。
+const PER_ACCOUNT_ENGINES = new Set(["codebuddy"]);
+export const PER_ACCOUNT_CAP = 1;
+
+/** 并发池分桶键：普通引擎 = cliId；codebuddy = `codebuddy:<账号 id>`（缺省 default）。 */
+export function poolBucketKey(meta: { cliId?: string; accountId?: string }): string {
+  const cliId = typeof meta.cliId === "string" ? meta.cliId.trim() : "";
+  if (!cliId) return "";
+  if (PER_ACCOUNT_ENGINES.has(cliId)) {
+    const acct = typeof meta.accountId === "string" && meta.accountId.trim() ? meta.accountId.trim() : "default";
+    return `${cliId}:${acct}`;
+  }
+  return cliId;
+}
+
+/** 该桶的上限：同账号串行引擎恒为 1；其余 = 每工具并发上限（concurrencyPool）。 */
+export function poolBucketCap(key: string, perToolCap: number): number {
+  const ci = key.indexOf(":");
+  const cliId = ci >= 0 ? key.slice(0, ci) : key;
+  if (PER_ACCOUNT_ENGINES.has(cliId)) return PER_ACCOUNT_CAP;
+  return Math.max(1, Math.trunc(perToolCap) || 1);
+}
+
+/** 并发槽按 AI 工具分桶：同 cliId 的任务共用「每个工具 N 个」的名额；缺省合入默认桶。
+ *  codebuddy 例外：按账号分桶（poolBucketKey / poolBucketCap）。 */
+function engineKey(meta: { cliId?: string; accountId?: string }): string {
+  return poolBucketKey(meta);
 }
 
 /** Grant slots while room remains in the task's own tool bucket; FIFO within each bucket. */
@@ -132,7 +164,7 @@ function dispatch(): void {
     const entry = queue[i];
     const key = engineKey(entry);
     const used = busy.get(key) ?? 0;
-    if (used >= cap) {
+    if (used >= poolBucketCap(key, cap)) {
       i++;
       continue;
     }
@@ -162,6 +194,7 @@ export function acquire(meta: PoolTaskMeta): PoolHandle {
     source: meta.source,
     cliId: meta.cliId,
     model: meta.model,
+    accountId: meta.accountId,
     runId: meta.runId,
     kind: meta.kind,
     enqueuedAt: Date.now(),
@@ -226,6 +259,7 @@ export type PoolRunningTask = {
   source: PoolSource;
   cliId?: string;
   model?: string;
+  accountId?: string;
   runId?: string;
   kind?: string;
   startedAt: number;
@@ -241,6 +275,7 @@ export type PoolQueuedTask = {
   source: PoolSource;
   cliId?: string;
   model?: string;
+  accountId?: string;
   runId?: string;
   kind?: string;
   enqueuedAt: number;
@@ -258,6 +293,7 @@ export function listPool(): { running: PoolRunningTask[]; queued: PoolQueuedTask
       source: e.source,
       cliId: e.cliId,
       model: e.model,
+      accountId: e.accountId,
       runId: e.runId,
       kind: e.kind,
       // ADR-0044: real execution start (slot granted). A running entry always
@@ -274,6 +310,7 @@ export function listPool(): { running: PoolRunningTask[]; queued: PoolQueuedTask
       source: e.source,
       cliId: e.cliId,
       model: e.model,
+      accountId: e.accountId,
       runId: e.runId,
       kind: e.kind,
       enqueuedAt: e.enqueuedAt,

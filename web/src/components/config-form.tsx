@@ -13,7 +13,6 @@ import {
   ChevronRight,
   RefreshCw,
   Sparkles,
-  SquareTerminal,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CadenceSettings } from "@/components/followups/cadence-settings";
@@ -48,6 +47,7 @@ import { readScanMax, persistScanMax, SCAN_MAX_DEFAULT } from "@/lib/scan-max.mj
 import { writeConfigSnapshot } from "@/lib/config-store.mjs";
 import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
 import { hasCliAccount, hasCliTui } from "@/lib/cli-account-shared.mjs";
+import { CodebuddyAccountsPanel } from "@/components/codebuddy-accounts";
 import { useI18n } from "@/lib/i18n/context";
 
 type ModelOption = { id: string; label: string };
@@ -421,7 +421,6 @@ export function ConfigForm() {
   const [account, setAccount] = useState<CliAccountState | null>(null);
   const [accountNotice, setAccountNotice] = useState<"switched" | "switch-failed" | null>(null);
   // 「只能打开终端」的引擎（CodeBuddy）：账号在 TUI 里换，页面只记一个提示态。
-  const [tuiNotice, setTuiNotice] = useState<"opened" | "failed" | null>(null);
   // Loomy 引擎账号行：账号来自「粘贴密钥」档的 Loomy 多账号（同一份密钥库）。
   const [loomyVault, setLoomyVault] = useState<LoomyVaultView | null>(null);
   const [loomyVaultFailed, setLoomyVaultFailed] = useState(false);
@@ -500,12 +499,6 @@ export function ConfigForm() {
     }
   }
 
-  // 不走账号适配器的引擎（CodeBuddy）：只能把交互终端拉起来，登录命令由用户在
-  // 窗口里输入（/login、/logout），这里不代跑、也不判断登录是否完成。
-  useEffect(() => {
-    setTuiNotice(null);
-  }, [cliId]);
-
   const loadLoomyVault = useCallback(async (refresh = false): Promise<LoomyVaultView | null> => {
     try {
       const res = await fetch(`/api/quick-config${refresh ? "?refresh=1" : ""}`);
@@ -576,20 +569,6 @@ export function ConfigForm() {
       setLoomyAccountNotice("switch-failed");
     } finally {
       setLoomyAccountBusy(false);
-    }
-  }
-
-  async function openCliTui() {
-    setTuiNotice(null);
-    try {
-      const res = await fetch("/api/clis/open-tui", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cliId }),
-      });
-      setTuiNotice(res.ok ? "opened" : "failed");
-    } catch {
-      setTuiNotice("failed");
     }
   }
 
@@ -1648,43 +1627,9 @@ export function ConfigForm() {
                         )}
                       </div>
                     )}
-                    {/* 只提供「打开终端」的引擎（CodeBuddy）：账号在它自己的 TUI 里换，
-                        页面读不到身份、也没有可代跑的登录子命令，所以不给「当前账号」。 */}
-                    {hasCliTui(cliId) && selectedCli?.installed && (
-                      <div className="flex flex-wrap items-center justify-between gap-x-[18px] gap-y-2.5 border-t border-border px-5 py-2.5">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span
-                            aria-hidden
-                            className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-surface-hover text-muted"
-                          >
-                            <SquareTerminal className="size-3.5" />
-                          </span>
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className="text-[11px] text-faint">{t("config.tuiAccountLabel")}</span>
-                            <span className="text-[13.5px] font-semibold text-foreground">
-                              {t("config.tuiAccountValue")}
-                            </span>
-                            <span className="text-[11.5px] text-faint">· {t("config.tuiAccountHint")}</span>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void openCliTui()}
-                          className="cursor-pointer rounded-lg border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:bg-surface-hover hover:text-foreground max-sm:min-h-[44px]"
-                        >
-                          {t("config.tuiOpen")}
-                        </button>
-                        {tuiNotice && (
-                          <p
-                            role="status"
-                            aria-live="polite"
-                            className="basis-full text-[11.5px] leading-relaxed text-amber-700 dark:text-amber-400"
-                          >
-                            {t(tuiNotice === "opened" ? "config.tuiOpened" : "config.tuiOpenFailed")}
-                          </p>
-                        )}
-                      </div>
-                    )}
+                    {/* CodeBuddy：TUI 斜杠命令登录 + 多账号（每账号一个独立 home）。
+                        账号切换/新增/终端登录都在这个面板里；身份只读不存凭据。 */}
+                    {hasCliTui(cliId) && selectedCli?.installed && <CodebuddyAccountsPanel />}
                   </div>
                   <p className="mt-2 text-[11px] leading-relaxed text-faint">
                     {isLoomy ? (

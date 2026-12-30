@@ -320,12 +320,15 @@ test("every launcher-spawning route expands the entry before cmd sees it", () =>
   }
 });
 
-test("the config page shows CodeBuddy's terminal entry, not an account row", () => {
+test("the config page shows CodeBuddy's account panel (terminal entry inside it)", () => {
   const form = read("src/components/config-form.tsx");
   assert.ok(form.includes("hasCliTui(cliId)"), "页面没有按终端入口清单收口");
-  assert.ok(form.includes('"/api/clis/open-tui"'), "没有调用打开终端端点");
-  assert.ok(form.includes('t("config.tuiOpen")'), "缺少打开终端按钮文案");
-  assert.ok(form.includes('role="status"'), "打开后的提示不是 live region");
+  assert.ok(form.includes("<CodebuddyAccountsPanel />"), "页面没有挂 CodeBuddy 账号面板");
+  const panel = read("src/components/codebuddy-accounts.tsx");
+  assert.ok(panel.includes('"/api/clis/open-tui"'), "没有调用打开终端端点");
+  assert.ok(panel.includes('"/api/codebuddy-accounts"'), "没有调用账号登记表接口");
+  assert.ok(panel.includes('role="status"'), "操作后的提示不是 live region");
+  assert.ok(panel.includes('role="radiogroup"'), "账号列表不是单选组");
 });
 
 test("every account string exists in both languages", () => {
@@ -358,6 +361,24 @@ test("every account string exists in both languages", () => {
     "config.tuiOpen",
     "config.tuiOpened",
     "config.tuiOpenFailed",
+    "config.cbAccountsTitle",
+    "config.cbAccountsLoading",
+    "config.cbAccountsUnreadable",
+    "config.cbAccountsRetry",
+    "config.cbAccountsRefresh",
+    "config.cbAccountsSignedIn",
+    "config.cbAccountsNotSignedIn",
+    "config.cbAccountsDefault",
+    "config.cbAccountsInUse",
+    "config.cbAccountsOpenTui",
+    "config.cbAccountsRemove",
+    "config.cbAccountsAddPlaceholder",
+    "config.cbAccountsAdd",
+    "config.cbAccountsTuiHint",
+    "config.cbAccountsOpened",
+    "config.cbAccountsOpenFailed",
+    "config.cbAccountsSaveFailed",
+    "config.cbAccountsRemoved",
   ];
   for (const key of keys) {
     assert.ok(dict.includes(`"${key}"`), `缺 ${key} 英文键`);

@@ -76,9 +76,10 @@ export function effectiveEngineModel(cli, isCurrent, savedModel, pickedModel) {
  * @param {string[] | Set<string>} checkedIds
  * @param {Record<string, string>} models - cliId → 选中的模型（"" 表示默认档）
  * @param {string | null | undefined} savedModel
- * @returns {{ cliId: string, model?: string }[]}
+ * @param {Record<string, string>} [accounts] - cliId → 选中的账号 id（仅 CodeBuddy；"" 表示跟随当前账号）
+ * @returns {{ cliId: string, model?: string, accountId?: string }[]}
  */
-export function buildBatchEnginePicks(split, checkedIds, models, savedModel) {
+export function buildBatchEnginePicks(split, checkedIds, models, savedModel, accounts) {
   const checked = checkedIds instanceof Set ? checkedIds : new Set(Array.isArray(checkedIds) ? checkedIds : []);
   const picks = [];
   const rows = [...(split.current ? [split.current] : []), ...(split.others ?? [])];
@@ -89,7 +90,8 @@ export function buildBatchEnginePicks(split, checkedIds, models, savedModel) {
     let model = "";
     if (isCurrent) model = picked || (typeof savedModel === "string" ? savedModel : "");
     else model = picked;
-    picks.push(model ? { cliId: cli.id, model } : { cliId: cli.id });
+    const acct = typeof (accounts ?? {})[cli.id] === "string" ? accounts[cli.id] : "";
+    picks.push({ cliId: cli.id, ...(model ? { model } : {}), ...(acct ? { accountId: acct } : {}) });
   }
   return picks;
 }
