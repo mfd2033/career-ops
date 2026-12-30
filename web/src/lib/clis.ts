@@ -20,6 +20,7 @@ import { isNodeScript, spawnTargetFor } from "./spawn-cli.mjs";
 import { claudeCliArgs } from "./claude-invocation.mjs";
 import { parseQoderEvent, qoderCliArgs } from "./qoder-invocation.mjs";
 import { codebuddyCliArgs, parseCodebuddyEvent } from "./codebuddy-invocation.mjs";
+import { qwenworkCliArgs } from "./qwenwork-invocation.mjs";
 import { opencodeStreamArgs, parseOpencodeEvent } from "./opencode-invocation.mjs";
 import { dropForeignModel } from "./model-ownership.mjs";
 
@@ -365,11 +366,13 @@ export const KNOWN: CliSpec[] = [
   // 目录交给探测；spawn 由 spawn-cli.mjs 走 node 解释器（.js + node shebang）。
   // 凭据（OpenAI 兼容 MaaS：base/key/model）由 resolveCli 铸造并注入 process.env，
   // 见 qwenwork-runtime.mjs。`--approval-mode auto-edit` 允许落盘（evaluate/pdf 要写
-  // 报告），shell 仍需审批、headless 下不可用——这一「无逐工具白名单」的边界与非
-  // Claude 引擎同属 #2507，不在本次半修。
+  // 报告），但 shell 在 headless 下默认被摘掉、仍需审批——故 worker 路径改用
+  // `streamArgsFor: qwenworkCliArgs`，逐 kind 下发 qwen-code 的 `--allowed-tools` /
+  // `--exclude-tools`（口径与 claude-invocation.mjs 的 toolScopeFor 同源，见
+  // qwenwork-invocation.mjs）：persisting kind 拿回 shell，只读 kind 明确排除。
   // 千问办公（QwenWorkCN）的 qwen-code 支持 `-o stream-json`（Claude Code 兼容
   // 的 JSONL：system/init、assistant(tool_use/text)、result），故 worker 路径用
-  // streamArgs 打开结构化输出、parseEvent 用 parseQwenworkEvent 还原工具步骤，
+  // streamArgsFor 打开结构化输出、parseEvent 用 parseQwenworkEvent 还原工具步骤，
   // 并从 assistant 消息的 text 块取文本——不开 partial messages 时 qwen-code
   // 不发 stream_event 增量，直接复用 parseClaudeEvent 会把文本丢掉，已落盘的任务
   // 被误判成「produced no output」（2026-12-29，2199 实案）。args 仍保留纯文本
@@ -386,7 +389,7 @@ export const KNOWN: CliSpec[] = [
     // --chat-recording：让 headless 会话落盘，否则 `--resume <id>` 找不到会话
     // （qwen-code `--help`：不记录时 --continue/--resume 不可用）。派发侧还会由
     // /api/run 追加 `--session-id <uuid>`（canResumeSession 命中）确定会话号。
-    streamArgs: (p) => ["-p", p, "--approval-mode", "auto-edit", "-o", "stream-json", "--chat-recording"],
+    streamArgsFor: qwenworkCliArgs,
     parseEvent: parseQwenworkEvent,
     model: MODELS.qwenwork,
   },
