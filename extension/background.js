@@ -1460,6 +1460,83 @@ async function sendFollowup(msg, sender) {
   };
 }
 
+// ---- 聊天跳转：只带用户到该职位的聊天窗口，不填字、不发送（💬 入口）----------
+//
+// 三站与「自动跟进」共用同一跳定位：职位页 → 点「立即沟通 / 继续沟通」→ 聊天窗口。
+// BOSS 点完是整页跳转，所以同样由 SW 接力（navigating → 等加载 → entryClicked）。
+// 前程无忧网页端没有聊天，不走扩展，由 web 侧直接弹二维码。
+
+const FOLLOWUP_CHAT_HOSTS = ["zhipin.com", "liepin.com", "zhaopin.com"];
+
+function isFollowupChatUrl(raw) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  const host = parsed.hostname.toLowerCase();
+  return FOLLOWUP_CHAT_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+/**
+ * 点完「立即沟通 / 继续沟通」后等页面稳定再让内容脚本判断聊天框在不在：
+ * 整页跳转（BOSS）等 complete；同页弹窗（猎聘等，tab 一直 complete）只给一拍渲染。
+ * 不复用 waitTabLoaded 直接等：页面没跳转时它要挂满超时，用户会觉得点了没反应。
+ */
+async function settleAfterChatEntry(tabId) {
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  let tab = null;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {
+    tab = null;
+  }
+  if (tab && tab.status === "loading") await waitTabLoaded(tabId, 8000);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+}
+
+async function openFollowupChat(msg) {
+  const url = typeof (msg && msg.url) === "string" ? msg.url.trim() : "";
+  if (!isFollowupChatUrl(url)) return { ok: false, status: "failed", reason: "unsupported-site" };
+
+  // 同一职位页已开 → 提到前台复用；没开 → 新开并等加载。
+  let tab = await findFollowupTab(url);
+  if (tab && typeof tab.id === "number") {
+    await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    if (typeof tab.windowId === "number") await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  } else {
+    tab = await openFollowupTab(url);
+  }
+  if (!tab || typeof tab.id !== "number") return { ok: false, status: "failed", reason: "no-tab" };
+
+  let lastError = null;
+  let entryClicked = false;
+  for (let attempt = 0; attempt < FOLLOWUP_CONTENT_RETRY; attempt += 1) {
+    try {
+      const res = await chrome.tabs.sendMessage(tab.id, { type: "followup-open-chat", entryClicked });
+      if (res && res.status === "navigating") {
+        // 与发送链路同一接力：点完入口后由 SW 等页面稳定，再让（新）文档看聊天框在不在。
+        await settleAfterChatEntry(tab.id);
+        entryClicked = true;
+        continue;
+      }
+      if (res && typeof res === "object") return { ...res, tabId: tab.id };
+    } catch (err) {
+      lastError = err;
+      await new Promise((resolve) => setTimeout(resolve, FOLLOWUP_CONTENT_RETRY_MS));
+    }
+  }
+  return {
+    ok: false,
+    status: "failed",
+    reason: "no-content-script",
+    detail: (lastError && lastError.message) || null,
+    tabId: tab.id,
+  };
+}
+
 // ---- 消息列表职位解析（BOSS / 智联 / 猎聘） --------------------------------
 //
 // 总原则：不动 host_permissions，也不把「职位 ID」写进会话列表。BOSS 的职位
@@ -1905,6 +1982,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // sender 带过来是为了记住发起面板的 tab：sent 收尾时把焦点还给面板。
         try {
           sendResponse(await sendFollowup(msg, sender));
+        } catch (err) {
+          sendResponse({ ok: false, status: "failed", reason: "exception", detail: (err && err.message) || String(err) });
+        }
+        break;
+      }
+      case "followup-chat-open": {
+        // 💬 聊天跳转：只打开该职位的聊天窗口，不填字、不发送。与 followup-send
+        // 分开，发送路径的「确认话术」门槛不因这个入口降低。
+        try {
+          sendResponse(await openFollowupChat(msg));
         } catch (err) {
           sendResponse({ ok: false, status: "failed", reason: "exception", detail: (err && err.message) || String(err) });
         }

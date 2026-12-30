@@ -406,6 +406,26 @@
     return location.pathname.replace(/\/+$/, "") === "/web/geek/chat";
   }
 
+  /**
+   * 只把页面带到聊天窗口，不写一个字、不点发送（💬 聊天跳转入口）。
+   * 与 runSend 共用同一跳「点入口 → SW 接力」的导航处理（BOSS 点完是整页跳转）：
+   *   opened      页面已在聊天窗口（聊天输入框可见）
+   *   navigating  刚点了「立即沟通 / 继续沟通」，交回 SW 等页面加载后再来一次
+   *   failed      页面上没有入口（no-entry）或点完等不到聊天框（no-input）
+   */
+  async function runOpenChat(msg) {
+    const site = P.siteForUrl(location.href);
+    if (!site) return { ok: false, status: "failed", reason: "unsupported-site" };
+    const entryClicked = Boolean(msg && msg.entryClicked === true);
+    if (currentInput()) return { ok: true, status: "opened", site: site.id };
+    if (!entryClicked && clickChatEntry()) {
+      return { ok: true, status: "navigating", site: site.id };
+    }
+    const input = await findInput(entryClicked ? 5000 : 2500);
+    if (input) return { ok: true, status: "opened", site: site.id };
+    return { ok: false, status: "failed", reason: entryClicked ? "no-input" : "no-entry", site: site.id };
+  }
+
   async function runSend(msg) {
     const text = P.joinMessage(msg && msg.text);
     if (!text) return { ok: false, status: "failed", reason: "empty-text" };
@@ -595,8 +615,9 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg || msg.type !== "followup-send") return undefined;
-    runSend(msg).then(sendResponse, (err) => {
+    if (!msg || (msg.type !== "followup-send" && msg.type !== "followup-open-chat")) return undefined;
+    const run = msg.type === "followup-open-chat" ? runOpenChat(msg) : runSend(msg);
+    run.then(sendResponse, (err) => {
       sendResponse({
         ok: false,
         status: "failed",

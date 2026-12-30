@@ -217,6 +217,17 @@ export const en: Dict = {
   "followups.autoReason.input-not-registered": "the chat box kept its send button disabled — the site never took the text",
   "followups.autoReason.unknown": "unknown reason",
 
+  // ── chat-jump-button.tsx / qr-chat-dialog.tsx（聊天跳转 💬）──
+  "followups.chatAction": "Open chat",
+  "followups.chatActionQr": "Scan to chat (51job chat is app-only)",
+  "followups.chatOpened": "Opened {site} chat",
+  "followups.chatFallback": "Opened the job page — click “Continue chat” there to open the conversation",
+  "followups.chatQrTitle": "51job · Scan to chat",
+  "followups.chatQrHint": "Scan with the 51job app to open this job, then tap “Chat now” to message the recruiter. 51job has no web chat.",
+  "followups.chatQrClose": "Close",
+  "followups.chatQrAlt": "Job link QR code",
+  "followups.chatQrUnavailable": "Couldn't generate the QR code",
+
   // ── log-followup-button.tsx（报告页入口，ADR-0075）──
   "followups.loggedToast": "Follow-up logged",
 
@@ -442,6 +453,17 @@ export const zh: Dict = {
   "followups.autoReason.unknown-target": "聊天页停在一条不明会话上没有从岗位页点「继续沟通」进来，为免发错人不发",
   "followups.autoReason.input-not-registered": "聊天框的发送按钮一直处于禁用态——站点没接收这段文字",
   "followups.autoReason.unknown": "未知原因",
+
+  // ── chat-jump-button.tsx / qr-chat-dialog.tsx（聊天跳转 💬）──
+  "followups.chatAction": "打开聊天",
+  "followups.chatActionQr": "扫码聊天（前程无忧聊天在手机 App 上）",
+  "followups.chatOpened": "已打开 {site} 聊天窗口",
+  "followups.chatFallback": "已打开职位页，请点「继续沟通」进入聊天",
+  "followups.chatQrTitle": "前程无忧 · 扫码聊天",
+  "followups.chatQrHint": "用前程无忧 App 扫码打开该职位，在 App 里点「立即沟通」即可和 HR 聊天。网页端没有聊天窗口，只能扫码。",
+  "followups.chatQrClose": "关闭",
+  "followups.chatQrAlt": "职位链接二维码",
+  "followups.chatQrUnavailable": "二维码生成失败",
 
   // ── log-followup-button.tsx（报告页入口，ADR-0075）──
   "followups.loggedToast": "已记录",

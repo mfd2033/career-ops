@@ -343,8 +343,11 @@ test("停留条：顶部居中、G3-B 圆角、可中断、带降级", () => {
   assert.ok(SETTLE_BAR.includes("TEXT_CANCEL_FAILED"), "取消失败要如实回执，不能假成功");
 });
 
-test("内容脚本只在三站生效，且发送后做两项回读", () => {
-  assert.ok(EXT_JS.includes('msg.type !== "followup-send"'), "内容脚本必须只应答 followup-send");
+test("内容脚本只应答 followup-send 与 followup-open-chat 两条消息", () => {
+  assert.ok(
+    EXT_JS.includes('msg.type !== "followup-send" && msg.type !== "followup-open-chat"'),
+    "内容脚本必须只应答 followup-send / followup-open-chat",
+  );
   assert.ok(EXT_JS.includes("P.verifySend("), "必须调用纯逻辑层的回读校验");
   assert.ok(EXT_JS.includes("waitCleared("), "必须等输入框清空");
   assert.ok(EXT_JS.includes("readMessages("), "必须读聊天流做回显比对");

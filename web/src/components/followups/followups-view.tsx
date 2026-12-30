@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { fieldCls } from "@/components/ui/field-styles";
 import { CompanyLogo } from "@/components/company-logo";
 import { AutoFollowupDialog } from "@/components/followups/auto-followup-dialog";
+import { ChatJumpButton } from "@/components/followups/chat-jump-button";
 import { LogDialog } from "@/components/followups/log-dialog";
 import { NextDateDialog } from "@/components/followups/next-date-dialog";
 import { StatusPill } from "@/components/followups/status-pill";
@@ -682,6 +683,9 @@ function FollowupRow({
         </td>
         <td className="whitespace-nowrap px-2.5 py-3">
           <span className="inline-flex items-center gap-0.5">
+             {/* 聊天跳转（💬）排最左（2026-12-30）：只把用户带到该职位的聊天窗口，不发送；
+                 前程无忧走扫码弹窗，其余来源不渲染。 */}
+             <ChatJumpButton entry={e} variant="row" />
              {/* 主操作：自动跟进（确认话术 → 扩展代发 → 回填记录）。其余动作降级为 faint。
                  51job 暂无 web 端聊天（聊天只在手机 App 上），整枚入口不渲染，只留「记录跟进」。 */}
              {!isAutoFollowupExcluded(e.postingUrl) && (
