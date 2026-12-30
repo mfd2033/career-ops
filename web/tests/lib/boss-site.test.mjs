@@ -76,6 +76,8 @@ test("bossJobOfflineHint: jobLimit=1 / jobValidStatus=2 / 文案判下线，未�
   assert.equal(bossJobOfflineHint({ job: { jobValidStatus: 2 } }), true);
   assert.equal(bossJobOfflineHint({ jobStatusDesc: "职位已关闭" }), true);
   assert.equal(bossJobOfflineHint({ jobStatusDesc: "招聘中" }), false);
+  assert.equal(bossJobOfflineHint({ jobStatusDesc: "职位已不存在" }), true);
+  assert.equal(bossJobOfflineHint({ jobStatus: "已不存在" }), true);
   assert.equal(bossJobOfflineHint({ offline: true }), true);
   assert.equal(bossJobOfflineHint({}), null);
   assert.equal(bossJobOfflineHint(null), null);

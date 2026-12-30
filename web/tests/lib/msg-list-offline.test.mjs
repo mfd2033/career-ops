@@ -49,9 +49,38 @@ test("detectJobOfflineFromHtml: BOSS 已关闭/在线/风控页", () => {
   assert.equal(detect(url, "<html>请完成安全验证</html>"), null);
 });
 
+test("detectJobOfflineFromHtml: BOSS 删岗 404 页（您访问的页面不存在）判下线", () => {
+  const detect = new Function(`${bodyOf(BG, "detectJobOfflineFromHtml")}; return detectJobOfflineFromHtml;`)();
+  const url = "https://www.zhipin.com/job_detail/0feab0c922d4aafb0nxz0t61F1ZZ.html";
+  assert.equal(
+    detect(url, '<title>您访问的页面不存在-BOSS直聘</title><h1>Oops!</h1><h2>您访问的页面不存在～</h2>'),
+    true,
+  );
+  assert.equal(detect(url, '<div class="job-status">该职位已不存在</div>'), true);
+});
+
+test("check-job-offline: 详情页 HTTP 404/410 直接判下线", () => {
+  const body = bodyOf(BG, "fetchRawHtml");
+  assert.match(body, /!res\.ok\) return \{ ok: false, status: res\.status/);
+  const bgCase = BG.slice(BG.indexOf('case "check-job-offline":'));
+  assert.match(bgCase, /r\.status === 404 \|\| r\.status === 410/);
+  assert.match(bgCase, /sendResponse\(\{ ok: true, offline: true \}\)/);
+});
+
 test("background: 已接入 check-job-offline 与原始 HTML 抓取", () => {
   assert.match(BG, /case "check-job-offline":/);
   assert.match(BG, /async function fetchRawHtml\(/);
+});
+
+test("site-boss: 详情页 404 判下线，且会话接口的「在线」不压过页面判定", () => {
+  const BOSS = readFileSync(new URL("../../../extension/site-boss.js", import.meta.url), "utf8");
+  const page = bodyOf(BOSS, "checkBossJobOfflineByPage");
+  assert.match(page, /r\.status === 404 \|\| r\.status === 410\) return true/);
+  assert.match(page, /您访问的页面不存在/);
+  const check = bodyOf(BOSS, "checkMsgJobOffline");
+  assert.doesNotMatch(check, /if \(hint != null\) return hint/);
+  assert.match(check, /if \(hint === true\) return true/);
+  assert.match(check, /if \(apiOnline\) return false/);
 });
 
 test("core: 消息列表渲染接入下线判定、全部评估栏与批量派发", () => {

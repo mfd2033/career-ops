@@ -613,12 +613,12 @@
     const desc = read(["jobStatusDesc", "jobStateDesc", "jobStatusName", "statusDesc"]);
     if (desc != null) {
       const t = String(desc);
-      if (/下线|关闭|暂停|停止招聘|失效|过期/.test(t)) return true;
+      if (/下线|关闭|暂停|停止招聘|失效|过期|不存在/.test(t)) return true;
       if (/在线|招聘中|发布中|正常/.test(t)) return false;
     }
     const status = read(["jobStatus", "jobState"]);
     if (typeof status === "string") {
-      if (/下线|关闭|暂停|停止招聘|失效|过期/.test(status)) return true;
+      if (/下线|关闭|暂停|停止招聘|失效|过期|不存在/.test(status)) return true;
       if (/在线|招聘中|发布中|正常/.test(status)) return false;
     }
     return null;
@@ -692,13 +692,17 @@
     if (typeof fetch !== "function" || !url) return null;
     try {
       const r = await fetch(url, { credentials: "include" });
-      if (!r || !r.ok) return null;
+      if (!r) return null;
+      // 岗位被删除后 BOSS 详情页返回 404（「您访问的页面不存在」）。
+      if (r.status === 404 || r.status === 410) return true;
+      if (!r.ok) return null;
       const html = await r.text();
       if (!html) return null;
       const slim = html
         .replace(/<!--[\s\S]*?-->/g, "")
         .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
-      if (/职位已关闭|该职位已关闭|职位已下线|该职位已下线|停止招聘/.test(slim)) return true;
+      if (/职位已关闭|该职位已关闭|职位已下线|该职位已下线|停止招聘|职位不存在|职位已不存在/.test(slim)) return true;
+      if (/您访问的页面不存在|页面不存在-BOSS直聘/.test(slim)) return true;
       if (/job-sec-text|job-detail/.test(html)) return false;
       return null;
     } catch {
@@ -713,6 +717,9 @@
     } catch {
       parts = null;
     }
+    // 会话接口说「在线」不代表详情页还在（实测删岗后接口仍可能回在线），只把
+    // 接口的「下线」当真；页面判定（404/关闭文案）优先于接口的「在线」。
+    let apiOnline = false;
     if (parts && typeof parts === "object") {
       let list = await getBossChatList(false);
       let hit = matchBossListEntry(list, parts);
@@ -722,20 +729,24 @@
       }
       if (hit) {
         const hint = bossJobOfflineHint(hit);
-        if (hint != null) return hint;
+        if (hint === true) return true;
+        if (hint === false) apiOnline = true;
         const data = await fetchBossJobData(hit);
         if (data) {
           const apiHint = bossJobOfflineHint(data);
-          if (apiHint != null) return apiHint;
+          if (apiHint === true) return true;
+          if (apiHint === false) apiOnline = true;
           const jobSource = data.jobSource != null ? data.jobSource : hit.jobSource != null ? hit.jobSource : hit.friendSource;
           const enter = await fetchBossEnterInfo(hit.securityId, jobSource);
           const enterHint = bossJobOfflineHint(enter);
-          if (enterHint != null) return enterHint;
+          if (enterHint === true) return true;
+          if (enterHint === false) apiOnline = true;
         }
       }
     }
     const pageHint = await checkBossJobOfflineByPage(res && res.url);
     if (pageHint != null) return pageHint;
+    if (apiOnline) return false;
     return checkJobOfflineByUrl(res && res.url);
   }
 

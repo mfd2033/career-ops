@@ -1255,8 +1255,8 @@ async function fetchRawHtml(rawUrl) {
   try {
     const res = await fetch(u.toString(), { credentials: "include", signal: ctrl.signal });
     const html = await res.text();
-    if (!res.ok) return { ok: false, error: `详情页抓取失败：HTTP ${res.status}` };
-    return { ok: true, html, url: res.url && res.url !== u.toString() ? res.url : "" };
+    if (!res.ok) return { ok: false, status: res.status, error: `详情页抓取失败：HTTP ${res.status}` };
+    return { ok: true, status: res.status, html, url: res.url && res.url !== u.toString() ? res.url : "" };
   } catch (err) {
     const aborted = err && (err.name === "AbortError" || err.code === 20);
     return { ok: false, error: aborted ? "详情页抓取超时" : `详情页抓取失败：${(err && err.message) || err}` };
@@ -1293,8 +1293,10 @@ function detectJobOfflineFromHtml(rawUrl, html) {
     const slim = text
       .replace(/<!--[\s\S]*?-->/g, "")
       .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
-    if (/职位已关闭|该职位已关闭|职位已下线|该职位已下线|停止招聘/.test(slim)) return true;
-    if (/"jobStatusDesc"\s*:\s*"[^"]*(?:关闭|下线|停止招聘)/.test(text)) return true;
+    if (/职位已关闭|该职位已关闭|职位已下线|该职位已下线|停止招聘|职位不存在|职位已不存在/.test(slim)) return true;
+    // 已删除/不存在的职位 BOSS 返回 404 页「您访问的页面不存在-BOSS直聘」，不是「职位已关闭」。
+    if (/您访问的页面不存在|页面不存在-BOSS直聘/.test(slim)) return true;
+    if (/"jobStatusDesc"\s*:\s*"[^"]*(?:关闭|下线|停止招聘|不存在)/.test(text)) return true;
     if (/class="[^"]*job-sec-text|class="[^"]*job-detail/.test(text)) return false;
     return null;
   }
@@ -1992,6 +1994,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const rawUrl = msg && msg.url ? String(msg.url) : "";
         const r = await fetchRawHtml(rawUrl);
         if (!r.ok) {
+          // 详情页 404/410 即职位已不存在（BOSS 删岗后返回「页面不存在」），直接判下线。
+          if (r.status === 404 || r.status === 410) {
+            sendResponse({ ok: true, offline: true });
+            break;
+          }
           sendResponse({ ok: false, offline: null, error: r.error });
           break;
         }
