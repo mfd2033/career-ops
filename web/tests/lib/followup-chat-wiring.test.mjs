@@ -51,7 +51,8 @@ test("入口按钮：只在四家平台渲染；先探扩展再发 followup-chat
 
 test("51job 二维码弹窗：本地生成二维码，支持 Esc 与点遮罩关闭", () => {
   assert.ok(QR_DIALOG.includes('from "qrcode-generator"'), "二维码必须本地生成，不依赖外部服务");
-  assert.ok(QR_DIALOG.includes("createDataURL("), "用二维码库输出图片 data URL");
+  assert.ok(QR_DIALOG.includes("createSvgTag("), "二维码输出 SVG（矢量缩放不发虚）");
+  assert.ok(QR_DIALOG.includes("data:image/svg+xml"), "二维码经 data URL 给 img，不落外链");
   assert.ok(QR_DIALOG.includes('e.key === "Escape"'), "Esc 关闭");
   assert.ok(QR_DIALOG.includes("e.target === e.currentTarget"), "点遮罩关闭");
   assert.ok(QR_DIALOG.includes("bg-white"), "二维码区域固定白底（深色主题可扫）");

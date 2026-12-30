@@ -17,7 +17,9 @@ export function QrChatDialog({ entry, onClose }: { entry: CadenceEntry; onClose:
       const qr = qrcode(0, "M");
       qr.addData(url);
       qr.make();
-      return qr.createDataURL(4, 2);
+      // SVG 走 data URL：矢量缩放到 196px 仍然边缘锐利，模块宽度均匀，比 GIF 放大利于扫码。
+      const svg = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     } catch {
       return "";
     }
@@ -68,7 +70,6 @@ export function QrChatDialog({ entry, onClose }: { entry: CadenceEntry; onClose:
               width={196}
               height={196}
               className="block size-[196px]"
-              style={{ imageRendering: "pixelated" }}
             />
           ) : (
             <span className="text-xs text-faint">{t("followups.chatQrUnavailable")}</span>
