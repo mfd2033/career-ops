@@ -1,7 +1,7 @@
 // 评估工具菜单的「上次选择」记忆（纯逻辑，node --test 可直接钉住）。
 //
-// 记几样东西：上次在单选菜单里选的工具、每个工具上次用的模型、CodeBuddy / CodeArts
-// 上次选的账号。存在服务端 ~/.career-ops-web/config.json 的 evalMemory 字段里，Web 端与
+// 记几样东西：上次在单选菜单里选的工具、每个工具上次用的模型、CodeBuddy / CodeArts /
+// 千问办公上次选的账号。存在服务端 ~/.career-ops-web/config.json 的 evalMemory 字段里，Web 端与
 // 招聘平台扩展共用同一份；只影响 ▾ 菜单的默认带出，不改配置页的「当前使用」。
 
 const MAX_MODELS = 64;
@@ -19,7 +19,7 @@ function cleanId(v) {
 /**
  * 清洗任意输入的记忆对象：只留合法字符串，脏值一律丢弃而不是报错。
  * @param {unknown} raw
- * @returns {{ cliId?: string, models: Record<string, string>, codebuddyAccountId?: string, codeartsAccountId?: string }}
+ * @returns {{ cliId?: string, models: Record<string, string>, codebuddyAccountId?: string, codeartsAccountId?: string, qwenworkAccountId?: string }}
  */
 export function sanitizeEvalMemory(raw) {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -40,6 +40,8 @@ export function sanitizeEvalMemory(raw) {
   if (account) out.codebuddyAccountId = account;
   const codeartsAccount = cleanId(src.codeartsAccountId);
   if (codeartsAccount) out.codeartsAccountId = codeartsAccount;
+  const qwenworkAccount = cleanId(src.qwenworkAccountId);
+  if (qwenworkAccount) out.qwenworkAccountId = qwenworkAccount;
   return out;
 }
 
@@ -69,6 +71,10 @@ export function mergeEvalMemory(current, patch) {
   if (Object.prototype.hasOwnProperty.call(rawPatch, "codeartsAccountId") && rawPatch.codeartsAccountId === "") {
     codeartsAccount = "";
   }
+  let qwenworkAccount = next.qwenworkAccountId || base.qwenworkAccountId || "";
+  if (Object.prototype.hasOwnProperty.call(rawPatch, "qwenworkAccountId") && rawPatch.qwenworkAccountId === "") {
+    qwenworkAccount = "";
+  }
   let cliId = next.cliId || base.cliId || "";
   if (Object.prototype.hasOwnProperty.call(rawPatch, "cliId") && rawPatch.cliId === "") cliId = "";
   return {
@@ -76,6 +82,7 @@ export function mergeEvalMemory(current, patch) {
     models: mergedModels,
     ...(account ? { codebuddyAccountId: account } : {}),
     ...(codeartsAccount ? { codeartsAccountId: codeartsAccount } : {}),
+    ...(qwenworkAccount ? { qwenworkAccountId: qwenworkAccount } : {}),
   };
 }
 
@@ -122,7 +129,7 @@ export function buildSingleEnginePick(p) {
   const cliId = cleanId(p && p.selectedCliId);
   if (!cliId) return null;
   const model = cleanId(p.pickedModel);
-  const accountId = cliId === "codebuddy" || cliId === "codearts" ? cleanId(p.accountId) : "";
+  const accountId = cliId === "codebuddy" || cliId === "codearts" || cliId === "qwenwork" ? cleanId(p.accountId) : "";
   const isCurrent = !!p.currentCliId && cliId === p.currentCliId;
   const saved = typeof p.currentModel === "string" ? p.currentModel : "";
   if (isCurrent) {
@@ -141,13 +148,14 @@ export function memoryPatchFromPick(pick) {
   const cliId = cleanId(pick && pick.cliId);
   if (!cliId) return { models: {} };
   const model = cleanId(pick.model);
-  const accountId = cliId === "codebuddy" || cliId === "codearts" ? cleanId(pick.accountId) : "";
+  const accountId = cliId === "codebuddy" || cliId === "codearts" || cliId === "qwenwork" ? cleanId(pick.accountId) : "";
   return {
     cliId,
     // 空串也一并带上：服务端把它当作「清除该工具记住的模型」，回到默认档。
     models: { [cliId]: model },
     ...(cliId === "codebuddy" ? { codebuddyAccountId: accountId } : {}),
     ...(cliId === "codearts" ? { codeartsAccountId: accountId } : {}),
+    ...(cliId === "qwenwork" ? { qwenworkAccountId: accountId } : {}),
   };
 }
 
@@ -159,6 +167,7 @@ export function memoryPatchFromPicks(picks) {
   const models = {};
   let codebuddyAccountId = null;
   let codeartsAccountId = null;
+  let qwenworkAccountId = null;
   for (const pick of Array.isArray(picks) ? picks : []) {
     const cliId = cleanId(pick && pick.cliId);
     if (!cliId) continue;
@@ -166,10 +175,12 @@ export function memoryPatchFromPicks(picks) {
     models[cliId] = model;
     if (cliId === "codebuddy") codebuddyAccountId = cleanId(pick.accountId);
     if (cliId === "codearts") codeartsAccountId = cleanId(pick.accountId);
+    if (cliId === "qwenwork") qwenworkAccountId = cleanId(pick.accountId);
   }
   return {
     models,
     ...(codebuddyAccountId !== null ? { codebuddyAccountId } : {}),
     ...(codeartsAccountId !== null ? { codeartsAccountId } : {}),
+    ...(qwenworkAccountId !== null ? { qwenworkAccountId } : {}),
   };
 }

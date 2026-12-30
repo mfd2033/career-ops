@@ -397,7 +397,7 @@ test("服务端批量路由：按每个工具清洗模型，worker 逐项取引�
   assert.match(evaluate, /withModelFlag\(\s*invocation\.args, spec\.model, engine\.model,?\s*\)/);
   assert.match(evaluate, /acquire\(\{\s*url,\s*title: dispatchedLabel\(url\),\s*reportNum: num,\s*source: "batch",\s*cliId: engine\.cliId,\s*model: engine\.model \|\| undefined,/);
   const accountIdRe =
-    /accountId:\s*resolveCodebuddyAccountId\(engine\.cliId, engine\.accountId, root\) \|\| (?:resolveCodeartsAccountId\(engine\.cliId, engine\.accountId, root\) \|\| )?undefined/;
+    /accountId:\s*resolveCodebuddyAccountId\(engine\.cliId, engine\.accountId, root\) \|\| (?:resolveCodeartsAccountId\(engine\.cliId, engine\.accountId, root\) \|\| )?(?:resolveQwenworkAccountId\(engine\.cliId, engine\.accountId, root\) \|\| )?undefined/;
   assert.match(evaluate, accountIdRe, "入池必须带有效账号（同账号串行分桶）");
   assert.match(checkup, accountIdRe, "体检入池也必须带有效账号");
 });

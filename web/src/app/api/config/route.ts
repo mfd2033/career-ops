@@ -60,7 +60,13 @@ export async function POST(req: Request) {
       // 菜单「上次选择」记忆：增量合并（各入口只提交自己这次选的工具/模型/账号），
       // 清洗后为空就删掉该键，避免脏值落盘。
       const merged = mergeEvalMemory(next.evalMemory, rec.evalMemory);
-      if (merged.cliId || merged.codebuddyAccountId || Object.keys(merged.models).length > 0) {
+      if (
+        merged.cliId ||
+        merged.codebuddyAccountId ||
+        merged.codeartsAccountId ||
+        merged.qwenworkAccountId ||
+        Object.keys(merged.models).length > 0
+      ) {
         next.evalMemory = merged;
       } else {
         delete next.evalMemory;

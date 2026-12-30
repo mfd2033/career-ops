@@ -167,9 +167,12 @@ export function spawnHeadlessCli(binPath, args, options) {
       typeof baseEnv.CODEARTS_ACCOUNT_HOME === "string" ? baseEnv.CODEARTS_ACCOUNT_HOME : "";
     prepareCodeartsRuntime(binPath, options?.cwd, accountHome || undefined);
   }
-  // 千问办公：凭据由 prepareQwenworkRuntime 缓存在模块里，这里按当前入口注入
-  // 子进程环境。不写宿主 process.env，同批其它引擎的 resolveCli 清不到它。
-  const qwenworkEnv = isQwenworkCli(binPath) ? qwenworkSpawnEnv() : {};
+  // 千问办公：凭据由 prepareQwenworkRuntime 按账号缓存在模块里，这里按当前入口
+  // 与账号标记注入子进程环境。不写宿主 process.env，同批其它引擎的 resolveCli
+  // 清不到它；多账号时调用方经 qwenworkAccountEnv 传入 CAREER_OPS_QWENWORK_ACCOUNT。
+  const qwenworkAccount =
+    typeof baseEnv.CAREER_OPS_QWENWORK_ACCOUNT === "string" ? baseEnv.CAREER_OPS_QWENWORK_ACCOUNT : "";
+  const qwenworkEnv = isQwenworkCli(binPath) ? qwenworkSpawnEnv(qwenworkAccount) : {};
   // detached: true 让 CLI 成为独立进程组/session leader (POSIX)。
   // 终止时按进程组发信号才能连带杀掉 CLI 运行中派生的子进程。
   const child = spawn(target.command, [...target.args, ...args], {

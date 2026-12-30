@@ -12,6 +12,7 @@ import { cliDisplayName } from "@/lib/cli-labels.mjs";
 import { resolveWorkerInvocation } from "@/lib/worker-invocation.mjs";
 import { codebuddyAccountEnv, hasCodebuddyAccount, resolveCodebuddyAccountId } from "@/lib/codebuddy-accounts.mjs";
 import { codeartsAccountEnv, hasCodeartsAccount, resolveCodeartsAccountId } from "@/lib/codearts-accounts.mjs";
+import { qwenworkAccountEnv, hasQwenworkAccount, resolveQwenworkAccountId } from "@/lib/qwenwork-accounts.mjs";
 import { accumulateTokens, authExpiredHint, usageLimitHint, blacklistGateLedgerFields, checkupArtifactRowCount, checkupArtifactTodayForTracker, classifyFatalStderr, fatalStopMessage, makeCheckupHtmlProbe, detectBlacklistGate, failureEvidence, failureLedgerMsg, isFatalGenericStderr, persistRunOutcome, PERSISTENCE_GATED_KINDS, RUN_SILENCE_MS, silenceStopMessage, withModelFlag } from "@/lib/run-cli-support.mjs";
 import { spawnHeadlessCli, terminateCli } from "@/lib/spawn-cli.mjs";
 import { careerOpsRoot, readMemory, findReportFile, readInbox, readScanDates, findCheckupTarget, readApplications, rootScript, readMarketModesDir, listMarketModes, type InboxJob } from "@/lib/career-ops";
@@ -158,6 +159,13 @@ export async function POST(req: Request) {
       headers: { "Content-Type": "application/json" },
     });
   }
+  // 千问办公多账号：accountId 缺省 = 配置页「使用中」账号；"default" = 本机默认登录态。
+  if (cliId === "qwenwork" && accountId && !hasQwenworkAccount(accountId, careerOpsRoot())) {
+    return new Response(JSON.stringify({ error: `Unknown QwenWork account '${accountId}'` }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
   // ADR-0051: the browser extension hands over the posting text it read out of
   // the logged-in page's DOM (the Chinese boards wall off server-side fetching).
   // Clamped HERE at the edge — the extension already trims to this budget, but it
@@ -179,7 +187,7 @@ export async function POST(req: Request) {
   if (!input || !cliId) {
     return new Response(JSON.stringify({ error: "input and cliId required" }), { status: 400 });
   }
-  const resolved = await resolveCli(cliId);
+  const resolved = await resolveCli(cliId, { accountId });
   if (!resolved) {
     return new Response(JSON.stringify({ error: `CLI '${cliId}' not found` }), {
       status: 404,
@@ -707,6 +715,7 @@ async function runPipeline({
     accountId:
       resolveCodebuddyAccountId(cliId, accountId, careerOpsRoot()) ||
       resolveCodeartsAccountId(cliId, accountId, careerOpsRoot()) ||
+      resolveQwenworkAccountId(cliId, accountId, careerOpsRoot()) ||
       undefined,
     runId,
     kind,
@@ -1081,7 +1090,7 @@ async function runPipeline({
       // stdio:["ignore",…], generalized into spawnHeadlessCli).
       // CodeBuddy 多账号：非 default 账号把 USERPROFILE/HOME 指到该账号的独立 home
       // （CLI 的 auth 由 os.homedir() 派生，见 codebuddy-accounts.mjs）；其它引擎/账号返回 {}。
-      child = spawnHeadlessCli(binPath, dispatchArgs, { cwd: careerOpsRoot(), env: { ...process.env, ...codebuddyAccountEnv(cliId, accountId, careerOpsRoot()), ...codeartsAccountEnv(cliId, accountId, careerOpsRoot()) } });
+      child = spawnHeadlessCli(binPath, dispatchArgs, { cwd: careerOpsRoot(), env: { ...process.env, ...codebuddyAccountEnv(cliId, accountId, careerOpsRoot()), ...codeartsAccountEnv(cliId, accountId, careerOpsRoot()), ...qwenworkAccountEnv(cliId, accountId, careerOpsRoot()) } });
       // 子进程真的不在了的信号：'close'（stdio 全关，不可能再写文件——替换路径等的
       // 就是它）与 'error'（spawn 失败，进程从未存在）。体检把它交给在跑登记表当等死
       // 信号（ADR-0033 决议 6）；childClosed 同时供 clearCheckupLiveOnce 区分

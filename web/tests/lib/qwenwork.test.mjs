@@ -228,3 +228,77 @@ test("源码守卫：qwenwork 不再写/清宿主 process.env，凭据由 spawn-
   assert.ok(!/process\.env\.(OPENAI_|QWEN_HOME)/.test(runtime), "qwenwork-runtime 不应改写宿主 process.env");
   assert.ok(spawnCli.includes("qwenworkSpawnEnv"), "spawn-cli 应在 spawn 时注入 qwenwork 环境");
 });
+
+test("qwenworkSpawnEnv：多账号按账号 id 分开缓存，互不覆盖", () => {
+  __setQwenworkPreparedForTest(null, "qw-1");
+  __setQwenworkPreparedForTest(null, "qw-2");
+  __setQwenworkPreparedForTest({
+    accessKey: "key-qw-1",
+    apiBase: "https://example.invalid/qw1/v1",
+    model: "flash",
+    qwenHome: "C:/h/qw1",
+    preparedAt: Date.now(),
+  }, "qw-1");
+  __setQwenworkPreparedForTest({
+    accessKey: "key-qw-2",
+    apiBase: "https://example.invalid/qw2/v1",
+    model: "pro",
+    qwenHome: "C:/h/qw2",
+    preparedAt: Date.now(),
+  }, "qw-2");
+  try {
+    assert.equal(qwenworkSpawnEnv("qw-1").OPENAI_API_KEY, "key-qw-1");
+    assert.equal(qwenworkSpawnEnv("qw-2").OPENAI_API_KEY, "key-qw-2");
+    assert.equal(qwenworkSpawnEnv("qw-2").OPENAI_MODEL, "pro");
+    assert.deepEqual(qwenworkSpawnEnv("qw-9"), {}, "未 prepare 的账号不注入");
+    assert.deepEqual(qwenworkSpawnEnv(), {}, "默认账号未被覆盖");
+  } finally {
+    __setQwenworkPreparedForTest(null, "qw-1");
+    __setQwenworkPreparedForTest(null, "qw-2");
+  }
+});
+
+test("spawnHeadlessCli：按 CAREER_OPS_QWENWORK_ACCOUNT 选择对应账号的凭据", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qwenwork-spawn-account-"));
+  const cliDir = path.join(dir, "components", "qwencode", "0.29.8", "runtime", "qwen-code");
+  fs.mkdirSync(cliDir, { recursive: true });
+  const cli = path.join(cliDir, "cli.js");
+  fs.writeFileSync(
+    cli,
+    '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({k:process.env.OPENAI_API_KEY||""}));\n',
+    "utf8",
+  );
+  __setQwenworkPreparedForTest(null, "qw-1");
+  __setQwenworkPreparedForTest(null, "qw-2");
+  __setQwenworkPreparedForTest({
+    accessKey: "key-qw-1",
+    apiBase: "https://example.invalid/qw1/v1",
+    model: "flash",
+    qwenHome: dir,
+    preparedAt: Date.now(),
+  }, "qw-1");
+  __setQwenworkPreparedForTest({
+    accessKey: "key-qw-2",
+    apiBase: "https://example.invalid/qw2/v1",
+    model: "flash",
+    qwenHome: dir,
+    preparedAt: Date.now(),
+  }, "qw-2");
+  try {
+    const out = await new Promise((resolve, reject) => {
+      const child = spawnHeadlessCli(cli, [], {
+        cwd: dir,
+        env: { ...process.env, CAREER_OPS_QWENWORK_ACCOUNT: "qw-2" },
+      });
+      let stdout = "";
+      child.stdout.on("data", (chunk) => (stdout += chunk));
+      child.once("error", reject);
+      child.once("close", () => resolve(stdout));
+    });
+    assert.deepEqual(JSON.parse(out), { k: "key-qw-2" });
+  } finally {
+    __setQwenworkPreparedForTest(null, "qw-1");
+    __setQwenworkPreparedForTest(null, "qw-2");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

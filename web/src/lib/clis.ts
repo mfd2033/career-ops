@@ -11,6 +11,7 @@ import { LOOMY_DEFAULT_MODEL } from "./loomy-local.mjs";
 import { clearLoomyRuntime, loadLoomyModelsFromRoot, normalizeLoomyModelId, prepareLoomyRuntime, resetLoomyModelCache } from "./loomy-runtime.mjs";
 import { qwenworkRuntimeDirs } from "./qwenwork-local.mjs";
 import { loadQwenworkModels, prepareQwenworkRuntime, resetQwenworkModelCache } from "./qwenwork-runtime.mjs";
+import { getActiveQwenworkAccountId, qwenworkAccountUserDataDir, resolveQwenworkAccountId } from "./qwenwork-accounts.mjs";
 import { loadCodeartsModels, resetCodeartsModelCache } from "./codearts-models.mjs";
 import { codeartsCliArgs, parseCodeartsEvent } from "./codearts-invocation.mjs";
 import { prepareCodeartsRuntime } from "./codearts-runtime.mjs";
@@ -779,7 +780,11 @@ async function detectOneCli(c: CliSpec, customDirs: Record<string, string>): Pro
   // 静态空表，配置页据此显示「读不到模型」而不是编造一份。default 用目录里的
   // is_default（通常 flash）——那是它自己会用的默认档，读数才诚实。
   if (c.id === "qwenwork" && found) {
-    const result = await loadQwenworkModels();
+    // 多账号：模型目录取自配置页「使用中」账号的 userData 目录。
+    const activeId = getActiveQwenworkAccountId(careerOpsRoot());
+    const result = await loadQwenworkModels({
+      userDataDir: qwenworkAccountUserDataDir(activeId, careerOpsRoot()),
+    });
     if (result.options.length > 0) {
       model = { ...c.model, options: result.options, default: result.defaultId || result.options[0].id };
     }
@@ -908,7 +913,10 @@ export async function detectClisCached({ refresh = false }: { refresh?: boolean 
  * @param id KNOWN 里的引擎 id
  * @returns 命中时的 spec + 绝对路径，否则 null
  */
-export async function resolveCli(id: string): Promise<{ spec: CliSpec; binPath: string } | null> {
+export async function resolveCli(
+  id: string,
+  opts: { accountId?: string } = {},
+): Promise<{ spec: CliSpec; binPath: string } | null> {
   const spec = KNOWN.find((c) => c.id === id);
   if (!spec) return null;
   // 非 Loomy 引擎派发前还原被 Loomy 注入的 OPENCODE_CONFIG，避免污染普通 OpenCode。
@@ -930,8 +938,14 @@ export async function resolveCli(id: string): Promise<{ spec: CliSpec; binPath: 
   }
   if (id === "qwenwork") {
     // 千问办公：铸造 MaaS access key + 注入 OpenAI 兼容凭据；未登录 / 网关不可达
-    // 时不可派发（避免选得到、跑必败）。
-    const runtime = await prepareQwenworkRuntime(careerOpsRoot());
+    // 时不可派发（避免选得到、跑必败）。多账号：按本次账号（缺省 = 配置页当前
+    // 使用账号）的独立 userData 目录读取登录态，结果按账号缓存给 spawn-cli。
+    const root = careerOpsRoot();
+    const accountId = resolveQwenworkAccountId(id, opts.accountId, root);
+    const runtime = await prepareQwenworkRuntime(root, {
+      accountId,
+      userDataDir: qwenworkAccountUserDataDir(accountId, root),
+    });
     if (!runtime.ok) return null;
   }
   if (id === "codearts") {

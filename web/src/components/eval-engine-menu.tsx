@@ -48,7 +48,7 @@ type CliRow = {
   model?: { default?: string; options?: { id: string; label?: string }[] };
 };
 
-/** 多账号引擎的账号展示信息（/api/codebuddy-accounts、/api/codearts-accounts 都不含凭据/token）。 */
+/** 多账号引擎的账号展示信息（/api/codebuddy-accounts、/api/codearts-accounts、/api/qwenwork-accounts 都不含凭据/token）。 */
 type EngineAccount = {
   id: string;
   alias: string;
@@ -58,17 +58,22 @@ type EngineAccount = {
   nickname?: string;
   akTail?: string;
   userName?: string;
+  name?: string;
+  username?: string;
 };
 /** CodeBuddy CLI 的账号。 */
 type CbAccount = EngineAccount;
 /** CodeArts（码道 CLI）的账号：hasCredentials 表示凭据是否已配置。 */
 type CaAccount = EngineAccount;
+/** 千问办公（QwenWorkCN）的账号：hasAuth 表示该独立 userData 目录是否已登录。 */
+type QwAccount = EngineAccount;
 
 type EvalMemory = {
   cliId?: string;
   models: Record<string, string>;
   codebuddyAccountId?: string;
   codeartsAccountId?: string;
+  qwenworkAccountId?: string;
 };
 
 type LoadState =
@@ -83,6 +88,8 @@ type LoadState =
       cbActiveAccountId: string;
       caAccounts: CaAccount[];
       caActiveAccountId: string;
+      qwAccounts: QwAccount[];
+      qwActiveAccountId: string;
       memory: EvalMemory;
     };
 
@@ -154,11 +161,12 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
       // AI 工具列表直接用配置页检测后写入的浏览器缓存（career-ops:clis），
       // 不再每次打开菜单都请求 /api/clis；只有没有可用缓存时才重查一次并写回。
       const cached = readClisCache();
-      const [engine, clis, accRes, caAccRes, cfgRes] = await Promise.all([
+      const [engine, clis, accRes, caAccRes, qwAccRes, cfgRes] = await Promise.all([
         resolveEngineConfig(),
         cached ? Promise.resolve(cached.clis as CliRow[]) : fetchClisAndCache(),
         fetch("/api/codebuddy-accounts", { cache: "no-store" }).catch(() => null),
         fetch("/api/codearts-accounts", { cache: "no-store" }).catch(() => null),
+        fetch("/api/qwenwork-accounts", { cache: "no-store" }).catch(() => null),
         fetch("/api/config", { cache: "no-store" }).catch(() => null),
       ]);
       let cbAccounts: CbAccount[] = [];
@@ -175,6 +183,13 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         if (Array.isArray(acc.accounts)) caAccounts = acc.accounts;
         if (typeof acc.activeAccountId === "string") caActiveAccountId = acc.activeAccountId;
       }
+      let qwAccounts: QwAccount[] = [];
+      let qwActiveAccountId = "default";
+      if (qwAccRes?.ok) {
+        const acc = (await qwAccRes.json()) as { accounts?: QwAccount[]; activeAccountId?: string };
+        if (Array.isArray(acc.accounts)) qwAccounts = acc.accounts;
+        if (typeof acc.activeAccountId === "string") qwActiveAccountId = acc.activeAccountId;
+      }
       let memory: EvalMemory = { models: {} };
       if (cfgRes?.ok) {
         const cfg = (await cfgRes.json().catch(() => null)) as { evalMemory?: unknown } | null;
@@ -190,6 +205,8 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         cbActiveAccountId,
         caAccounts,
         caActiveAccountId,
+        qwAccounts,
+        qwActiveAccountId,
         memory,
       });
     } catch {
@@ -276,8 +293,14 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
     fn(choice);
   };
 
-  /** 记住本次选择（按工具记模型、CodeBuddy 另记账号）：写服务端共用记忆并同步本地状态。 */
-  const remember = (patch: { cliId?: string; models?: Record<string, string>; codebuddyAccountId?: string }) => {
+  /** 记住本次选择（按工具记模型、多账号引擎另记账号）：写服务端共用记忆并同步本地状态。 */
+  const remember = (patch: {
+    cliId?: string;
+    models?: Record<string, string>;
+    codebuddyAccountId?: string;
+    codeartsAccountId?: string;
+    qwenworkAccountId?: string;
+  }) => {
     setLoadState((prev) =>
       prev.status === "ready" ? { ...prev, memory: mergeEvalMemory(prev.memory, patch) as EvalMemory } : prev,
     );
@@ -315,10 +338,21 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
       const name = a.isDefault ? t("jobs.evalMenuAccountEnv") : a.alias;
       return a.userName ? `${name} · ${a.userName}` : name;
     };
+    const qwenworkAccountLabel = (a: QwAccount) => {
+      const name = a.isDefault ? t("jobs.evalMenuAccountDefault") : a.alias;
+      const who = a.name || a.username || "";
+      return who ? `${name} · ${who}` : name;
+    };
     const accountsFor = (cliId: string): EngineAccount[] =>
-      cliId === "codebuddy" ? loadState.cbAccounts : cliId === "codearts" ? loadState.caAccounts : [];
+      cliId === "codebuddy"
+        ? loadState.cbAccounts
+        : cliId === "codearts"
+          ? loadState.caAccounts
+          : cliId === "qwenwork"
+            ? loadState.qwAccounts
+            : [];
     const accountLabelFor = (cliId: string, a: EngineAccount) =>
-      cliId === "codearts" ? codeartsAccountLabel(a) : accountLabel(a);
+      cliId === "codearts" ? codeartsAccountLabel(a) : cliId === "qwenwork" ? qwenworkAccountLabel(a) : accountLabel(a);
     const activeAccountLabelFor = (cliId: string) => {
       if (cliId === "codebuddy") {
         const a = loadState.cbAccounts.find((x) => x.id === loadState.cbActiveAccountId);
@@ -328,11 +362,22 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         const a = loadState.caAccounts.find((x) => x.id === loadState.caActiveAccountId);
         return a ? codeartsAccountLabel(a) : t("jobs.evalMenuAccountEnv");
       }
+      if (cliId === "qwenwork") {
+        const a = loadState.qwAccounts.find((x) => x.id === loadState.qwActiveAccountId);
+        return a ? qwenworkAccountLabel(a) : t("jobs.evalMenuAccountDefault");
+      }
       return "";
     };
-    // CodeBuddy：有账号就显示（含默认账号）；CodeArts：至少两个账号才值得显示（env + 至少一个上传的）。
+    // CodeBuddy：有账号就显示（含默认账号）；CodeArts / 千问办公：至少两个账号才值得显示
+    // （默认 + 至少一个新增的）。
     const showAccountPicker = (cliId: string) =>
-      cliId === "codebuddy" ? loadState.cbAccounts.length > 0 : cliId === "codearts" ? loadState.caAccounts.length > 1 : false;
+      cliId === "codebuddy"
+        ? loadState.cbAccounts.length > 0
+        : cliId === "codearts"
+          ? loadState.caAccounts.length > 1
+          : cliId === "qwenwork"
+            ? loadState.qwAccounts.length > 1
+            : false;
     const notReadyLabel = (cliId: string, a: EngineAccount) =>
       cliId === "codearts" ? a.hasCredentials === false : a.hasAuth === false;
     const rememberedModelFor = (cli: CliRow, isCurrent: boolean) =>
@@ -342,7 +387,9 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         ? resolveRememberedAccount(loadState.cbAccounts, loadState.memory.codebuddyAccountId)
         : cliId === "codearts"
           ? resolveRememberedAccount(loadState.caAccounts, loadState.memory.codeartsAccountId)
-          : "";
+          : cliId === "qwenwork"
+            ? resolveRememberedAccount(loadState.qwAccounts, loadState.memory.qwenworkAccountId)
+            : "";
 
     if (batch) {
       if (others.length === 0) {

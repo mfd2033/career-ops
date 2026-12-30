@@ -49,6 +49,7 @@ import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
 import { hasCliAccount, hasCliTui } from "@/lib/cli-account-shared.mjs";
 import { CodebuddyAccountsPanel } from "@/components/codebuddy-accounts";
 import { CodeartsAccountsPanel } from "@/components/codearts-accounts";
+import { QwenworkAccountsPanel } from "@/components/qwenwork-accounts";
 import { useI18n } from "@/lib/i18n/context";
 
 type ModelOption = { id: string; label: string };
@@ -1635,6 +1636,11 @@ export function ConfigForm() {
                         切换账号后模型目录可能随账号变化，回调里顺带刷新该引擎模型列表。 */}
                     {cliId === "codearts" && selectedCli?.installed && (
                       <CodeartsAccountsPanel onAccountChanged={() => void refreshModelsFor("codearts")} />
+                    )}
+                    {/* 千问办公（QwenWorkCN）：每个账号一份独立 userData 目录的多账号面板；
+                        切换账号后模型目录可能随账号变化，回调里顺带刷新该引擎模型列表。 */}
+                    {cliId === "qwenwork" && selectedCli?.installed && (
+                      <QwenworkAccountsPanel onAccountChanged={() => void refreshModelsFor("qwenwork")} />
                     )}
                   </div>
                   <p className="mt-2 text-[11px] leading-relaxed text-faint">

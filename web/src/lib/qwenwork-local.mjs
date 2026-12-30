@@ -120,6 +120,36 @@ export function qwenworkCliPath(rootOverride) {
 }
 
 /**
+ * 找到千问办公桌面端可执行文件（<安装根>\<版本>\QwenWorkCN.exe）。
+ * 多账号「打开千问办公」用：给它传 --user-data-dir 启动对应账号的独立实例。
+ * 多个版本共存时按目录名倒序取最新，找不到返回 null。
+ *
+ * @param {string} [rootOverride]
+ * @returns {string | null}
+ */
+export function qwenworkExecutablePath(rootOverride) {
+  const roots = rootOverride ? [rootOverride] : qwenworkInstallRoots();
+  for (const root of roots) {
+    let versionDirs;
+    try {
+      versionDirs = fs
+        .readdirSync(root, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort()
+        .reverse();
+    } catch {
+      continue;
+    }
+    for (const version of versionDirs) {
+      const exe = path.join(root, version, "QwenWorkCN.exe");
+      if (fs.existsSync(exe)) return exe;
+    }
+  }
+  return null;
+}
+
+/**
  * 把千问办公 `/api/desktop/chat-modes` 的目录响应解析成下拉选项。
  *
  * 只保留 `format === "openai/chat-completions"` 的模型：qwen-work 的网关对每档模型

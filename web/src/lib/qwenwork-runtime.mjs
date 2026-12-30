@@ -27,8 +27,12 @@ const DEFAULT_MAAS_BASE = "https://api9.qwenwork.cn";
 const CHAT_MODES_PATH = "/api/desktop/chat-modes";
 const MINT_PATH = "/api/desktop-sessions";
 
-/** 千问办公的 Electron userData 目录（Windows）。 */
-export function qwenworkUserDataDir() {
+/**
+ * 千问办公的 Electron userData 目录（Windows）。
+ * 传入 override 时直接用它（多账号：每个账号一个独立 userData 目录）。
+ */
+export function qwenworkUserDataDir(override) {
+  if (typeof override === "string" && override.trim()) return override;
   const appData = process.env.APPDATA;
   if (!appData) return null;
   return path.join(appData, "QwenWorkCN");
@@ -38,7 +42,8 @@ export function qwenworkUserDataDir() {
 // safeStorage（Chromium OSCrypt）解密
 // ---------------------------------------------------------------------------
 
-let aesKeyCache = { key: null, at: 0, tried: false };
+// 多账号：每个隔离目录都有自己的 Local State 与 AES key，缓存按目录分开。
+const aesKeyCache = new Map(); // dir -> { key, at, tried }
 const AES_KEY_TTL_MS = 60_000;
 
 /**
@@ -46,13 +51,15 @@ const AES_KEY_TTL_MS = 60_000;
  * 去掉 5 字节 "DPAPI" 前缀后由 Windows DPAPI（CurrentUser）解出 32 字节 AES key。
  * DPAPI 只能经系统 API，Node 侧用 PowerShell 的 ProtectedData 完成这一步。
  *
+ * @param {string | null} [userDataDir]
  * @returns {Buffer | null}
  */
-function loadAesKey() {
-  if (aesKeyCache.tried && Date.now() - aesKeyCache.at < AES_KEY_TTL_MS) return aesKeyCache.key;
-  aesKeyCache = { key: null, at: Date.now(), tried: true };
-  const dir = qwenworkUserDataDir();
+function loadAesKey(userDataDir) {
+  const dir = qwenworkUserDataDir(userDataDir);
   if (!dir) return null;
+  const cached = aesKeyCache.get(dir);
+  if (cached && cached.tried && Date.now() - cached.at < AES_KEY_TTL_MS) return cached.key;
+  aesKeyCache.set(dir, { key: null, at: Date.now(), tried: true });
   let encryptedKeyB64;
   try {
     const localState = JSON.parse(fs.readFileSync(path.join(dir, "Local State"), "utf8"));
@@ -83,7 +90,7 @@ function loadAesKey() {
     });
     const key = Buffer.from(out.trim(), "base64");
     if (key.length === 32) {
-      aesKeyCache.key = key;
+      aesKeyCache.set(dir, { key, at: Date.now(), tried: true });
       return key;
     }
   } catch {
@@ -95,10 +102,11 @@ function loadAesKey() {
 /**
  * 解密一个 safeStorage 文件（`v10` + 12B nonce + ciphertext + 16B tag）。
  * @param {string} file
+ * @param {string} [userDataDir] 多账号：该账号的 userData 目录（缺省用本机默认目录）
  * @returns {string | null} 明文；任何失败返回 null
  */
-export function decryptSafeStorageFile(file) {
-  const key = loadAesKey();
+export function decryptSafeStorageFile(file, userDataDir) {
+  const key = loadAesKey(userDataDir);
   if (!key) return null;
   let buf;
   try {
@@ -120,14 +128,15 @@ export function decryptSafeStorageFile(file) {
 }
 
 /**
- * 读千问办公本机登录态：优先 auth-v2.dat（含 apiOrigin），回退 auth.dat。
+ * 读千问办公登录态：优先 auth-v2.dat（含 apiOrigin），回退 auth.dat。
+ * @param {string} [userDataDir] 多账号：指定该账号的 userData 目录
  * @returns {{ token: string, apiOrigin: string } | null}
  */
-export function readQwenworkAuth() {
-  const dir = qwenworkUserDataDir();
+export function readQwenworkAuth(userDataDir) {
+  const dir = qwenworkUserDataDir(userDataDir);
   if (!dir) return null;
   for (const file of ["auth-v2.dat", "auth.dat"]) {
-    const text = decryptSafeStorageFile(path.join(dir, file));
+    const text = decryptSafeStorageFile(path.join(dir, file), dir);
     if (!text) continue;
     let parsed;
     try {
@@ -149,7 +158,8 @@ export function readQwenworkAuth() {
 // MaaS 铸造（短时 access key）
 // ---------------------------------------------------------------------------
 
-let mintCache = null; // { token, at, session }
+// 多账号：缓存按会话 token 分开，不同账号交替派发不会互相顶掉缓存。
+const mintCache = new Map(); // token -> { at, session }
 const MINT_CACHE_TTL_MS = 30 * 60_000; // access key 有效期约 2h，30 分钟内复用
 
 /** 把 base_url 规整成 OpenAI 兼容的 .../v1 基址。 */
@@ -160,16 +170,17 @@ function toApiBase(baseUrl) {
 
 /**
  * 铸造一把 MaaS access key（POST <gateway>/api/desktop-sessions，Bearer=会话 token）。
- * @param {{ fetchImpl?: typeof fetch, force?: boolean }} [opts]
+ * @param {{ fetchImpl?: typeof fetch, force?: boolean, userDataDir?: string }} [opts]
  * @returns {Promise<{ok: boolean, reason?: string, accessKey?: string, baseUrl?: string,
  *   apiBase?: string, expiresAtMs?: number, status?: number}>}
  */
-export async function mintQwenworkSession({ fetchImpl = fetch, force = false } = {}) {
+export async function mintQwenworkSession({ fetchImpl = fetch, force = false, userDataDir } = {}) {
   if (process.platform !== "win32") return { ok: false, reason: "unsupported-platform" };
-  const auth = readQwenworkAuth();
+  const auth = readQwenworkAuth(userDataDir);
   if (!auth) return { ok: false, reason: "noAuth" };
-  if (!force && mintCache && mintCache.token === auth.token && Date.now() - mintCache.at < MINT_CACHE_TTL_MS) {
-    return { ok: true, ...mintCache.session };
+  const cachedMint = mintCache.get(auth.token);
+  if (!force && cachedMint && Date.now() - cachedMint.at < MINT_CACHE_TTL_MS) {
+    return { ok: true, ...cachedMint.session };
   }
   const url = `${auth.apiOrigin.replace(/\/+$/, "")}${MINT_PATH}`;
   let response;
@@ -200,7 +211,7 @@ export async function mintQwenworkSession({ fetchImpl = fetch, force = false } =
     apiBase: toApiBase(baseUrl),
     expiresAtMs: typeof payload?.expires_at_ms === "number" ? payload.expires_at_ms : 0,
   };
-  mintCache = { token: auth.token, at: Date.now(), session };
+  mintCache.set(auth.token, { at: Date.now(), session });
   return { ok: true, ...session };
 }
 
@@ -208,27 +219,29 @@ export async function mintQwenworkSession({ fetchImpl = fetch, force = false } =
 // 模型目录
 // ---------------------------------------------------------------------------
 
-let modelsCache = null; // { token, at, catalog }
+// 多账号：模型目录缓存同样按 token 分开。
+const modelsCache = new Map(); // token -> { at, catalog }
 const MODELS_CACHE_TTL_MS = 60_000;
 
 /** 清空模型目录缓存（配置页「刷新模型列表」用）。 */
 export function resetQwenworkModelCache() {
-  modelsCache = null;
+  modelsCache.clear();
 }
 
 /**
  * 拉千问办公的模型目录（GET <gateway>/api/desktop/chat-modes，Bearer=会话 token）。
- * @param {{ fetchImpl?: typeof fetch, force?: boolean }} [opts]
+ * @param {{ fetchImpl?: typeof fetch, force?: boolean, userDataDir?: string }} [opts]
  * @returns {Promise<{ok: boolean, reason?: string, options: {id: string, label: string}[],
  *   defaultId: string | null, status?: number}>}
  */
-export async function loadQwenworkModels({ fetchImpl = fetch, force = false } = {}) {
+export async function loadQwenworkModels({ fetchImpl = fetch, force = false, userDataDir } = {}) {
   const empty = parseChatModesCatalog(null);
   if (process.platform !== "win32") return { ok: false, reason: "unsupported-platform", ...empty };
-  const auth = readQwenworkAuth();
+  const auth = readQwenworkAuth(userDataDir);
   if (!auth) return { ok: false, reason: "noAuth", ...empty };
-  if (!force && modelsCache && modelsCache.token === auth.token && Date.now() - modelsCache.at < MODELS_CACHE_TTL_MS) {
-    return { ok: true, ...modelsCache.catalog };
+  const cachedModels = modelsCache.get(auth.token);
+  if (!force && cachedModels && Date.now() - cachedModels.at < MODELS_CACHE_TTL_MS) {
+    return { ok: true, ...cachedModels.catalog };
   }
   const url = `${auth.apiOrigin.replace(/\/+$/, "")}${CHAT_MODES_PATH}`;
   let response;
@@ -245,7 +258,7 @@ export async function loadQwenworkModels({ fetchImpl = fetch, force = false } = 
     return { ok: false, reason: "catalogBadResponse", ...empty };
   }
   const catalog = parseChatModesCatalog(payload);
-  modelsCache = { token: auth.token, at: Date.now(), catalog };
+  modelsCache.set(auth.token, { at: Date.now(), catalog });
   return { ok: true, ...catalog };
 }
 
@@ -260,15 +273,21 @@ export async function loadQwenworkModels({ fetchImpl = fetch, force = false } = 
 // 由 spawn-cli 在真正起子进程时按当前入口注入（与 codearts/codebuddy 的账号
 // 环境同一纪律），宿主 process.env 永不改动，也不再受同批其它引擎影响。
 
-/** 最近一次 prepare 得到的凭据；只给 qwenwork 子进程用，不写 process.env。 */
-let preparedRuntime = null;
+// 多账号：按账号 id 各存一份 prepare 结果。同批多个账号（或同账号并发）各自
+// 拿到自己那份凭据，不会后 prepare 的账号顶掉前一个。
+const preparedRuntimes = new Map(); // accountId -> runtime
+const DEFAULT_RUNTIME_KEY = "default";
 
 /** 缓存多久后不再注入（access key 约 2h 过期，10 分钟足够覆盖一轮派发）。 */
 const PREPARED_TTL_MS = 10 * 60_000;
 
-/** 按缓存的运行时组装子进程环境；无缓存或已过期返回 {}。 */
-export function qwenworkSpawnEnv() {
-  const runtime = preparedRuntime;
+/**
+ * 按缓存的运行时组装子进程环境；无缓存或已过期返回 {}。
+ * @param {string} [accountId] 多账号：哪个账号的运行时（缺省 = 默认账号）
+ */
+export function qwenworkSpawnEnv(accountId) {
+  const key = typeof accountId === "string" && accountId.trim() ? accountId.trim() : DEFAULT_RUNTIME_KEY;
+  const runtime = preparedRuntimes.get(key);
   if (!runtime) return {};
   if (runtime.preparedAt && Date.now() - runtime.preparedAt > PREPARED_TTL_MS) return {};
   if (runtime.expiresAtMs && Date.now() >= runtime.expiresAtMs) return {};
@@ -280,9 +299,11 @@ export function qwenworkSpawnEnv() {
   };
 }
 
-/** 测试注入/清理用：设置或清空缓存的运行时。 */
-export function __setQwenworkPreparedForTest(runtime) {
-  preparedRuntime = runtime ?? null;
+/** 测试注入/清理用：设置或清空某个账号缓存的运行时（缺省 = 默认账号）。 */
+export function __setQwenworkPreparedForTest(runtime, accountId) {
+  const key = typeof accountId === "string" && accountId.trim() ? accountId.trim() : DEFAULT_RUNTIME_KEY;
+  if (runtime) preparedRuntimes.set(key, runtime);
+  else preparedRuntimes.delete(key);
 }
 
 /**
@@ -307,27 +328,33 @@ export function isQwenworkCli(binPath, rootOverride) {
  * 由 spawn-cli 在实际 spawn qwenwork 入口时注入子进程环境（不改宿主 process.env）。
  *
  * @param {string} root career-ops 根目录（QWEN_HOME 落在 data/qwenwork 下，gitignore）
- * @param {{ fetchImpl?: typeof fetch }} [opts]
+ * @param {{ fetchImpl?: typeof fetch, accountId?: string, userDataDir?: string }} [opts]
  * @returns {Promise<{ok: boolean, reason?: string, model?: string, baseUrl?: string}>}
  */
-export async function prepareQwenworkRuntime(root, { fetchImpl } = {}) {
-  const mint = await mintQwenworkSession({ fetchImpl });
+export async function prepareQwenworkRuntime(root, { fetchImpl, accountId, userDataDir } = {}) {
+  const key = typeof accountId === "string" && accountId.trim() ? accountId.trim() : DEFAULT_RUNTIME_KEY;
+  const dir = qwenworkUserDataDir(userDataDir);
+  const mint = await mintQwenworkSession({ fetchImpl, userDataDir: dir });
   if (!mint.ok) return mint;
-  const models = await loadQwenworkModels({ fetchImpl });
+  const models = await loadQwenworkModels({ fetchImpl, userDataDir: dir });
   const model = models.defaultId || QWENWORK_DEFAULT_MODEL;
-  const qwenHome = path.join(root, "data", "qwenwork", "qwen-home");
+  // 默认账号沿用改造前的 QWEN_HOME；新增账号各用一份独立目录。
+  const qwenHome =
+    key === DEFAULT_RUNTIME_KEY
+      ? path.join(root, "data", "qwenwork", "qwen-home")
+      : path.join(root, "data", "qwenwork", "qwen-homes", key);
   try {
     fs.mkdirSync(qwenHome, { recursive: true });
   } catch {
     /* 目录建不出来时交给子进程自己报，不在这里吞掉整个派发 */
   }
-  preparedRuntime = {
+  preparedRuntimes.set(key, {
     accessKey: mint.accessKey,
     apiBase: mint.apiBase,
     model,
     qwenHome,
     expiresAtMs: mint.expiresAtMs || 0,
     preparedAt: Date.now(),
-  };
+  });
   return { ok: true, model, baseUrl: mint.apiBase };
 }

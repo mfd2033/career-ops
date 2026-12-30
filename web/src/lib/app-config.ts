@@ -19,6 +19,8 @@ export type EvalMemory = {
   cliId?: string;
   models: Record<string, string>;
   codebuddyAccountId?: string;
+  codeartsAccountId?: string;
+  qwenworkAccountId?: string;
 };
 
 export type AppConfig = {
@@ -64,7 +66,13 @@ export function readAppConfig(): AppConfig {
     const skillDirs = sanitizeSkillDirs(raw.skillDirs, os.homedir());
     if (skillDirs.length > 0) out.skillDirs = skillDirs;
     const memory = sanitizeEvalMemory(raw.evalMemory);
-    if (memory.cliId || memory.codebuddyAccountId || Object.keys(memory.models).length > 0) {
+    if (
+      memory.cliId ||
+      memory.codebuddyAccountId ||
+      memory.codeartsAccountId ||
+      memory.qwenworkAccountId ||
+      Object.keys(memory.models).length > 0
+    ) {
       out.evalMemory = memory;
     }
     return out;
