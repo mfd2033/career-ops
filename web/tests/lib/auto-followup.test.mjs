@@ -214,6 +214,47 @@ test("会话作用域交给纯逻辑挑，不再用「最近的近邻」拍板�
   );
 });
 
+// ---- 51job 暂不参与自动跟进 --------------------------------------------------
+
+test("51job 没有 web 端聊天，暂不进自动发送三站表，且三处入口按排除名单门控", () => {
+  for (const url of [
+    "https://jobs.51job.com/all/174536450.html",
+    "https://we.51job.com/pc/search?jobArea=170200",
+    "https://www.51job.com/",
+  ]) {
+    assert.equal(webPure.autoSiteForUrl(url), null, `${url} 不该被当成自动发送站点`);
+    assert.equal(extPure.siteForUrl(url), null, `扩展侧 ${url} 也不该认作可发送站点`);
+    assert.equal(webPure.isAutoFollowupExcluded(url), true, `${url} 应命中自动跟进排除名单`);
+  }
+  for (const url of [
+    "https://www.zhipin.com/x",
+    "https://www.liepin.com/y",
+    "https://jobs.zhaopin.com/z",
+    "https://careers.tencent.com/a",
+    "bad",
+    "",
+  ]) {
+    assert.equal(webPure.isAutoFollowupExcluded(url), false, `${url} 不该被排除`);
+  }
+  assert.ok(
+    VIEW.includes("!isAutoFollowupExcluded(e.postingUrl)") && VIEW.includes('onClick={onAuto}'),
+    "跟进页行内 ⚡ 必须按排除名单门控",
+  );
+  assert.ok(
+    ENTRY_BUTTON.includes("if (isAutoFollowupExcluded(entry.postingUrl)) return null;"),
+    "今日卡片 / 报告页共用的入口按钮必须按排除名单门控",
+  );
+});
+
+test("manifest：51job 站点脚本块保留，但不再注入自动跟进脚本", () => {
+  const block51 = MANIFEST.content_scripts.find((b) => b.matches.some((m) => /51job/.test(m)));
+  assert.ok(block51, "51job 站点脚本块应保留（扫描 / 评估 / 投递日期同步仍需要）");
+  for (const script of ["followup-send-pure.js", "followup-send.js", "followup-settle-bar.js"]) {
+    assert.ok(!block51.js.includes(script), `51job 不该注入 ${script}`);
+  }
+  assert.ok(block51.js.includes("applied-date-pure.js"), "投递日期同步脚本不受影响");
+});
+
 // ---- i18n ----------------------------------------------------------------
 
 test("followups.auto* 键 en/zh 成对且集合相同", () => {

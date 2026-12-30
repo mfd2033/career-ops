@@ -15,10 +15,19 @@ export const AUTO_SEND_SITES = [
 ];
 
 /**
- * URL → 三站之一；其余站点（企业官网等）返回 null，调用方回落「复制话术 + 打开职位」。
- * 只认 http(s)，与「打开职位」按钮的可点条件同一口径。
+ * 暂时排除在「自动跟进」之外的平台：前程无忧没有 web 端聊天入口（聊天只在
+ * 手机 App 上），职位页打不开聊天框，自动发送无从谈起。命中时三处入口（跟进页
+ * 行内 ⚡、今日待跟进卡片、报告页）一律不渲染；跟进仍走「记录跟进」里的
+ * 生成话术 + 打开职位，在手机 App 上手动发。
  */
-export function autoSiteForUrl(url) {
+export const AUTO_SEND_EXCLUDED_SITES = [{ id: "51job", label: "前程无忧", host: "51job.com" }];
+
+function hostMatchesSite(host, site) {
+  return host === site.host || host.endsWith(`.${site.host}`);
+}
+
+/** URL 的 host（小写）；非 http(s) 或解析失败返回 null，与「打开职位」的可点条件同一口径。 */
+function httpHost(url) {
   if (typeof url !== "string" || !url) return null;
   let parsed;
   try {
@@ -27,11 +36,26 @@ export function autoSiteForUrl(url) {
     return null;
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-  const host = parsed.hostname.toLowerCase();
+  return parsed.hostname.toLowerCase();
+}
+
+/**
+ * URL → 三站之一；其余站点（企业官网等）返回 null，调用方回落「复制话术 + 打开职位」。
+ */
+export function autoSiteForUrl(url) {
+  const host = httpHost(url);
+  if (!host) return null;
   for (const site of AUTO_SEND_SITES) {
-    if (host === site.host || host.endsWith(`.${site.host}`)) return site;
+    if (hostMatchesSite(host, site)) return site;
   }
   return null;
+}
+
+/** 该 URL 是否属于暂时不进「自动跟进入口」的平台（51job）。 */
+export function isAutoFollowupExcluded(url) {
+  const host = httpHost(url);
+  if (!host) return false;
+  return AUTO_SEND_EXCLUDED_SITES.some((site) => hostMatchesSite(host, site));
 }
 
 /**

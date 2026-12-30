@@ -78,10 +78,7 @@
         "eval-menu-pure.js",
         "applied-date-pure.js",
         "core.js",
-        "site-51job.js",
-        "followup-send-pure.js",
-        "followup-send.js",
-        "followup-settle-bar.js"
+        "site-51job.js"
       ],
       "run_at": "document_idle"
     }

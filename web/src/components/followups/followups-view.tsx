@@ -14,6 +14,7 @@ import { StatusPill } from "@/components/followups/status-pill";
 import { FollowupTimingBadge } from "@/components/followups/followup-timing-badge";
 import { scoreTone } from "@/lib/format";
 import { channelLabel } from "@/lib/followup-channel.mjs";
+import { isAutoFollowupExcluded } from "@/lib/followup-auto.mjs";
 import { matchesReportNo } from "@/lib/report-no-search.mjs";
 import { statusI18nKey } from "@/lib/followups";
 import { describeStatusWriteError, offlineStatusWriteError } from "@/lib/status-write-error.mjs";
@@ -681,16 +682,19 @@ function FollowupRow({
         </td>
         <td className="whitespace-nowrap px-2.5 py-3">
           <span className="inline-flex items-center gap-0.5">
-             {/* 主操作：自动跟进（确认话术 → 扩展代发 → 回填记录）。其余动作降级为 faint。 */}
-             <button
-              type="button"
-              onClick={onAuto}
-              title={t("followups.autoAction")}
-              aria-label={t("followups.autoAction")}
-              className="rounded-md p-1 text-brand-text transition-colors hover:bg-brand-soft hover:text-brand"
-            >
-              <Zap className="size-3.5" />
-            </button>
+             {/* 主操作：自动跟进（确认话术 → 扩展代发 → 回填记录）。其余动作降级为 faint。
+                 51job 暂无 web 端聊天（聊天只在手机 App 上），整枚入口不渲染，只留「记录跟进」。 */}
+             {!isAutoFollowupExcluded(e.postingUrl) && (
+              <button
+               type="button"
+               onClick={onAuto}
+               title={t("followups.autoAction")}
+               aria-label={t("followups.autoAction")}
+               className="rounded-md p-1 text-brand-text transition-colors hover:bg-brand-soft hover:text-brand"
+             >
+               <Zap className="size-3.5" />
+             </button>
+             )}
               <button
               type="button"
               onClick={onLog}

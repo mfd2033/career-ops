@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Zap } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { AutoFollowupDialog } from "@/components/followups/auto-followup-dialog";
+import { isAutoFollowupExcluded } from "@/lib/followup-auto.mjs";
 import type { CadenceEntry } from "@/lib/followups";
 import { useI18n } from "@/lib/i18n/context";
 
@@ -34,6 +35,10 @@ export function AutoFollowupButton({
     const timer = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  // 暂时排除的平台（51job：聊天只在手机 App 上，没有 web 端聊天）：入口不渲染。
+  // 今日待跟进卡片与报告页共用这一处闸门，两处口径一致。
+  if (isAutoFollowupExcluded(entry.postingUrl)) return null;
 
   return (
     <>
