@@ -64,13 +64,20 @@ export async function POST(req: Request) {
   }
 
   let parsed: { ok?: boolean; updated?: number; unchanged?: number; unmatched?: number; ambiguous?: number; invalid?: number; items?: unknown[]; error?: string; code?: string } | null = null;
-  const lastBrace = stdout.lastIndexOf("}");
-  if (lastBrace >= 0) {
-    const firstBrace = stdout.lastIndexOf("{", lastBrace);
-    try {
-      parsed = JSON.parse(stdout.slice(firstBrace, lastBrace + 1));
-    } catch {
-      parsed = null;
+  try {
+    parsed = JSON.parse(stdout.trim());
+  } catch {
+    parsed = null;
+  }
+  if (!parsed) {
+    const firstBrace = stdout.indexOf("{");
+    const lastBrace = stdout.lastIndexOf("}");
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      try {
+        parsed = JSON.parse(stdout.slice(firstBrace, lastBrace + 1));
+      } catch {
+        parsed = null;
+      }
     }
   }
 
