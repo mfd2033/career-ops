@@ -152,7 +152,7 @@ export type Job = {
   endedAt?: number;
 };
 
-type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; urls?: string[]; ns?: string[]; reportNum?: string; cliId?: string; model?: string; accountId?: string; engines?: EvalEnginePick[] };
+type StartOpts = { title: string; subtitle?: string; kind: string; input: string; page?: string; batchId?: string; urls?: string[]; ns?: string[]; reportNum?: string; cliId?: string; model?: string; accountId?: string; engines?: EvalEnginePick[]; engineOffset?: number };
 
 // /api/runs/history 的台账行形状（服务端 run 账本，终态）。tolerant reader：
 // 旧行可能缺字段（ADR-0043 前无 cliId/model，ADR-0045 前无 items/total）。
@@ -1217,7 +1217,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                 },
               ]
             : await resolveEngineFallback();
-        dispatchJob(id, opts, engines, 0);
+        dispatchJob(id, opts, engines, opts.engineOffset ?? 0);
       })();
       return id;
     },
@@ -1237,7 +1237,9 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
         // 修订 1：ledger-only 单次卡——种子全新本地卡（批量 ledger-only 无 urls/ns，
         // canRetryJob 已拦，走不到这里）。
         const seedChoice = engineChoiceOpts(choice ?? null);
-        startJob({ title: job.title, subtitle: job.subtitle, kind: job.kind!, input: job.input!, page: job.page, ...seedChoice });
+        // engineOffset 必须透传：全部/批量重试多张 ledger-only 卡时，累计顺位决定
+        // 每张卡轮到的工具；丢了它每张卡都只拿到 engines[0]，所选工具形同没选。
+        startJob({ title: job.title, subtitle: job.subtitle, kind: job.kind!, input: job.input!, page: job.page, ...seedChoice, engineOffset });
         return;
       }
       const n = nextAttempt(local);

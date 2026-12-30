@@ -38,6 +38,27 @@ test("job-store：retryJob 支持本次工具覆盖，未选时仍取派发那�
   assert.match(block, /dispatchJob\([\s\S]*engines,[\s\S]*engineOffset,\s*\)/, "多张卡一起重试要带上累计顺位");
 });
 
+test("job-store：ledger-only 卡批量重试也要带上累计顺位轮换工具", () => {
+  // 回归：ledger-only 卡走 startJob 建新卡，曾把 engineOffset 丢成 0——全部重试时
+  // 每张卡都落在 engines[0]（菜单里排在首位的当前工具），所选其他工具一个没分到。
+  const typed = flat(STORE);
+  assert.match(typed, /type StartOpts = \{[^}]*engineOffset\?: number/, "startJob 选项要能携带累计顺位");
+  const from = STORE.indexOf("const retryJob = useCallback(");
+  const block = flat(STORE.slice(from, from + 2600));
+  assert.match(
+    block,
+    /startJob\(\{ title: job\.title, subtitle: job\.subtitle, kind: job\.kind!, input: job\.input!, page: job\.page, \.\.\.seedChoice, engineOffset \}\)/,
+    "ledger-only 卡重试须把调用方累计顺位传给 startJob",
+  );
+  const startFrom = STORE.indexOf("const startJob = useCallback(");
+  const startBlock = flat(STORE.slice(startFrom, startFrom + 1800));
+  assert.match(
+    startBlock,
+    /dispatchJob\(id, opts, engines, opts\.engineOffset \?\? 0\)/,
+    "startJob 派发须沿用 opts.engineOffset，而不是恒为 0",
+  );
+});
+
 test("每个重试入口都接上了分段按钮与可选工具菜单", () => {
   // 单条重试 / 失败子项重试：保持单选菜单。
   for (const en of [

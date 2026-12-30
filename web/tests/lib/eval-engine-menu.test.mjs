@@ -93,7 +93,7 @@ test("菜单直接使用配置页缓存的 AI 工具，不每次打开都请求 
 test("job-store：显式覆盖只影响这一次派发，未传覆盖值时仍走共享解析", () => {
   assert.match(
     JOB_STORE,
-    /type StartOpts = \{[^}]*cliId\?: string; model\?: string; (?:accountId\?: string; )?engines\?: EvalEnginePick\[\] \};/,
+    /type StartOpts = \{[^}]*cliId\?: string; model\?: string; (?:accountId\?: string; )?engines\?: EvalEnginePick\[\]; (?:engineOffset\?: number )?\};/,
     "StartOpts 必须支持可选的 cliId/model 或批量 engines 覆盖",
   );
   const from = JOB_STORE.indexOf("const startJob = useCallback(");
@@ -102,7 +102,7 @@ test("job-store：显式覆盖只影响这一次派发，未传覆盖值时仍�
   assert.match(block, /const engines = opts\.engines\?\.length \? opts\.engines/, "批量显式 engines 优先");
   assert.match(block, /opts\.cliId \? \[\s*\{ cliId: opts\.cliId/, "单工具显式覆盖折成单元素引擎列表");
   assert.match(block, /await resolveEngineFallback\(\)/, "没传覆盖值时仍取派发这一刻的当前设置");
-  assert.match(block, /dispatchJob\(id, opts, engines, 0\)/, "解析后的引擎交给共享派发体");
+  assert.match(block, /dispatchJob\(id, opts, engines, opts\.engineOffset \?\? 0\)/, "解析后的引擎交给共享派发体，并带上调用方的累计顺位");
 });
 
 test("每个评估入口都接上了分段按钮与可选工具菜单，并把选择透传给 startJob", () => {
