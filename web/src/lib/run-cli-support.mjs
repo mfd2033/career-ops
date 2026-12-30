@@ -127,8 +127,13 @@ function tokenCount(value) {
  * structured-output CLI's own event stream + exit code are authoritative for
  * everything else, so a stderr classifier only needs to catch the failures that
  * produce no usable stream at all. */
+// `\b…\b` on the two bare words: without the boundaries, Node's own startup warning
+// "Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0'…" matched
+// /unauthorized/ and the cross-engine fail-fast killed a healthy qwenwork run 3 s in
+// ("Authentication failed", 2026-12-29 job-1798534458774-8). A `_` is a word char, so
+// \bunauthorized\b cannot match inside an env-var name.
 const FATAL_AUTH_STDERR_RE =
-  /unauthorized|forbidden|not authenticated|please log in|sign[ -]?in required|credential.*missing|invalid api[ -]?key|api[ -]?key\s*(?:is\s+)?(?:missing|invalid|expired|revoked)/i;
+  /\bunauthorized\b|\bforbidden\b|not authenticated|please log in|sign[ -]?in required|credential.*missing|invalid api[ -]?key|api[ -]?key\s*(?:is\s+)?(?:missing|invalid|expired|revoked)/i;
 
 /** Quota/rate-limit/credits failures — fatal like auth, EXCEPT when the line
  * announces its own retry: the CLI is handling it, and the run can still complete

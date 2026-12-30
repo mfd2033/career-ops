@@ -91,6 +91,20 @@ test("普通进度遥测不判死（误杀就是杀掉一个能写完报告的�
   for (const line of noise) assert.equal(classifyFatalStderr(line), null, line);
 });
 
+test("Node 的 NODE_TLS_REJECT_UNAUTHORIZED 警告不判死（变量名里藏着 UNAUTHORIZED）", () => {
+  // 2026-12-29 job-1798534458774-8：qwenwork（千问办公）评估 3 秒就挂
+  // 「Authentication failed」，stderr 里只有这一行 Node 警告 —— 正则没锚词边界，
+  // /unauthorized/ 命中了环境变量名，跨引擎 fail-fast 把健康 run 直接杀掉。
+  const line =
+    "(node:16288) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.";
+  assert.equal(classifyFatalStderr(line), null);
+  assert.equal(isFatalGenericStderr(line), false);
+  // 真正的 401 措辞一个都不能因此漏掉
+  for (const real of ["HTTP 401 unauthorized", "unauthorized — please log in", "403 forbidden"]) {
+    assert.equal(classifyFatalStderr(real)?.category, "auth", real);
+  }
+});
+
 test("fatalStopMessage：一句结论 + 引擎原文，压成单行供台账", () => {
   const hit = classifyFatalStderr("Free usage limit reached.\nSubscribe to keep going.");
   const msg = fatalStopMessage(hit);
