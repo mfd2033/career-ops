@@ -63,3 +63,22 @@ test("qwenwork parser: result usage → tokens = input + output", () => {
 test("qwenwork parser: 非 JSON 行安全返回 null", () => {
   assert.equal(parseQwenworkEvent("not json"), null);
 });
+
+test("qwenwork parser: 失败 result 的 error.message 对象 → error 事件（不再只剩裸 subtype）", () => {
+  // qwen-code 0.29.8 buildResultMessage 的失败分支把死因放在对象字段
+  // `error: { message: "…" }` 里（见 chunk-VL447F6G.js），不是字符串，
+  // 也不是 CodeBuddy 的 errors/errors_info；不读它任务页只剩
+  // error_during_execution，真实原因（限流、超时、上游报错）全部丢失。
+  const line =
+    '{"type":"result","subtype":"error_during_execution","is_error":true,"usage":{"input_tokens":0,"output_tokens":0},"error":{"message":"API Error: Request timed out."}}';
+  const ev = parseQwenworkEvent(line);
+  assert.equal(ev.error, "API Error: Request timed out.");
+  assert.equal(ev.tokens, 0);
+});
+
+test("qwenwork parser: error.message 为空时退回 subtype", () => {
+  const line =
+    '{"type":"result","subtype":"error_during_execution","is_error":true,"error":{"message":"   "}}';
+  const ev = parseQwenworkEvent(line);
+  assert.equal(ev.error, "error_during_execution");
+});

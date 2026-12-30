@@ -566,8 +566,15 @@ export function parseClaudeEvent(line) {
           ))
         : undefined;
       const infoText = errorInfo ? (errorInfo.details || errorInfo.message) : undefined;
+      // qwen-code 的失败 result 把死因放在对象字段 `error: { message }` 里（不是字符串，
+      // 也不走 CodeBuddy 的 errors/errors_info）；漏读它时失败原因退化成裸 subtype。
+      const objectErrorMessage =
+        ev.error && typeof ev.error === "object" && typeof ev.error.message === "string"
+          ? ev.error.message.trim()
+          : "";
       const diagnostic =
-        (typeof ev.error === "string" && ev.error) ||
+        (typeof ev.error === "string" && ev.error.trim()) ||
+        objectErrorMessage ||
         firstErrorText ||
         infoText ||
         (typeof ev.result === "string" && ev.result) ||

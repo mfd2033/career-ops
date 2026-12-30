@@ -796,6 +796,12 @@ async function runPipeline({
           obj = { ...obj, msg: current ? `${quotaHint} ｜ ${current}` : quotaHint };
         }
       }
+      // 实时 error 事件与台账同源：把 stderr / 输出尾部证据一并带上。否则本地卡
+      // （任务详情页优先读本地卡）只显示裸 subtype，而证据只躺在 ledger 里。
+      obj = {
+        ...obj,
+        msg: failureLedgerMsg(String(obj.msg ?? ""), { stderrTail, stdoutTail: failureEvidence(stdoutTail) }),
+      };
     }
     if (obj.type === "done") {
       // 终态标题随 done 一起发：接管卡（扩展发起的任务）运行期间只有 URL 或雇主名，
@@ -808,8 +814,9 @@ async function runPipeline({
     }
     publish(runId, obj);
     if (obj.type === "error")
-      // 证据组装抽成纯函数（ADR-0034 决议 3）：一句话原因 ｜ stderr ｜ 输出尾部。
-      recordEnd("error", failureLedgerMsg(String(obj.msg ?? ""), { stderrTail, stdoutTail: failureEvidence(stdoutTail) }));
+      // 证据（ADR-0034 决议 3：一句话原因 ｜ stderr ｜ 输出尾部）已在上面并入 obj.msg，
+      // 台账直接复用，避免二次拼接重复证据段。
+      recordEnd("error", String(obj.msg ?? ""));
   };
   const keepalive = setInterval(() => send({ type: "keepalive" }), 10_000);
   const close = () => {
