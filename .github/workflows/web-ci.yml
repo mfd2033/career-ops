@@ -39,6 +39,12 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      # 部分 web 测试会以子进程运行仓库根的核心脚本（如 applied-date-sync.mjs），
+      # 它们依赖根目录的 js-yaml；web/ 的 node_modules 不参与根脚本的模块解析。
+      # 根目录没有提交 lockfile，故用 npm install，--ignore-scripts 跳过 Playwright 浏览器下载。
+      - name: Install core dependencies for root scripts
+        working-directory: .
+        run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       - run: npm test
       - run: npm run typecheck
       - run: npm run build

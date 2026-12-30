@@ -59,6 +59,7 @@ jobs:
           cat > config/local-paths.txt <<'EOF'
           local/
           .markdownlint-cli2.jsonc
+          applied-date-sync.mjs
           CONTEXT.md
           FORK_SYNC.md
           GLOSSARY.md
