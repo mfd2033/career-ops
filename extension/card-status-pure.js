@@ -272,16 +272,18 @@
 
   // ---- 消息会话列表行（BOSS / 智联 / 猎聘）---------------------------------
   //
-  // 列表每行只在最后一条消息 / 预览行右侧放一项内容，比聊天头部更紧凑：
-  //   • 已评估 → 只显示分数胶囊（点击开报告），列表不重复堆状态胶囊；
+  // 列表每行在最后一条消息 / 预览行右侧放紧凑的状态区，与列表卡共用胶囊口径：
+  //   • 已评估 → 状态胶囊（已评估 / 已申请 / 面试中 …… 点击可改状态）+ 分数胶囊
+  //     （点击开报告）；没有状态码的老行只出分数胶囊；
   //   • 未评估 + 职位已下线 → 不显示「评估」按钮，改为只读「职位已下线」；
   //   • 未评估 + 在线 → 只显示「评估」按钮，评估中/排队中禁用并分别显示
   //     「评估中…」「排队中…」，颜色沿用任务快照的蓝/灰，空闲用评估绿。
-  // 组合规则复用 cardChips / evalButtonState，DOM 侧只按这里的结论画一个按钮。
+  // 组合规则复用 cardChips / evalButtonState，DOM 侧只按这里的结论画胶囊和按钮。
   function msgRowView(p = {}) {
     const hasFull = !!p.full;
-    const chips = hasFull ? cardChips({ score: p.score || null }) : { status: null, score: null };
-    const chip = chips.score;
+    const chips = hasFull
+      ? cardChips({ status: p.status || null, score: p.score || null })
+      : { status: null, score: null };
     const offline = !hasFull && !!p.offline;
     const showEvalBtn = !hasFull && !offline;
     let btn = null;
@@ -298,7 +300,7 @@
       };
     }
     return {
-      chip,
+      chips,
       showEvalBtn,
       btn,
       offline: offline ? { text: MSG_OFFLINE_TEXT, title: MSG_OFFLINE_TITLE } : null,
@@ -307,12 +309,12 @@
 
   /** 消息列表行动作的幂等指纹：内容没变就不重建按钮，避免 observer 死循环。 */
   function msgRowFingerprint(view) {
-    const chip = view && view.chip ? chipFingerprint({ status: null, score: view.chip }) : "-";
+    const chips = view && view.chips ? chipFingerprint(view.chips) : "-";
     const btn = view && view.btn
       ? `${view.btn.disabled ? 1 : 0}:${view.btn.text}:${view.btn.color}:${view.btn.running ? 1 : 0}`
       : "-";
     const offline = view && view.offline ? `offline:${view.offline.text}` : "-";
-    return `${chip}|${btn}|${offline}`;
+    return `${chips}|${btn}|${offline}`;
   }
 
   /**

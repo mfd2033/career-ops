@@ -2127,8 +2127,9 @@
 
   // ---- 消息会话列表行操作区（BOSS / 智联 / 猎聘） --------------------------
   //
-  // 列表每行只在最后一条消息 / 预览行右侧放一项内容：
-  //   • 已评估 → 只显示分数胶囊（点击打开报告，列表不重复堆状态胶囊）；
+  // 列表每行在最后一条消息 / 预览行右侧放紧凑的状态区：
+  //   • 已评估 → 状态胶囊（已评估/已申请……点击开九态菜单改状态）+ 分数胶囊（点击
+  //     打开报告）；
   //   • 未评估 → 只显示「评估」按钮，评估中/排队中禁用并按快照换文案与底色。
   // 组合规则在 CHIPS.msgRowView / msgRowFingerprint，这里只做 DOM 胶水。
   // 站点只回答四件事：行容器选择器 / 行身份 key / 行内挂载点 / key → 职位解析；
@@ -2254,6 +2255,53 @@
     return { full, fullKey, run, inFlight };
   }
 
+  /** 消息行胶囊：状态胶囊（可点开九态菜单改 tracker 状态）与分数胶囊（可点开报告）。 */
+  function paintMsgChip(action, kind, chip) {
+    const editable = kind === "status" && !!chip.editable;
+    const el = document.createElement(editable || chip.clickable ? "button" : "span");
+    el.className = `career-chip ${kind}${editable || chip.clickable ? " is-clickable" : ""}`;
+    el.title = chip.title || "";
+    el.style.background = chip.color;
+    if (editable) {
+      el.type = "button";
+      el.setAttribute("aria-haspopup", "listbox");
+      el.setAttribute("aria-expanded", "false");
+      const label = document.createElement("span");
+      label.textContent = chip.text;
+      const caret = document.createElement("span");
+      caret.textContent = "▾";
+      caret.style.cssText = "font-size:9px;opacity:.9;transform:translateY(.5px);margin-left:2px;";
+      el.appendChild(label);
+      el.appendChild(caret);
+      el.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const res = msgResolved.get(action.dataset.careerMsgKey || "");
+        if (!res) return;
+        const st = msgStateFor(res);
+        if (!st.fullKey) return;
+        toggleStatusMenu(el, chip.raw, (raw) => {
+          writeCardStatus(st.fullKey, raw, { undoable: true, company: res.company || "" });
+        });
+      });
+      return el;
+    }
+    el.textContent = chip.text;
+    if (chip.clickable) {
+      el.type = "button";
+      el.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const res = msgResolved.get(action.dataset.careerMsgKey || "");
+        if (!res) return;
+        const st = msgStateFor(res);
+        const reportNum = st.full && st.full.reportNum;
+        if (reportNum != null && reportNum !== "") openReport(reportNum);
+      });
+    }
+    return el;
+  }
+
   function paintMsgAction(action, view, key) {
     // BOSS 会话行的原生三点按钮绝对定位在 .last-msg 右上角：给注入操作区右侧留位，避免盖住 ▾。
     const host = action.parentNode;
@@ -2262,32 +2310,18 @@
     const fingerprint = CHIPS.msgRowFingerprint(view);
     if (action.dataset.careerMsgKey !== key) action.dataset.careerMsgKey = key;
     if (action.dataset.careerMsgFp === fingerprint && action.firstChild) return;
+    // 重建前收掉锚在本行动作区上的状态菜单，避免浮层挂在被替换掉的胶囊上。
+    if (statusMenu && action.contains(statusMenu.anchorEl)) closeStatusMenu();
     action.dataset.careerMsgFp = fingerprint;
     action.textContent = "";
-    if (view.chip) {
-      const chipEl = document.createElement(view.chip.clickable ? "button" : "span");
-      if (view.chip.clickable) {
-        chipEl.type = "button";
-        chipEl.className = "career-chip score is-clickable";
-      } else {
-        chipEl.className = "career-chip score";
+    if (view.chips) {
+      for (const [kind, chip] of [
+        ["status", view.chips.status],
+        ["score", view.chips.score],
+      ]) {
+        if (chip) action.appendChild(paintMsgChip(action, kind, chip));
       }
-      chipEl.textContent = view.chip.text;
-      chipEl.title = view.chip.title || "";
-      chipEl.style.background = view.chip.color;
-      if (view.chip.clickable) {
-        chipEl.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          const res = msgResolved.get(action.dataset.careerMsgKey || "");
-          if (!res) return;
-          const st = msgStateFor(res);
-          const reportNum = st.full && st.full.reportNum;
-          if (reportNum != null && reportNum !== "") openReport(reportNum);
-        });
-      }
-      action.appendChild(chipEl);
-      return;
+      if (action.firstChild) return;
     }
     if (view.offline) {
       const offlineEl = document.createElement("span");
@@ -2786,6 +2820,7 @@
       const effectiveRun = st.run || (st.inFlight ? { status: "running", runId: null } : null);
       const view = CHIPS.msgRowView({
         full: !!st.full,
+        status: st.full ? statusForChips(st.full) : null,
         score: st.full
           ? { text: scoreText(st.full.score), color: scoreColor(st.full.score), reportNum: st.full.reportNum }
           : null,
@@ -2794,7 +2829,7 @@
         offline,
       });
       if (!st.full && !st.run && !st.inFlight && !offline) bulkPending += 1;
-      if (!view.chip && !view.btn && !view.offline) {
+      if (!view.chips.status && !view.chips.score && !view.btn && !view.offline) {
         removeMsgAction(row);
         return;
       }

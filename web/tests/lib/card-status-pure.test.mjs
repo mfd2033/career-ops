@@ -452,29 +452,73 @@ test("chatBarView：快评进行中 → 快评按钮禁用并显示「快评中�
 
 // ---- 消息列表行紧凑视图（三站会话列表共用） --------------------------------
 //
-// 原型确认口径：已评估只显示分数胶囊（点击开报告），列表不显示状态胶囊；未评估只
-// 显示绿色「评估」按钮；评估中/排队中按钮禁用并分别显示「评估中…」「排队中…」。
+// 口径：已评估行显示状态胶囊（已评估 / 已申请 / 面试中……，有行号时可点改状态）+
+// 分数胶囊（点击开报告）；未评估只显示绿色「评估」按钮；评估中/排队中按钮禁用并
+// 分别显示「评估中…」「排队中…」。
 
-test("msgRowView：已评估 → 只出分数胶囊、可点开报告，不显示评估按钮", () => {
-  const view = msgRowView({ full: true, score: score("4.3/5", "#00c68d", "42") });
-  assert.equal(view.chip.kind, "score");
-  assert.equal(view.chip.text, "4.3/5");
-  assert.equal(view.chip.clickable, true);
-  assert.equal(view.chip.reportNum, "42");
+test("msgRowView：已评估 + 状态 → 状态胶囊在前、分数胶囊在后，不显示评估按钮", () => {
+  const view = msgRowView({
+    full: true,
+    status: status("Evaluated", "已评估", "#6ea8fe"),
+    score: score("4.3/5", "#00c68d", "42"),
+  });
+  assert.equal(view.chips.status.kind, "status");
+  assert.equal(view.chips.status.text, "已评估");
+  assert.equal(view.chips.status.color, "#6ea8fe");
+  assert.equal(view.chips.status.editable, true);
+  assert.equal(view.chips.status.reportNum, "42");
+  assert.equal(view.chips.score.kind, "score");
+  assert.equal(view.chips.score.text, "4.3/5");
+  assert.equal(view.chips.score.clickable, true);
+  assert.equal(view.chips.score.reportNum, "42");
   assert.equal(view.showEvalBtn, false);
   assert.equal(view.btn, null);
 });
 
-test("msgRowView：已评估但分数缺失 → 不出胶囊也不退回评估按钮", () => {
+test("msgRowView：已申请等 tracker 状态原样进状态胶囊", () => {
+  const view = msgRowView({
+    full: true,
+    status: status("Applied", "已申请", "#3370ff"),
+    score: score("4.1/5", "#00c68d", "12"),
+  });
+  assert.equal(view.chips.status.text, "已申请");
+  assert.equal(view.chips.status.color, "#3370ff");
+  assert.equal(view.chips.status.raw, "Applied");
+});
+
+test("msgRowView：状态胶囊缺 tracker 行号 → 只读，不可点改状态", () => {
+  const view = msgRowView({
+    full: true,
+    status: status("Interview", "面试中", "#f5a623", null),
+    score: null,
+  });
+  assert.equal(view.chips.status.editable, false);
+  assert.equal(view.chips.status.reportNum, null);
+});
+
+test("msgRowView：已评估但无状态码 / 无分数 → 两个胶囊都空，不退回评估按钮", () => {
   const view = msgRowView({ full: true, score: null });
-  assert.equal(view.chip, null);
+  assert.equal(view.chips.status, null);
+  assert.equal(view.chips.score, null);
   assert.equal(view.showEvalBtn, false);
   assert.equal(view.btn, null);
+});
+
+test("msgRowView：已评估但分数缺失 → 状态胶囊仍显示", () => {
+  const view = msgRowView({
+    full: true,
+    status: status("Applied", "已申请", "#3370ff"),
+    score: null,
+  });
+  assert.equal(view.chips.status.text, "已申请");
+  assert.equal(view.chips.score, null);
+  assert.equal(view.showEvalBtn, false);
 });
 
 test("msgRowView：未评估 → 只出绿色「评估」按钮，可点", () => {
   const view = msgRowView({});
-  assert.equal(view.chip, null);
+  assert.equal(view.chips.status, null);
+  assert.equal(view.chips.score, null);
   assert.equal(view.showEvalBtn, true);
   assert.deepEqual(view.btn, {
     disabled: false,
@@ -507,14 +551,16 @@ test("msgRowView：排队中 → 禁用、排队中…、排队灰，且优先�
   assert.equal(view.btn.running, false);
 });
 
-test("msgRowView：已评估时即使有 run/在飞也只保留分数胶囊", () => {
+test("msgRowView：已评估时即使有 run/在飞也只保留胶囊", () => {
   const view = msgRowView({
     full: true,
+    status: status("Evaluated", "已评估", "#6ea8fe"),
     score: score("3.4/5", "#f5a623", "7"),
     run: { status: "running", runId: RUN_ID },
     inFlight: true,
   });
-  assert.equal(view.chip.text, "3.4/5");
+  assert.equal(view.chips.score.text, "3.4/5");
+  assert.equal(view.chips.status.text, "已评估");
   assert.equal(view.showEvalBtn, false);
   assert.equal(view.btn, null);
 });
@@ -531,19 +577,37 @@ test("msgRowFingerprint：同输入稳定、对状态与分数变化敏感", () 
   const otherScore = msgRowView({ full: true, score: score("3.4/5", "#f5a623", "7") });
   assert.notEqual(msgRowFingerprint(scored), msgRowFingerprint(otherScore));
   assert.equal(msgRowFingerprint(scored), msgRowFingerprint(msgRowView({ full: true, score: score("4.3/5", "#00c68d", "42") })));
+  const evaluated = msgRowView({
+    full: true,
+    status: status("Evaluated", "已评估", "#6ea8fe"),
+    score: score("4.3/5", "#00c68d", "42"),
+  });
+  const applied = msgRowView({
+    full: true,
+    status: status("Applied", "已申请", "#3370ff"),
+    score: score("4.3/5", "#00c68d", "42"),
+  });
+  assert.notEqual(msgRowFingerprint(evaluated), msgRowFingerprint(applied), "状态变化必须改变指纹");
 });
 
 test("msgRowView：未评估且已下线 → 不出评估按钮，改为只读「职位已下线」", () => {
   const view = msgRowView({ offline: true });
-  assert.equal(view.chip, null);
+  assert.equal(view.chips.status, null);
+  assert.equal(view.chips.score, null);
   assert.equal(view.showEvalBtn, false);
   assert.equal(view.btn, null);
   assert.deepEqual(view.offline, { text: MSG_OFFLINE_TEXT, title: MSG_OFFLINE_TITLE });
 });
 
-test("msgRowView：已评估时即使职位已下线也只保留分数胶囊", () => {
-  const view = msgRowView({ full: true, offline: true, score: score("4.3/5", "#00c68d", "42") });
-  assert.equal(view.chip.text, "4.3/5");
+test("msgRowView：已评估时即使职位已下线也只保留状态/分数胶囊", () => {
+  const view = msgRowView({
+    full: true,
+    offline: true,
+    status: status("Evaluated", "已评估", "#6ea8fe"),
+    score: score("4.3/5", "#00c68d", "42"),
+  });
+  assert.equal(view.chips.status.text, "已评估");
+  assert.equal(view.chips.score.text, "4.3/5");
   assert.equal(view.showEvalBtn, false);
   assert.equal(view.offline, null);
 });
