@@ -1156,6 +1156,9 @@
           jdText: jd.text,
           company: cardCompanyOf(card),
           role: jd.title,
+          ...(typeof site.cardAppliedDate === "function" && site.cardAppliedDate(card)
+            ? { appliedDate: site.cardAppliedDate(card) }
+            : {}),
           ...(choice && choice.cliId ? { cliId: choice.cliId } : {}),
         },
       );
@@ -2483,6 +2486,9 @@
     // 职位标题（详情页 DOM 提取）：服务端任务卡标题「公司 · 岗位」的后半段——
     // 黑名单门禁拦下的评估没有报告可回填，职位名只有派发时带上这一条路。
     if (extra && extra.role) msg.role = extra.role;
+    // 真实投递日期（投递记录页卡片上的「申请于 / 成功投递 / 已投递」）：
+    // 服务端写新行 Notes 的 Applied 日期，跟进话术直接可用。
+    if (extra && extra.appliedDate) msg.appliedDate = extra.appliedDate;
     // 本次派发临时指定的 AI 工具（菜单 ▾）：只影响这一次，不改配置页。
     if (extra && extra.cliId) msg.cliId = extra.cliId;
     if (extra && extra.model) msg.model = extra.model;
@@ -4082,6 +4088,8 @@
     renderDetailPanel();
     renderChatBar();
     renderMsgList();
+    scheduleAppliedDateSync();
+    scheduleBossChatAppliedSync();
 
     observer = new MutationObserver((records) => {
       let touched = 0;
@@ -4104,6 +4112,9 @@
       renderChatBar();
       // 消息列表：重排/新消息/筛选切换后补动作区（解析未返回的行不占位）。
       renderMsgList();
+      // 投递记录页 / BOSS 会话：DOM 稳定后自动同步真实投递日期（内部防抖+指纹短路）。
+      scheduleAppliedDateSync();
+      scheduleBossChatAppliedSync();
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
@@ -4129,6 +4140,171 @@
     }
     if (document.querySelector(site.cardSelector) || initialChatKey || initialHasMsgList) refreshActiveRuns();
     startActiveRunsPoll();
+  }
+
+  // ---- 投递日期同步（51job/智联/猎聘 记录页 + BOSS 聊天页） -----------------
+  // 记录页：读卡片上的真实投递日 → background → /api/applied-dates → 写 tracker
+  // Notes 的 `Applied YYYY-MM-DD`（跟进话术/cadence 已优先读它）。
+  // 页面加载后静默同步一次（同一份数据不重复请求），右上角按钮可手动重试。
+  // BOSS：没有记录页日期字段，会话首条消息时间即首次沟通日，切到会话后同步。
+  let appliedSyncTimer = null;
+  let appliedSyncBusy = false;
+  let appliedSyncSig = "";
+  let appliedSyncUi = null;
+  let chatAppliedTimer = null;
+  let chatAppliedSig = "";
+  const APPLIED_SYNC_ROW_ATTR = "data-career-applied-sync";
+
+  function ensureAppliedSyncUi() {
+    if (typeof document === "undefined" || typeof site.appliedSyncMount !== "function") return;
+    if (appliedSyncUi && appliedSyncUi.root && document.contains(appliedSyncUi.root)) return;
+    appliedSyncUi = null;
+    const mount = site.appliedSyncMount();
+    if (!mount || !mount.parent) return;
+    const inList = mount.parent.tagName === "UL" || mount.parent.tagName === "OL";
+    const root = document.createElement(inList ? "li" : "span");
+    root.setAttribute(APPLIED_SYNC_ROW_ATTR, "row");
+    root.style.cssText = "display:inline-flex;align-items:center;gap:8px;vertical-align:middle;list-style:none;";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "同步投递日期";
+    btn.style.cssText =
+      "padding:4px 12px;border:none;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;" +
+      "line-height:1.5;background:rgb(124,92,255);color:#fff;font-family:system-ui,sans-serif;" +
+      "box-shadow:rgba(0,0,0,.18) 0 1px 3px;";
+    const result = document.createElement("span");
+    result.style.cssText = "font-size:12px;color:#556;font-family:system-ui,sans-serif;";
+    btn.addEventListener("click", () => runAppliedDateSync({ manual: true }));
+    root.appendChild(btn);
+    root.appendChild(result);
+    if (mount.before && mount.before.parentNode === mount.parent) mount.parent.insertBefore(root, mount.before);
+    else mount.parent.appendChild(root);
+    appliedSyncUi = { root, btn, result };
+  }
+
+  function setAppliedSyncButtonState(busy) {
+    if (!appliedSyncUi || !appliedSyncUi.btn) return;
+    appliedSyncUi.btn.disabled = busy;
+    appliedSyncUi.btn.textContent = busy ? "同步中…" : "同步投递日期";
+    appliedSyncUi.btn.style.opacity = busy ? "0.72" : "1";
+    appliedSyncUi.btn.style.cursor = busy ? "default" : "pointer";
+  }
+
+  function appliedSyncResultText(res) {
+    const parts = [];
+    if (res.updated) parts.push(`已更新 ${res.updated} 条`);
+    if (res.unmatched) parts.push(`${res.unmatched} 条未匹配跳过`);
+    if (res.ambiguous) parts.push(`${res.ambiguous} 条有重复行跳过`);
+    if (res.invalid) parts.push(`${res.invalid} 条日期无效跳过`);
+    if (!parts.length) return "投递日期已是最新，无需更新";
+    return `${parts.join(" · ")}（${new Date().toTimeString().slice(0, 5)} 同步）`;
+  }
+
+  function runAppliedDateSync(opts = {}) {
+    const manual = opts.manual === true;
+    if (appliedSyncBusy) return;
+    if (typeof site.collectAppliedDates !== "function") return;
+    ensureAppliedSyncUi();
+    let items = [];
+    try {
+      items = site.collectAppliedDates() || [];
+    } catch {
+      items = [];
+    }
+    if (!items.length) {
+      if (manual) showToast("未找到带投递日期的记录", true);
+      return;
+    }
+    const sig = JSON.stringify(items);
+    if (!manual && sig === appliedSyncSig) return;
+    appliedSyncBusy = true;
+    setAppliedSyncButtonState(true);
+    if (appliedSyncUi && appliedSyncUi.result) appliedSyncUi.result.textContent = "";
+    sendMsg({ type: "sync-applied-dates", items }, (res) => {
+      appliedSyncBusy = false;
+      setAppliedSyncButtonState(false);
+      if ((typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.lastError) || !res) {
+        if (appliedSyncUi && appliedSyncUi.result) {
+          appliedSyncUi.result.textContent = "未连接到 career-ops 本地服务";
+          appliedSyncUi.result.style.color = "#c0392b";
+        }
+        if (manual) showToast("投递日期同步失败：本地服务未响应", true);
+        return;
+      }
+      if (!res.ok) {
+        if (appliedSyncUi && appliedSyncUi.result) {
+          appliedSyncUi.result.textContent = res.error || "同步失败";
+          appliedSyncUi.result.style.color = "#c0392b";
+        }
+        if (manual) showToast(res.error || "投递日期同步失败", true);
+        return;
+      }
+      appliedSyncSig = sig;
+      const text = appliedSyncResultText(res);
+      if (appliedSyncUi && appliedSyncUi.result) {
+        appliedSyncUi.result.textContent = text;
+        appliedSyncUi.result.style.color = res.updated ? "#0a7a57" : "#556";
+      }
+      if (res.updated > 0) showToast(`已更新 ${res.updated} 条投递日期`);
+      else if (manual) showToast(text);
+    });
+  }
+
+  function scheduleAppliedDateSync() {
+    if (typeof site.collectAppliedDates !== "function") return;
+    ensureAppliedSyncUi();
+    if (appliedSyncTimer) clearTimeout(appliedSyncTimer);
+    appliedSyncTimer = setTimeout(() => {
+      appliedSyncTimer = null;
+      runAppliedDateSync({ manual: false });
+    }, 1200);
+  }
+
+  function scheduleBossChatAppliedSync() {
+    if (typeof site.chatAppliedDate !== "function" || typeof site.resolveChatJob !== "function" || typeof site.chatKey !== "function") return;
+    if (chatAppliedTimer) clearTimeout(chatAppliedTimer);
+    chatAppliedTimer = setTimeout(() => {
+      chatAppliedTimer = null;
+      if (appliedSyncBusy) {
+        scheduleBossChatAppliedSync();
+        return;
+      }
+      let key = "";
+      let date = null;
+      try {
+        key = site.chatKey() || "";
+        date = site.chatAppliedDate() || null;
+      } catch {
+        key = "";
+        date = null;
+      }
+      if (!key || !date) return;
+      const sig = key + "|" + date;
+      if (sig === chatAppliedSig) return;
+      Promise.resolve(site.resolveChatJob(key))
+        .then((job) => {
+          if (!job || !job.url) return;
+          let still = "";
+          let stillDate = null;
+          try {
+            still = site.chatKey() || "";
+            stillDate = site.chatAppliedDate() || null;
+          } catch {
+            still = "";
+            stillDate = null;
+          }
+          // 切会话期间旧消息可能还在 DOM 里：选中的会话或消息日期变了就不写。
+          if (still !== key || stillDate !== date) return;
+          appliedSyncBusy = true;
+          sendMsg({ type: "sync-applied-dates", items: [{ url: job.url, date }] }, (res) => {
+            appliedSyncBusy = false;
+            if ((typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.lastError) || !res || !res.ok) return;
+            chatAppliedSig = sig;
+            if (res.updated > 0) showToast(`已记录投递日期 ${date}`);
+          });
+        })
+        .catch(() => {});
+    }, 1500);
   }
 
   function start(siteDef) {

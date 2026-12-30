@@ -1076,6 +1076,37 @@
     return checkJobOfflineByUrl(res && res.url);
   }
 
+  // ---- 求职反馈页「投递成功」：真实投递日期 --------------------------------
+  // 卡片 DIV.scheduletab DIV.js-item；只有「成功投递」tab 的卡片时间才是投递
+  // 时间（被HR查看 tab 的 ji-item-status-timer 是查看时间，不能当投递日）。
+  // 实测 DOM：状态文字在 .ji-item-status p（"成功投递"），时间在
+  // .ji-item-status-timer > span（首个 span 为 YYYY-MM-DD），职位锚点
+  // a.ji-item-info-jobName。
+  function scheduleCardAppliedDate(card) {
+    if (!card || typeof card.querySelector !== "function") return null;
+    const statusNode = card.querySelector(".ji-item-status p");
+    const status = statusNode ? String(statusNode.textContent || "").replace(/\s+/g, "") : "";
+    if (!/成功投递|投递成功/.test(status)) return null;
+    const dateNode = card.querySelector(".ji-item-status-timer span");
+    const m = /(\d{4}-\d{2}-\d{2})/.exec(String(dateNode ? dateNode.textContent || "" : "").trim());
+    return m ? m[1] : null;
+  }
+
+  function collectAppliedDates(root) {
+    const scope = root || (typeof document !== "undefined" ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== "function") return [];
+    const out = [];
+    for (const card of scope.querySelectorAll(SCHEDULE_CARD_SELECTOR)) {
+      const date = scheduleCardAppliedDate(card);
+      if (!date) continue;
+      const anchor = card.querySelector("a.ji-item-info-jobName");
+      const href = anchor && anchor.getAttribute ? anchor.getAttribute("href") : "";
+      const url = canonicalDetailUrl(href);
+      if (url) out.push({ url, date });
+    }
+    return out;
+  }
+
   function msgListBulkMount() {
     if (typeof document === "undefined") return null;
     const list = document.querySelector(".im-session-list__virtual");
@@ -1110,6 +1141,15 @@
     // (ADR-0008),core 在采集启动后并行拉起,回传 meta[] 直喂累积器。
     fetchRestPages: fetchRestPagesViaBackground,
     currentActiveUrl,
+    // 投递记录页（求职反馈「投递成功」tab）真实投递日期
+    cardAppliedDate: scheduleCardAppliedDate,
+    collectAppliedDates,
+    appliedSyncMount: () => {
+      if (typeof document === "undefined") return null;
+      const nav = document.querySelector(".scheduletab .st-nav");
+      if (!nav) return null;
+      return { parent: nav, before: null };
+    },
     extractDetailJd,
     extractPosterName,
     extractListPaneJd,
@@ -1142,6 +1182,7 @@
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
         ZHAOPIN_SITE, isDetailPath, cardIsList, cardUrl, currentActiveUrl,
+        collectAppliedDates, scheduleCardAppliedDate, canonicalDetailUrl,
         extractDetailJd, extractPosterName, extractListPaneJd, parseDetailHtml,
         extractWorkLocationFromText, extractDetailLocation, extractLocationFromRoot,
         // url 缓存链路（缺缓存→补→重算），node 单测可直接驱动。

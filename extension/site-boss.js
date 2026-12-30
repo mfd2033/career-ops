@@ -752,6 +752,22 @@
     return null;
   }
 
+  // ---- 聊天页：会话首条消息时间 → 首次沟通日（= 投递日） -------------------
+  // 实测 DOM：.chat-record .im-list .message-item 每条消息带 .item-time .time，
+  // 文本如 "12-07 12:54"（无年份）/ "昨天 12:54" / "2026-12-07 12:54"；首条
+  // 消息的时间即首次沟通日。解析交给 applied-date-pure.js。
+  function chatAppliedDate(root) {
+    const scope = root || (typeof document !== "undefined" ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== "function") return null;
+    const pure = typeof window !== "undefined" && window.__careerAppliedDatePure;
+    if (!pure || typeof pure.earliestBossDate !== "function") return null;
+    const nodes = scope.querySelectorAll(".chat-record .im-list .message-item .item-time .time");
+    if (!nodes || !nodes.length) return null;
+    const texts = [];
+    for (const node of nodes) texts.push(String(node.textContent || "").trim());
+    return pure.earliestBossDate(texts, new Date());
+  }
+
   const BOSS_SITE = {
     hostMatch: /(^|\.)zhipin\.com$/i,
     // scan mode 上报的 source 根:web 侧按 browser-{source} 归属平台(BROWSER_SOURCES)。
@@ -788,6 +804,8 @@
     msgFocusColor: "#3370ff",
     resolveMsgListJob,
     checkMsgJobOffline,
+    // BOSS 没有投递记录页日期字段：会话首条消息时间即首次沟通日（投递日）。
+    chatAppliedDate,
     // 声明详情页评估内联 DOM 提取的 JD 全文 + 雇主名,绕开服务端 WebFetch
     // (BOSS 被风控拦截返回空,会导致 agent 落 browser-extract 卡死)。
     evaluateInlineJd: true,
@@ -799,7 +817,7 @@
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
         readJdFromDoc, parseDetailHtml, isSecurityChallenge, loadJdViaIframe, fetchCardJd,
-        BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossJobOfflineHint,
+        BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossJobOfflineHint, chatAppliedDate,
       };
     }
     return;

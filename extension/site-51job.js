@@ -127,13 +127,34 @@
     const jobId = detailJobIdFromHref(anchor.getAttribute && anchor.getAttribute("href"));
     const title = nodeText(anchor);
     if (!jobId || !title) return null;
+    // 真实投递日期：卡片右列「申请于」后的日期（.li.l2 .rq span），实测 YYYY-MM-DD。
+    const dateText = nodeText(card.querySelector(".li.l2 .rq span") || card.querySelector(".rq span"));
+    const dateMatch = /(\d{4}-\d{2}-\d{2})/.exec(dateText);
     return {
       jobId,
       title,
       company: nodeText(card.querySelector(".gs")).slice(0, 40),
       salary: nodeText(card.querySelector(".xz")),
       city: nodeText(card.querySelector(".dq")),
+      appliedDate: dateMatch ? dateMatch[1] : "",
     };
+  }
+
+  /**
+   * 投递记录页当前 DOM 里所有带日期的卡片 → [{url, date}]。
+   * 只读投递记录页的 .exrt .e 卡片（搜索页 .joblist-item 没有申请日期）。
+   */
+  function collectAppliedDates(root) {
+    const scope = root || (typeof document !== "undefined" ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== "function") return [];
+    const out = [];
+    for (const card of scope.querySelectorAll(APPLY_CARD_SELECTOR)) {
+      const parsed = parseApplyCard(card);
+      if (!parsed || !parsed.appliedDate) continue;
+      const url = detailUrlOf(parsed.jobId);
+      if (url) out.push({ url, date: parsed.appliedDate });
+    }
+    return out;
   }
 
   /** 投递记录卡操作行样式：.e 原为定高 60px 的双浮动列，行挂末尾需放开高度并清浮动。 */
@@ -331,6 +352,18 @@
     cardActionMounts,
     cardCompany,
     fetchCardJd,
+    // 投递记录页：真实投递日期（「申请于」）供评估请求携带 / 页面同步。
+    cardAppliedDate: (card) => {
+      const parsed = isApplyCard(card) ? parseApplyCard(card) : null;
+      return parsed && parsed.appliedDate ? parsed.appliedDate : null;
+    },
+    collectAppliedDates,
+    appliedSyncMount: () => {
+      if (typeof document === "undefined") return null;
+      const parent = document.querySelector(".exrt .mt_r");
+      if (!parent) return null;
+      return { parent, before: parent.firstElementChild || null };
+    },
   };
 
   // 浏览器环境：交给 core 启动；非浏览器（node 单测）只导出纯函数，
@@ -341,6 +374,8 @@
         JOB51_SITE,
         isDetailPath,
         parseSensors51,
+        parseApplyCard,
+        collectAppliedDates,
         detailUrlOf,
         cardMeta,
         extractDetailJd,

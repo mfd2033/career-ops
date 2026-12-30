@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-51job.js")).href);
 // CJS 互操作: module.exports 对象即 default。
-const { JOB51_SITE, isDetailPath, parseSensors51, detailUrlOf, cardMeta } = mod.default ?? mod;
+const { JOB51_SITE, isDetailPath, parseSensors51, parseApplyCard, collectAppliedDates, detailUrlOf, cardMeta } = mod.default ?? mod;
 // cardIsList 读 location.pathname 判详情页；node 无浏览器全局，这里给个投递记录页桩。
 globalThis.location = { pathname: "/userset/my_apply.php" };
 
@@ -32,6 +32,7 @@ function applyCardStub({
   salary = "1-2万",
   company = "示例科技有限公司",
   city = "郑州-金水区",
+  appliedDate = "2026-12-29",
 } = {}) {
   const anchor = {
     getAttribute: (name) => (name === "href" ? href : name === "title" ? title : null),
@@ -48,6 +49,7 @@ function applyCardStub({
     ".xz": textNode(salary),
     ".gs": textNode(company),
     ".dq": textNode(city),
+    ".li.l2 .rq span": textNode(appliedDate),
   };
   return {
     matches: (sel) => sel === ".exrt .e",
@@ -197,4 +199,13 @@ test("JOB51_SITE: 前三站专属能力键不声明（typeof 守卫契约）", (
   assert.equal("extractListPaneJd" in JOB51_SITE, false);
   assert.equal("currentActiveUrl" in JOB51_SITE, false);
   assert.equal("fetchRestPages" in JOB51_SITE, false);
+});
+
+test("投递记录页：parseApplyCard 读出「申请于」日期并转成规范 URL", () => {
+  const card = applyCardStub({ appliedDate: "2026-12-29" });
+  const parsed = parseApplyCard(card);
+  assert.equal(parsed.appliedDate, "2026-12-29");
+  assert.equal(JOB51_SITE.cardAppliedDate(card), "2026-12-29");
+  const items = collectAppliedDates({ querySelectorAll: () => [card] });
+  assert.deepEqual(items, [{ url: "https://jobs.51job.com/all/173810234.html", date: "2026-12-29" }]);
 });

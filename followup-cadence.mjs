@@ -246,6 +246,48 @@ export function parseAppliedDate(notes, options = {}) {
   return null;
 }
 
+/**
+ * Write `Applied YYYY-MM-DD` into a row's Notes, preserving everything else.
+ *
+ * Used by the platform sync (applied-date-sync.mjs): 51job / 智联 / 猎聘 / BOSS
+ * record pages expose the real submission date, and Notes is the source
+ * resolveAppliedDate reads first.
+ *
+ * - Existing own date (same cross-reference rules as parseAppliedDate): its
+ *   token is replaced in place, keeping the date where the user/agent put it.
+ * - No own date: prepend `Applied DATE; ` at the very start of the Notes cell.
+ *   Prepending — not appending — is deliberate: a note ending in a `#1746`
+ *   reference would make an appended date read as that other row's date and be
+ *   discarded by parseAppliedDate (#2607). At the start there is no preceding
+ *   row reference.
+ * - Cross-referenced dates (a sibling row's "applied ...") are never rewritten.
+ *
+ * @param {string} notes
+ * @param {string} date YYYY-MM-DD (validated; invalid input returns unchanged)
+ * @returns {{notes: string, changed: boolean}}
+ */
+export function withAppliedDate(notes, date) {
+  const text = notes == null ? '' : String(notes);
+  if (!isRealCalendarDate(date)) return { notes: text, changed: false };
+
+  const matches = [...text.matchAll(/\bapplied\s+~?(\d{4}-\d{2}-\d{2})(?![\w-])/gi)];
+  const own = matches.find(m => !isCrossReferencedMention(text, m.index));
+  if (own) {
+    if (own[1] === date) return { notes: text, changed: false };
+    const replacement = `Applied ${date}`;
+    return {
+      notes: text.slice(0, own.index) + replacement + text.slice(own.index + own[0].length),
+      changed: true,
+    };
+  }
+
+  const trimmed = text.trim();
+  return {
+    notes: trimmed ? `Applied ${date}; ${trimmed}` : `Applied ${date}`,
+    changed: true,
+  };
+}
+
 // How far back to look for a row reference. Long enough to span a clause like
 // "#154 Sr PM M&A is already live in the same ATS (applied ...)", short enough
 // that an unrelated "#123" earlier in a long note does not reach forward and

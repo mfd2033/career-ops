@@ -195,7 +195,7 @@ function employerDirective(policy) {
  * inline instead of writing it), and a guard that greps route.ts for the marker
  * text matched the route's own comments instead. See test-all.mjs §55.6.
  *
- * @param {{kind: string, input: string, memory: string, today: string, postedAt?: string, unknownEmployer?: string, checkupCompany?: string, checkupSkill?: {path: string, version: string | null}, checkupRecheck?: {star?: number} | null, jdText?: string, company?: string, cardSalary?: string, reportNum?: string, reportFile?: string, marketMode?: {dir: string|null, evalFile: string, sharedFile: string, warning: string|null}}} args
+ * @param {{kind: string, input: string, memory: string, today: string, postedAt?: string, appliedDate?: string, unknownEmployer?: string, checkupCompany?: string, checkupSkill?: {path: string, version: string | null}, checkupRecheck?: {star?: number} | null, jdText?: string, company?: string, cardSalary?: string, reportNum?: string, reportFile?: string, marketMode?: {dir: string|null, evalFile: string, sharedFile: string, warning: string|null}}} args
  *   reportNum — the report number the row's Report cell actually links (a
  *   re-evaluated row keeps its tracker `#` but links a new report file, so the two
  *   differ). The pdf prompt reads the report at an exact server-resolved path
@@ -220,7 +220,7 @@ function employerDirective(policy) {
  *   `modes/oferta.md`（旧行为逐字节一致）。warning 存在时在 prompt 末尾附一行回落说明。
  * @returns {string}
  */
-export function buildPrompt({ kind, input, memory, today, postedAt, unknownEmployer, checkupCompany, checkupSkill, checkupRecheck, jdText, company, reportNum, reportFile, marketMode, cardSalary }) {
+export function buildPrompt({ kind, input, memory, today, postedAt, appliedDate, unknownEmployer, checkupCompany, checkupSkill, checkupRecheck, jdText, company, reportNum, reportFile, marketMode, cardSalary }) {
   const mem = memory.trim() ? `\n\nDurable notes about the user (from their profile):\n${memory.trim()}\n` : "";
   if (kind === "research") {
     return `You are investigating the user's OWN work / portfolio to surface job-search-relevant strengths, headless. Investigate the target (use WebFetch for URLs; read local files if referenced) and report: what it is, why it is impressive, and how to leverage it in their job search — which roles/claims it supports and how to frame it on a CV. Be specific, honest, and encouraging. Report only: never submit, send, or click Apply anywhere, and contact no one — you are investigating the user's own work, not acting on it.${mem}
@@ -362,6 +362,12 @@ End with EXACTLY one final line: VERDICT: ★{star}/5 — {one-line recommendati
   // reliably follows is one unconditional template, and here the CONTENT is
   // conditional precisely because "write nothing" is the required behaviour.
   const postedSegment = ISO_DATE_RE.test(String(postedAt ?? "")) ? `; posted: ${postedAt}` : "";
+  // 真实投递日期（扩展在招聘站投递记录页的卡片上读到的「申请于 / 成功投递」日期）。
+  // 只有合法 ISO 日期才进 prompt；它要求 Notes 以 `Applied YYYY-MM-DD; ` 开头，
+  // followup-cadence.parseAppliedDate 会优先据此算跟进节奏。缺席时 prompt 和以前一致。
+  const appliedSegment = ISO_DATE_RE.test(String(appliedDate ?? ""))
+    ? `\n      APPLIED DATE: the user has ALREADY submitted this application on ${appliedDate}. The Notes (9th) field MUST begin with exactly "Applied ${appliedDate}; " followed by your one-line summary — followup cadence reads this date.`
+    : "";
 
   // evaluate (default) — run the REAL oferta mode + persist canonically
   //
@@ -406,7 +412,7 @@ ${BLOCKED_BOARDS_STEP}
 ${reserveStep}
    b. Write the full report to reports/{num}-{company-slug}-${today}.md  (company-slug = company lowercased, non-alphanumerics → hyphens).
    c. Append ONE row of 10 TAB-separated columns to batch/tracker-additions/{num}-{company-slug}.tsv, in THIS exact order (real \\t tabs, status BEFORE score). ALWAYS write all 10 fields — leave the last one EMPTY if there is no posting URL, never "N/A" or "-":
-      {num}\t${today}\t{Company}\t{Role}\t{CanonicalStatus — Evaluated, or Expired if the posting is closed}\t{score}/5\t❌\t[{num}](reports/{num}-{company-slug}-${today}.md)\t{one-line note}${postedSegment}\t{posting URL, or empty}
+      {num}\t${today}\t{Company}\t{Role}\t{CanonicalStatus — Evaluated, or Expired if the posting is closed}\t{score}/5\t❌\t[{num}](reports/{num}-{company-slug}-${today}.md)\t{one-line note}${postedSegment}\t{posting URL, or empty}${appliedSegment}
       POSTING CLOSED / EXPIRED: if the posting page, extracted text, or browser-extractor result shows the job is closed or expired (e.g. 职位已关闭 / 岗位已关闭 / 职位已失效 / 职位已下线 / 停止招聘 / 已暂停招聘 / 该职位已结束 / no longer available / posting closed), do NOT stop and do NOT leave the run empty: still write the report and the TSV row, but write \`Expired\` in the Status field above (NOT \`Evaluated\`), add \`posting_closed\` to the Machine Summary \`discard_reasons\`, and state the closed evidence in \`hard_stops\`, the report's Legitimacy line, and the one-line note. A live posting keeps \`Evaluated\`.
    d. Merge into the tracker: run \`node merge-tracker.mjs\` (it dedupes by company+role+report-num, validates the status, and writes data/applications.md — NEVER edit applications.md by hand).
 ${EVAL_TIMING_SINGLE}

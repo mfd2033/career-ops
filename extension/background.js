@@ -1930,6 +1930,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         break;
       }
+      case "sync-applied-dates": {
+        // 投递记录页读到的真实投递日批量回写 tracker：content script 不能直连
+        // http://127.0.0.1（混合内容），由 SW 代发到 /api/applied-dates。
+        try {
+          const items = Array.isArray(msg && msg.items) ? msg.items : [];
+          if (!items.length) {
+            sendResponse({ ok: true, updated: 0, unchanged: 0, unmatched: 0, ambiguous: 0, invalid: 0, items: [] });
+            break;
+          }
+          const base = `http://127.0.0.1:${await ensureLivePort()}`;
+          const res = await localFetch(`${base}/api/applied-dates`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ items }),
+          });
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body || body.ok !== true) {
+            sendResponse({ ok: false, error: (body && body.error) || `投递日期同步失败（HTTP ${res.status}）` });
+            break;
+          }
+          if (body.updated > 0) notifyContentScripts();
+          sendResponse(body);
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+        break;
+      }
       case "fetch-detail-html": {
         // 站点侧被 CORS 挡住的详情页由 SW 代抓（智联跨子域），解析仍在 content script。
         sendResponse(await fetchDetailHtml(msg && msg.url));
@@ -2021,6 +2048,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const jdText = typeof msg.jdText === "string" && msg.jdText.trim() ? msg.jdText.trim() : "";
         const company = typeof msg.company === "string" && msg.company.trim() ? msg.company.trim() : "";
         const role = typeof msg.role === "string" && msg.role.trim() ? msg.role.trim() : "";
+        // 真实投递日期（投递记录页卡片 DOM）：YYYY-MM-DD 才透传，服务端再校验一次。
+        const appliedDate = typeof msg.appliedDate === "string" && /^20\d{2}-\d{2}-\d{2}$/.test(msg.appliedDate.trim())
+          ? msg.appliedDate.trim()
+          : "";
         (async () => {
           const base = `http://127.0.0.1:${await ensureLivePort()}`;
           const cfg = await resolveEvalConfig(base);
@@ -2035,7 +2066,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const cliId = engine.cliId;
           const model = engine.model;
           if ((await probeEvalRoute(base)) === "run") {
-            await runSingleViaApi({ base, url, cliId, model, jdText, company, role, tabId });
+            await runSingleViaApi({ base, url, cliId, model, jdText, company, role, appliedDate, tabId });
             return;
           }
           // 回落路径逐字保留：老 exe / 老 dev 服务上这个按钮的行为与 ADR-0051 之前一致。
@@ -2935,7 +2966,7 @@ async function probeEvalRoute(base) {
  * 对详情页而言这与批量路无差异：收尾靠 evaluated-updated 与 3s 轮询，失败靠
  * `single-eval-error`。popup 也只认它已有的 stage 形状（事件由纯函数折叠而来）。
  */
-async function runSingleViaApi({ base, url, cliId, model, jdText, company, role, tabId }) {
+async function runSingleViaApi({ base, url, cliId, model, jdText, company, role, appliedDate, tabId }) {
   announce({ stage: "start", total: 1, url });
   const failToTab = (message) => {
     announce({ stage: "error", error: message });
@@ -2963,6 +2994,7 @@ async function runSingleViaApi({ base, url, cliId, model, jdText, company, role,
         jdText: jdText || undefined,
         company: company || undefined,
         role: role || undefined,
+        appliedAt: appliedDate || undefined,
       }),
       timeoutMs: 30000,
     });

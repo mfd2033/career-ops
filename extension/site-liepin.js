@@ -673,6 +673,50 @@
     return checkJobOfflineByUrl(res && res.url);
   }
 
+  // ---- 我的投递（c.liepin.com/job/record/apply）：真实投递日期 --------------
+  // 卡片 li 内含 jobCardPcContainer；右栏 status-box 里有当前状态标题
+  // （[class*="title--"]）和时间（[class*="date--"]，如 2026-12-29 14:12）。
+  // 只有状态正好是「已投递」时这个时间才是投递时间；「已查看 / 反馈超时」
+  // 等状态显示的是当前状态时刻，绝不能拿来当投递日。
+  function appliedRecordFromCard(card) {
+    if (!card) return null;
+    const container = typeof card.matches === "function" && card.matches('[class*="jobCardPcContainer"]')
+      ? card
+      : (typeof card.querySelector === "function" ? card.querySelector('[class*="jobCardPcContainer"]') : null);
+    if (!container) return null;
+    const statusBox = (typeof card.querySelector === "function" ? card.querySelector('[class*="status-box"]') : null) || card;
+    const statusEl = statusBox.querySelector ? statusBox.querySelector('[class*="title--"]') : null;
+    const status = statusEl ? String(statusEl.textContent || "").replace(/\s+/g, "") : "";
+    if (status !== "已投递") return null;
+    const dateEl = statusBox.querySelector ? statusBox.querySelector('[class*="date--"]') : null;
+    const m = /(\d{4}-\d{2}-\d{2})/.exec(String(dateEl ? dateEl.textContent || "" : "").trim());
+    if (!m) return null;
+    const anchor = card.querySelector ? card.querySelector('a[href*="liepin.com/job/"], a[href*="liepin.com/a/"]') : null;
+    const href = anchor && anchor.getAttribute ? anchor.getAttribute("href") : "";
+    if (!href) return null;
+    let url;
+    try {
+      const u = new URL(href, "https://www.liepin.com");
+      u.search = "";
+      u.hash = "";
+      url = u.toString();
+    } catch {
+      return null;
+    }
+    return { url, date: m[1] };
+  }
+
+  function collectAppliedDates(root) {
+    const scope = root || (typeof document !== "undefined" ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== "function") return [];
+    const out = [];
+    for (const card of scope.querySelectorAll('li[class*="item--"]')) {
+      const rec = appliedRecordFromCard(card);
+      if (rec) out.push(rec);
+    }
+    return out;
+  }
+
   function msgListBulkMount() {
     if (typeof document === "undefined") return null;
     const row = document.querySelector(LP_MSG_LIST_SELECTOR);
@@ -699,6 +743,21 @@
     // 采新卡），不再滚动步进；无下一页控件 = 末页，配合静默阈值收尾。
     isPageMode: true,
     findNextPageBtn,
+    // 我的投递页（已投递状态卡）真实投递日期
+    cardAppliedDate: (card) => {
+      const rec = appliedRecordFromCard(card);
+      return rec ? rec.date : null;
+    },
+    collectAppliedDates,
+    appliedSyncMount: () => {
+      if (typeof document === "undefined") return null;
+      for (const card of document.querySelectorAll('li[class*="item--"]')) {
+        if (!card.querySelector('[class*="jobCardPcContainer"]')) continue;
+        const parent = card.parentElement;
+        if (parent) return { parent, before: card };
+      }
+      return null;
+    },
     // 猎聘无列表右栏面板，不提供 ids/ensureRightPaneButton/extractListPaneJd/
     // currentActiveUrl —— core 以 typeof 守卫，缺失即跳过。
     // evaluateInlineJd: 详情页完整评估带 DOM 提取的 JD 全文+雇主名,绕开服务端
@@ -735,6 +794,7 @@
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
         LIEPIN_SITE, isDetailPath, cardIsList, cardUrl, cardMeta, extractDetailJd, extractPosterName, parseDetailHtml,
+        collectAppliedDates, appliedRecordFromCard,
         extractWorkLocationFromText, extractLocationFromRoot,
         findNextPageBtn, extractSalaryFromCardText, pickPosterName, liepinChatUrl, liepinChatCandidates,
         findToImId, parseTlgExtId, msgListRowKey, liepinOfflineFromJob,

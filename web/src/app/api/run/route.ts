@@ -136,7 +136,7 @@ export const maxDuration = 800; // a real oferta evaluation / pdf-mode CV tailor
 // through POST /api/run/cancel (the worker card's X button).
 
 export async function POST(req: Request) {
-  let body: { kind?: string; input?: string; cliId?: string; model?: string; jdText?: string; company?: string; role?: string; accountId?: string };
+  let body: { kind?: string; input?: string; cliId?: string; model?: string; jdText?: string; company?: string; role?: string; appliedAt?: string; accountId?: string };
   try {
     body = await req.json();
   } catch {
@@ -161,6 +161,13 @@ export async function POST(req: Request) {
   // 门禁拦下的评估没有报告可回填，职位名只有派发时带上这一条路。同一规范化函数
   // （单行、120 上限），绝不进 prompt（JD 全文本就含标题，评估员自己落定）。
   const role = clampInlineEmployer(body.role);
+  // 扩展在投递记录页卡片上读到的真实投递日期（YYYY-MM-DD）：只接受真实日历日，
+  // 其它值一律丢弃（prompt 里就不会出现 Applied 指令，行为与旧版一致）。
+  const appliedAtRaw = typeof body.appliedAt === "string" ? body.appliedAt.trim() : "";
+  const appliedAtMs = /^20\d{2}-\d{2}-\d{2}$/.test(appliedAtRaw) ? Date.parse(`${appliedAtRaw}T00:00:00Z`) : Number.NaN;
+  const appliedDate = !Number.isNaN(appliedAtMs) && new Date(appliedAtMs).toISOString().slice(0, 10) === appliedAtRaw
+    ? appliedAtRaw
+    : undefined;
   if (!input || !cliId) {
     return new Response(JSON.stringify({ error: "input and cliId required" }), { status: 400 });
   }
@@ -419,6 +426,7 @@ export async function POST(req: Request) {
         // ADR-0051：内联 JD/雇主名（扩展从已登录页 DOM 提取）随任务进 prompt。
         jdText,
         employer,
+        appliedDate,
         // ADR-0035：体检的目标公司在派发时已解析（同一份就是审计行用的那个），
         // 直接带进 prompt，省掉 worker 自解析 tracker 的那一步易错查表。
         checkupCompany: checkupTarget?.ok ? checkupTarget.company : undefined,
@@ -500,6 +508,7 @@ async function runPipeline({
   checkupCompany,
   jdText,
   employer,
+  appliedDate,
   inbox,
   poolTitle,
   finishedLabel,
@@ -526,6 +535,8 @@ async function runPipeline({
   jdText?: string;
   /** ADR-0051: DOM-extracted employer name, already clamped at the edge. */
   employer?: string;
+  /** Real application date (YYYY-MM-DD) read off a platform record card; written into the new row's Notes. */
+  appliedDate?: string;
   /** 已解析的 pipeline 收件箱（非 evaluate 为空数组）：派发作用域读一次，供
    *  发布日期 / 卡片薪资与任务卡标题共用。 */
   inbox: InboxJob[];
@@ -598,7 +609,7 @@ async function runPipeline({
     kind === "checkup"
       ? checkupArtifactTodayForTracker(readCheckupLedgerText(), String(input), today, makeCheckupHtmlProbe(careerOpsRoot()))
       : null;
-  const prompt = buildPrompt({ kind, input, memory: readMemory(), today, postedAt, unknownEmployer: readAppConfig().unknownEmployer, checkupCompany, checkupSkill, checkupRecheck: checkupPriorStarToday != null ? { star: checkupPriorStarToday } : undefined, jdText, company: employer, cardSalary, reportNum: reservedReportNum != null ? String(reservedReportNum).padStart(3, "0") : pdfPaths?.reportNum, reportFile: pdfPaths?.reportFile, marketMode: resolveMarketMode({ raw: readMarketModesDir(), available: listMarketModes() }) });
+  const prompt = buildPrompt({ kind, input, memory: readMemory(), today, postedAt, appliedDate, unknownEmployer: readAppConfig().unknownEmployer, checkupCompany, checkupSkill, checkupRecheck: checkupPriorStarToday != null ? { star: checkupPriorStarToday } : undefined, jdText, company: employer, cardSalary, reportNum: reservedReportNum != null ? String(reservedReportNum).padStart(3, "0") : pdfPaths?.reportNum, reportFile: pdfPaths?.reportFile, marketMode: resolveMarketMode({ raw: readMarketModesDir(), available: listMarketModes() }) });
 
   // Which tools each kind gets, and the whole argv for every runtime that HAS an
   // audited scope, live with those runtimes: claude-invocation.mjs (declared on
