@@ -57,11 +57,12 @@ function fiftyOneJobId(url) {
 }
 
 /**
- * 前程无忧 App 扫码打开的官方深链（就是 51job 自己「来 App 与 HR 沟通」二维码的内容）。
+ * 前程无忧扫码聊天的官方深链（就是 51job 自己「来 App 与 HR 沟通」二维码的内容）。
  * 见 we.51job.com 职位页 HrCommunicate：不允许微信聊时二维码编码 `hrInfo.jobScheme`，
  * 由 cupid.51job.com/open/noauth/hr/card 返回：
  *   https://app.51job.com/?c=pc_myjobhr_app&deeplink=qiancheng%3A%2F%2Fhome%2Fshow_job_info%3Fjobid%3D<jobId>
- * 51job App 的「扫一扫」不认普通职位网页链接（扫了报「二维码错误」），只认这种自家深链。
+ * 用微信扫一扫打开后会拉起 51job App 到该职位；普通职位网页链接不被认可（扫了报「二维码错误」），
+ * 51job App 自带的扫一扫也只认自家深链。
  *
  * @param {string} url 职位链接
  * @returns {string} 二维码内容；取不到职位编号时退回职位链接本身

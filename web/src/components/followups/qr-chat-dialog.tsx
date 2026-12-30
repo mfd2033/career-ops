@@ -7,9 +7,9 @@ import { chatQrContentForUrl } from "@/lib/followup-chat.mjs";
 import type { CadenceEntry } from "@/lib/followups";
 import { useI18n } from "@/lib/i18n/context";
 
-// 前程无忧聊天只在手机 App 上：💬 入口在这里弹二维码，用 App 扫码打开该职位再聊。
+// 前程无忧聊天只在手机 App 上：💬 入口在这里弹二维码，微信扫一扫打开该职位再聊。
 // 二维码内容用 51job 官方「来 App 与 HR 沟通」同款深链（app.51job.com + qiancheng://），
-// 不能直接编码职位网页链接——51job App 的扫一扫不认，会报「二维码错误」。
+// 不能直接编码职位网页链接——微信/51job App 的扫一扫都不认普通链接，会报「二维码错误」。
 // 二维码在浏览器本地生成（qrcode-generator），不把职位链接发给任何第三方。
 export function QrChatDialog({ entry, onClose }: { entry: CadenceEntry; onClose: () => void }) {
   const { t } = useI18n();
