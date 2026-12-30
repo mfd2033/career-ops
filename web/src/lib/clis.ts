@@ -11,12 +11,15 @@ import { LOOMY_DEFAULT_MODEL } from "./loomy-local.mjs";
 import { clearLoomyRuntime, loadLoomyModelsFromRoot, normalizeLoomyModelId, prepareLoomyRuntime, resetLoomyModelCache } from "./loomy-runtime.mjs";
 import { qwenworkRuntimeDirs } from "./qwenwork-local.mjs";
 import { clearQwenworkRuntime, loadQwenworkModels, prepareQwenworkRuntime, resetQwenworkModelCache } from "./qwenwork-runtime.mjs";
+import { loadCodeartsModels, resetCodeartsModelCache } from "./codearts-models.mjs";
+import { codeartsCliArgs, parseCodeartsEvent } from "./codearts-invocation.mjs";
+import { prepareCodeartsRuntime } from "./codearts-runtime.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { cliDisplayName } from "./cli-labels.mjs";
 import { cliSearchDirs, npmPrefixDirs, workbuddyBundledCliDirs } from "./cli-bin-dirs.mjs";
 import { cliDirsSignature, isInsideDir, normalizeCliDir, sanitizeCliDirs } from "./cli-dirs.mjs";
 import { readAppConfig } from "./app-config";
-import { isNodeScript, spawnTargetFor } from "./spawn-cli.mjs";
+import { isNodeScript, spawnEnvFor, spawnTargetFor } from "./spawn-cli.mjs";
 import { claudeCliArgs } from "./claude-invocation.mjs";
 import { parseQoderEvent, qoderCliArgs } from "./qoder-invocation.mjs";
 import { codebuddyCliArgs, parseCodebuddyEvent } from "./codebuddy-invocation.mjs";
@@ -293,6 +296,14 @@ const MODELS: Record<string, ModelMeta> = {
     default: "",
     options: [],
   },
+  // 华为云码道 CLI（`codearts`）：模型目录来自 `codearts models`（codearts-models.mjs），
+  // 与 qoder-cn 同一条纪律——静态表留空，读不到（缺 AK/SK / 离线）时页面给空下拉，
+  // 不抄一份会过期的清单。`default` 留空：不传 --model 时由 CLI 自己选默认模型。
+  codearts: {
+    flag: "--model",
+    default: "",
+    options: [],
+  },
 };
 
 /**
@@ -392,6 +403,26 @@ export const KNOWN: CliSpec[] = [
     streamArgsFor: qwenworkCliArgs,
     parseEvent: parseQwenworkEvent,
     model: MODELS.qwenwork,
+  },
+  // 华为云码道 CLI（CodeArts Agent CLI，`codearts`）。`binDirs` 指向官方安装脚本的
+  // 真 exe 目录（~/.codeartsdoer/installers/bin）；装在别处（如 D:\tools\codearts-cli）
+  // 时由配置页的「指定目录」（ADR-0097）指向 <安装根>\bin，因为 exe 旁的
+  // codearts.cmd 包装器带多行 prompt 会被 cmd.exe 截断，必须直接 spawn exe。
+  // `args` 是纯文本 argv（信封类调用方依赖）；worker 路径走 `streamArgsFor`
+  // （codeartsCliArgs：--format json + --auto，只读 kind 换 career-ops-ro 代理）。
+  // 事件流与 OpenCode 同形，parseCodeartsEvent 复用 parseOpencodeEvent；
+  // KERNEL_*/OPENCODE_* 环境由 spawn-cli.mjs 按 exe 位置自动注入。
+  {
+    id: "codearts",
+    name: cliDisplayName("codearts"),
+    bin: "codearts",
+    binDirs: ["~/.codeartsdoer/installers/bin"],
+    run: "codearts run",
+    url: "https://codearts.huaweicloud.com/",
+    args: (p) => ["run", p],
+    streamArgsFor: codeartsCliArgs,
+    parseEvent: parseCodeartsEvent,
+    model: MODELS.codearts,
   },
 ];
 
@@ -593,7 +624,7 @@ async function probeCli(binPath: string): Promise<{ usable: boolean; version?: s
     const target = spawnTargetFor(binPath);
     const stdout = await stdoutOf(target.command, [...target.args, "--version"], {
       timeoutMs: 15_000,
-      env: { ...process.env, ...target.env },
+      env: { ...process.env, ...spawnEnvFor(binPath) },
     });
     const firstLine = String(stdout ?? "")
       .split(/\r?\n/)
@@ -752,6 +783,14 @@ async function detectOneCli(c: CliSpec, customDirs: Record<string, string>): Pro
       model = { ...c.model, options: result.options, default: result.defaultId || result.options[0].id };
     }
   }
+  // 码道 CLI 的模型目录来自 `codearts models` 表（codearts-models.mjs）；读不到
+  // （缺 AK/SK / 离线）就保持空表，不编造清单。default 留空（CLI 自己的默认模型）。
+  if (c.id === "codearts" && found) {
+    const dynamic = await loadCodeartsModels(found, { cwd: careerOpsRoot() });
+    if (dynamic.length > 0) {
+      model = { ...c.model, options: dynamic };
+    }
+  }
   return {
     id: c.id,
     name: c.name,
@@ -793,6 +832,7 @@ export async function refreshSingleCliModels(cliId: string): Promise<DetectedCli
   if (cliId === "codebuddy") resetCodebuddyModelCache();
   if (cliId === "loomy") resetLoomyModelCache();
   if (cliId === "qwenwork") resetQwenworkModelCache();
+  if (cliId === "codearts") resetCodeartsModelCache();
   const fresh = await detectOneCli(spec, readCustomCliDirs());
   // 在飞的全量 sweep 落地时会把整个缓存覆写一遍，先等它收尾再 splice，
   // 否则刚并回去的新目录会被旧 sweep 的完成值冲掉。
@@ -836,6 +876,7 @@ export async function detectClisCached({ refresh = false }: { refresh?: boolean 
     resetQoderModelCache();
     resetCodebuddyModelCache();
     resetQwenworkModelCache();
+    resetCodeartsModelCache();
     resetLoomyModelCache();
   }
   const running = detectClis();
@@ -885,6 +926,12 @@ export async function resolveCli(id: string): Promise<{ spec: CliSpec; binPath: 
     // 时不可派发（避免选得到、跑必败）。
     const runtime = await prepareQwenworkRuntime(careerOpsRoot());
     if (!runtime.ok) return null;
+  }
+  if (id === "codearts") {
+    // 码道 CLI：确保配置里有只读代理（career-ops-ro）、且 folderTrust 信任 worker 的
+    // cwd（仓库根）；缺这两样派发会以「文件夹未被信任」/ agent 不存在告终。不抛错，
+    // 写盘失败交给 CLI 自己报。环境变量由 spawn-cli.mjs 注入。
+    prepareCodeartsRuntime(binPath, careerOpsRoot());
   }
   return { spec, binPath };
 }

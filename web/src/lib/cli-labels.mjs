@@ -36,6 +36,9 @@ export const CLI_LABELS = {
   // 千问办公（QwenWorkCN）：Alibaba 的办公 Agent 桌面端，agent 运行时是它捆绑的
   // qwen-code。与 CodeBuddy 一样，名字命名的是产品而非底层 CLI。
   qwenwork: "千问办公",
+  // 华为云码道 CodeArts Agent 的独立终端 CLI（`codearts`）。不是 CodeArts Agent IDE
+  // 的 `chat` 子命令（那只往 IDE 窗口发消息，stdout 为空）。
+  codearts: "CodeArts",
 };
 
 /**

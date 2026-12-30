@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { platform } from "node:os";
+import { codeartsSpawnEnv } from "./codearts-runtime.mjs";
 
 // Plain .mjs (same pattern as tracker-table.mjs/clean-chips.mjs) so
 // tests/lib/spawn-cli.test.mjs can import it directly under Node. Import it with the
@@ -111,6 +112,24 @@ export function sanitizeWorkerEnv(env = process.env) {
 }
 
 /**
+ * 启动这个入口时必须随环境带出的额外变量（不含调用方的 process.env）。
+ *
+ * 码道 CLI 正常经 codearts.cmd 包装器启动（包装器负责注入 KERNEL_ 与 OPENCODE_
+ * 前缀的环境变量及数据目录）；career-ops 直接 spawn 真 exe，所以在这里补同一组
+ * 环境变量，否则它会落到默认 %USERPROFILE%\.codeartsdoer 并报「文件夹未被信任」。
+ * 探测（--version）与派发共用这一份，否则会出现「模型列出来了但 usable=false」的
+ * 自相矛盾。
+ *
+ * @param {string} binPath
+ * @returns {Record<string, string>}
+ */
+export function spawnEnvFor(binPath) {
+  const target = spawnTargetFor(binPath);
+  const codeartsEnv = isCodeartsBinary(binPath) ? codeartsSpawnEnv(binPath) : {};
+  return { ...target.env, ...codeartsEnv };
+}
+
+/**
  * Spawn a headless agent CLI with stdin closed.
  *
  * CLIs such as `codex exec` read additional prompt text from stdin when a pipe
@@ -141,11 +160,17 @@ export function spawnHeadlessCli(binPath, args, options) {
   // 终止时按进程组发信号才能连带杀掉 CLI 运行中派生的子进程。
   const child = spawn(target.command, [...target.args, ...args], {
     ...options,
-    env: { ...sanitizeWorkerEnv(options?.env ?? process.env), ...target.env },
+    env: { ...sanitizeWorkerEnv(options?.env ?? process.env), ...spawnEnvFor(binPath) },
     detached: true,
   });
   child.stdin?.end();
   return child;
+}
+
+/** 这个入口是不是码道 CLI（真 exe 或它的 .cmd 包装器）。 */
+function isCodeartsBinary(binPath) {
+  const base = path.basename(String(binPath ?? "")).toLowerCase();
+  return base === "codearts.exe" || base === "codearts.cmd" || base === "codearts";
 }
 
 /**
