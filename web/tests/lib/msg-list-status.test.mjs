@@ -48,3 +48,11 @@ test("paintMsgChip：状态胶囊可点开九态菜单并写回 tracker", () => 
   assert.match(body, /writeCardStatus\(st\.fullKey, raw, \{ undoable: true, company: res\.company \|\| "" \}\)/);
   assert.match(body, /openReport\(reportNum\)/);
 });
+
+test("消息行胶囊类名加 career-chip- 前缀，且 CSS 锁住宽度防 BOSS .status 同名样式压扁", () => {
+  const body = bodyOf(CORE, "paintMsgChip");
+  assert.match(body, /career-chip career-chip-\$\{kind\}/);
+  assert.doesNotMatch(body, /career-chip \$\{kind\}/);
+  const css = bodyOf(CORE, "ensureMsgCss");
+  assert.match(css, /\.career-chip\{[^}]*flex:0 0 auto;width:auto;/);
+});

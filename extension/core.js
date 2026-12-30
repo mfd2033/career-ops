@@ -2167,7 +2167,10 @@
     style.textContent =
       `.${MSG_ACTION_CLASS}{flex:0 0 auto;display:flex;align-items:center;gap:4px;margin-left:6px;}` +
       `.${MSG_ACTION_CLASS}.reserve-right{margin-right:22px;}` +
-      `.${MSG_ACTION_CLASS} .career-chip{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 8px;border:0;border-radius:999px;color:#fff;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;letter-spacing:0;}` +
+      // 防站点同名样式：BOSS 自身有 `.status` 圆形图标规则（定宽 20px），旧类名
+      // `career-chip status` 被压成圆点、只露出「评」；这里用 career-chip- 前缀隔离，
+      // 并显式锁住 width/flex/overflow，站点 button 通用样式也压不扁胶囊。
+      `.${MSG_ACTION_CLASS} .career-chip{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:auto;min-width:0;max-width:none;box-sizing:border-box;overflow:visible;text-overflow:clip;appearance:none;-webkit-appearance:none;height:20px;padding:0 8px;border:0;border-radius:999px;background-image:none;color:#fff;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;letter-spacing:0;}` +
       `.${MSG_ACTION_CLASS} .career-chip.is-clickable{cursor:pointer;}` +
       `.${MSG_ACTION_CLASS} .career-chip.is-clickable:hover{filter:brightness(.94);}` +
       `.${MSG_ACTION_CLASS} .career-chip.is-clickable:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
@@ -2259,7 +2262,7 @@
   function paintMsgChip(action, kind, chip) {
     const editable = kind === "status" && !!chip.editable;
     const el = document.createElement(editable || chip.clickable ? "button" : "span");
-    el.className = `career-chip ${kind}${editable || chip.clickable ? " is-clickable" : ""}`;
+    el.className = `career-chip career-chip-${kind}${editable || chip.clickable ? " is-clickable" : ""}`;
     el.title = chip.title || "";
     el.style.background = chip.color;
     if (editable) {
