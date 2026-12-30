@@ -33,9 +33,16 @@ check('ZH_ANTIBOT_PROFILES 只含猎聘与 51job', Object.keys(ZH_ANTIBOT_PROFIL
 
 // ── 详情 URL 归一化 ─────────────────────────────────────────────────────
 check(
-  'canonicalZhJobUrl 猎聘去跟踪参数并收敛 /a/ 变体',
-  canonicalZhJobUrl('https://www.liepin.com/a/1966120999.shtml?pgRef=x&skId=y'),
+  'canonicalZhJobUrl 猎聘 /job/ 去跟踪参数',
+  canonicalZhJobUrl('https://www.liepin.com/job/1966120999.shtml?pgRef=x&skId=y'),
   'https://www.liepin.com/job/1966120999.shtml',
+);
+// 回归：猎聘 /a/<id>.shtml 是猎头职位，与 /job/<id>.shtml 不是同一套 ID 空间。
+// 2026-12-30 曾因把 /a/ 改写成 /job/ 使 5 条猎头职位落到 404「此页面似乎不存在」。
+check(
+  'canonicalZhJobUrl 猎聘 /a/ 保留路径只去跟踪参数',
+  canonicalZhJobUrl('https://www.liepin.com/a/83004167.shtml?pgRef=x&skId=y'),
+  'https://www.liepin.com/a/83004167.shtml',
 );
 check(
   'canonicalZhJobUrl 51job 去 s/t 跟踪参数',

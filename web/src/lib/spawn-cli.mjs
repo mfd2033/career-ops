@@ -82,6 +82,35 @@ export function spawnTargetFor(binPath) {
 }
 
 /**
+ * 剥离宿主导入的 agent-harness 环境变量，避免污染 worker 进程。
+ *
+ * 为什么在 spawn 处统一做：托盘/服务可能从别的 agent CLI 的 shell 里启动，从而继承
+ * 一整块外部变量。2026-12-30 实测服务继承了 QwenWork harness 的
+ * OPENCODE_DISABLE_PROJECT_CONFIG=true（仓库 opencode.json 的权限配置失效，
+ * external_directory 请求被无界面模式自动拒绝）、OPENCODE_DB / XDG_DATA_HOME
+ * （opencode 的会话和快照写进别人的数据库）。清理放在唯一 spawn 口，任何调用方
+ * 都绕不过，也不会有人忘记。
+ *
+ * 保留 `OPENCODE_CONFIG`：Loomy 引擎的运行时配置由 career-ops 自己注入到该变量
+ * （loomy-runtime.mjs），外部 harness 不会设置它。
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function sanitizeWorkerEnv(env = process.env) {
+  /** @type {NodeJS.ProcessEnv} */
+  const out = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    const upper = key.toUpperCase();
+    if (upper === "OPENCODE" || /^OPENCODE_(?!CONFIG$)/.test(upper)) continue;
+    if (/^QWENWORK_/.test(upper)) continue;
+    if (/^XDG_(DATA|CONFIG|CACHE|STATE)_HOME$/.test(upper)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/**
  * Spawn a headless agent CLI with stdin closed.
  *
  * CLIs such as `codex exec` read additional prompt text from stdin when a pipe
@@ -112,7 +141,7 @@ export function spawnHeadlessCli(binPath, args, options) {
   // 终止时按进程组发信号才能连带杀掉 CLI 运行中派生的子进程。
   const child = spawn(target.command, [...target.args, ...args], {
     ...options,
-    env: { ...(options?.env ?? process.env), ...target.env },
+    env: { ...sanitizeWorkerEnv(options?.env ?? process.env), ...target.env },
     detached: true,
   });
   child.stdin?.end();

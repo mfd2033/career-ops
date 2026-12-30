@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isNodeScript, spawnHeadlessCli, spawnTargetFor, terminateCli } from "../../src/lib/spawn-cli.mjs";
+import { isNodeScript, sanitizeWorkerEnv, spawnHeadlessCli, spawnTargetFor, terminateCli } from "../../src/lib/spawn-cli.mjs";
 
 // --- isNodeScript as a lookup predicate --------------------------------------
 //
@@ -188,6 +188,75 @@ test("spawnHeadlessCli tolerates a caller that passes stdio itself", async () =>
   assert.equal(child.stdin, null);
   assert.equal(code, 0);
   assert.equal(stdout, "OK");
+});
+
+// ── 环境清理：不把宿主（QwenWork / opencode harness）的污染变量带进 worker ──
+//
+// 2026-12-30 事故：托盘服务被从带 QwenWork harness 环境变量的 shell 启动，worker
+// 继承了 OPENCODE_DISABLE_PROJECT_CONFIG=true（项目 opencode.json 的权限配置全部
+// 失效，external_directory 被自动拒绝）、OPENCODE_DB / XDG_DATA_HOME（opencode
+// 会话写进别人的数据库）。这里锁住「派生 CLI 前剥离这些变量、保留 Loomy 的
+// OPENCODE_CONFIG 与普通变量」的契约。
+
+test("sanitizeWorkerEnv strips inherited harness vars and keeps ordinary ones", () => {
+  const out = sanitizeWorkerEnv({
+    PATH: "C:\\bin",
+    TEMP: "F:\\Temp",
+    OPENCODE: "1",
+    OPENCODE_DISABLE_PROJECT_CONFIG: "true",
+    OPENCODE_DB: "C:\\Users\\x\\.qwenworkcn\\qwenwork.db",
+    OPENCODE_TEST_HOME: "C:\\Users\\x\\.qwenworkcn\\home",
+    OPENCODE_CONFIG: "C:\\career-ops\\data\\loomy\\opencode.json",
+    QWENWORK_TOKEN: "secret",
+    QWENWORK_CLIENT: "acp",
+    XDG_DATA_HOME: "C:\\Users\\x\\.qwenworkcn\\.harness\\flash-cli",
+    XDG_CONFIG_HOME: "C:\\Users\\x\\.qwenworkcn\\xdg-config",
+    XDG_CACHE_HOME: "C:\\Users\\x\\.qwenworkcn\\xdg-cache",
+    XDG_STATE_HOME: "C:\\Users\\x\\.qwenworkcn\\xdg-state",
+  });
+  assert.equal(out.PATH, "C:\\bin");
+  assert.equal(out.TEMP, "F:\\Temp");
+  assert.equal(out.OPENCODE, undefined);
+  assert.equal(out.OPENCODE_DISABLE_PROJECT_CONFIG, undefined);
+  assert.equal(out.OPENCODE_DB, undefined);
+  assert.equal(out.OPENCODE_TEST_HOME, undefined);
+  assert.equal(out.QWENWORK_TOKEN, undefined);
+  assert.equal(out.QWENWORK_CLIENT, undefined);
+  assert.equal(out.XDG_DATA_HOME, undefined);
+  assert.equal(out.XDG_CONFIG_HOME, undefined);
+  assert.equal(out.XDG_CACHE_HOME, undefined);
+  assert.equal(out.XDG_STATE_HOME, undefined);
+  // Loomy 的运行时配置由 career-ops 自己注入，必须保留。
+  assert.equal(out.OPENCODE_CONFIG, "C:\\career-ops\\data\\loomy\\opencode.json");
+});
+
+test("spawnHeadlessCli hands the child a sanitized environment", async () => {
+  const script = [
+    "process.stdout.write(JSON.stringify({",
+    "  disabled: process.env.OPENCODE_DISABLE_PROJECT_CONFIG ?? null,",
+    "  xdg: process.env.XDG_DATA_HOME ?? null,",
+    "  loomy: process.env.OPENCODE_CONFIG ?? null,",
+    "  keep: process.env.KEEP_ME ?? null,",
+    "}))",
+  ].join("");
+  const child = spawnHeadlessCli(process.execPath, ["-e", script], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      OPENCODE_DISABLE_PROJECT_CONFIG: "true",
+      XDG_DATA_HOME: "C:\\polluted",
+      OPENCODE_CONFIG: "loomy.json",
+      KEEP_ME: "yes",
+    },
+  });
+  let stdout = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  const code = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(stdout), { disabled: null, xdg: null, loomy: "loomy.json", keep: "yes" });
 });
 
 test("terminateCli kills the whole process tree, not just the direct child", async () => {
