@@ -10,7 +10,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseChatModesCatalog, qwenworkRuntimeDirs, qwenworkCliPath } from "../../src/lib/qwenwork-local.mjs";
-import { isNodeScript } from "../../src/lib/spawn-cli.mjs";
+import { fileURLToPath } from "node:url";
+import { isNodeScript, spawnHeadlessCli } from "../../src/lib/spawn-cli.mjs";
+import { __setQwenworkPreparedForTest, isQwenworkCli, qwenworkSpawnEnv } from "../../src/lib/qwenwork-runtime.mjs";
 
 // --- parseChatModesCatalog ---------------------------------------------------
 
@@ -137,4 +139,92 @@ test("isNodeScript: 带 node shebang 的 .js/.mjs 被认作 node 脚本，普通
   fs.writeFileSync(cmd, "@echo off\n", "utf8");
   assert.equal(isNodeScript(cmd), false);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// --- 派发期环境注入（2026-12-30 多工具批量「No auth type is selected」回归） -----
+//
+// 凭据曾经写进宿主 process.env，多工具批量先跑完所有 resolveCli 再 spawn，后跑的
+// 引擎把 OPENAI_* 清掉，qwenwork 子进程起跑即失败。现在凭据只缓存在模块里，
+// spawn-cli 按入口注入子进程；宿主 process.env 不动。
+
+const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "lib");
+
+test("isQwenworkCli：识别安装布局里的 qwen-code 入口，其它入口不算", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "qwenwork-cli-"));
+  const { cliDir } = makeInstall(root);
+  const cliJs = path.join(cliDir, "cli.js");
+  assert.equal(isQwenworkCli(cliJs, root), true);
+  assert.equal(isQwenworkCli(path.join(root, "somewhere", "cli.js"), root), false);
+  // 用户指定目录时也认 components/qwencode/<ver>/runtime/qwen-code/cli.js 布局
+  const layout = path.join(os.tmpdir(), "x", "components", "qwencode", "0.1", "runtime", "qwen-code", "cli.js");
+  assert.equal(isQwenworkCli(layout), true);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("spawnHeadlessCli：qwenwork 入口拿到缓存的 OPENAI_*，宿主 process.env 不被改写", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qwenwork-spawn-env-"));
+  const cliDir = path.join(dir, "components", "qwencode", "0.29.8", "runtime", "qwen-code");
+  fs.mkdirSync(cliDir, { recursive: true });
+  const cli = path.join(cliDir, "cli.js");
+  fs.writeFileSync(
+    cli,
+    '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({k:process.env.OPENAI_API_KEY||"",b:process.env.OPENAI_BASE_URL||"",m:process.env.OPENAI_MODEL||"",h:process.env.QWEN_HOME||""}));\n',
+    "utf8",
+  );
+  const hostKey = process.env.OPENAI_API_KEY;
+  const hostHome = process.env.QWEN_HOME;
+  __setQwenworkPreparedForTest({
+    accessKey: "test-key",
+    apiBase: "https://example.invalid/v1",
+    model: "flash",
+    qwenHome: dir,
+    preparedAt: Date.now(),
+  });
+  try {
+    const out = await new Promise((resolve, reject) => {
+      // 调用方显式带了一个旧 key：qwenwork 子进程必须拿到缓存里的新凭据
+      const child = spawnHeadlessCli(cli, [], {
+        cwd: dir,
+        env: { ...process.env, OPENAI_API_KEY: "stale-from-caller" },
+      });
+      let stdout = "";
+      child.stdout.on("data", (chunk) => (stdout += chunk));
+      child.once("error", reject);
+      child.once("close", () => resolve(stdout));
+    });
+    assert.deepEqual(JSON.parse(out), {
+      k: "test-key",
+      b: "https://example.invalid/v1",
+      m: "flash",
+      h: dir,
+    });
+    assert.equal(process.env.OPENAI_API_KEY, hostKey, "宿主 process.env 不应被写入");
+    assert.equal(process.env.QWEN_HOME, hostHome, "宿主 process.env 不应被写入");
+  } finally {
+    __setQwenworkPreparedForTest(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("qwenworkSpawnEnv：无缓存或缓存过期时返回空对象", () => {
+  __setQwenworkPreparedForTest(null);
+  assert.deepEqual(qwenworkSpawnEnv(), {});
+  __setQwenworkPreparedForTest({
+    accessKey: "old",
+    apiBase: "https://example.invalid/v1",
+    model: "flash",
+    qwenHome: "C:/x",
+    preparedAt: Date.now() - 60 * 60_000,
+  });
+  assert.deepEqual(qwenworkSpawnEnv(), {});
+  __setQwenworkPreparedForTest(null);
+});
+
+test("源码守卫：qwenwork 不再写/清宿主 process.env，凭据由 spawn-cli 按入口注入", () => {
+  const clis = fs.readFileSync(path.join(SRC, "clis.ts"), "utf8");
+  const runtime = fs.readFileSync(path.join(SRC, "qwenwork-runtime.mjs"), "utf8");
+  const spawnCli = fs.readFileSync(path.join(SRC, "spawn-cli.mjs"), "utf8");
+  assert.ok(!clis.includes("clearQwenworkRuntime"), "clis.ts 不应再按引擎清 qwenwork 环境");
+  assert.ok(!/process\.env\.(OPENAI_|QWEN_HOME)/.test(runtime), "qwenwork-runtime 不应改写宿主 process.env");
+  assert.ok(spawnCli.includes("qwenworkSpawnEnv"), "spawn-cli 应在 spawn 时注入 qwenwork 环境");
 });

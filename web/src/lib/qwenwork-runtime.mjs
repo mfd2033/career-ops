@@ -20,7 +20,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { parseChatModesCatalog, QWENWORK_DEFAULT_MODEL } from "./qwenwork-local.mjs";
+import { parseChatModesCatalog, qwenworkRuntimeDirs, QWENWORK_DEFAULT_MODEL } from "./qwenwork-local.mjs";
 
 const DEFAULT_GATEWAY = "https://gateway.qwenwork.cn";
 const DEFAULT_MAAS_BASE = "https://api9.qwenwork.cn";
@@ -252,17 +252,59 @@ export async function loadQwenworkModels({ fetchImpl = fetch, force = false } = 
 // ---------------------------------------------------------------------------
 // 派发期环境注入（qwen-code 只从环境读 OpenAI 兼容凭据）
 // ---------------------------------------------------------------------------
+//
+// 2026-12-30 回归：凭据曾经写进宿主 process.env，靠 clearQwenworkRuntime 在别的
+// 引擎派发前还原。多工具批量会把每个引擎的 resolveCli 先跑完再统一 spawn
+// （batch-evaluate），后跑的引擎一 clear，前面 qwenwork 的 OPENAI_* 就没了，
+// 子进程起跑即报「No auth type is selected」。现在改为只把凭据缓存在本模块，
+// 由 spawn-cli 在真正起子进程时按当前入口注入（与 codearts/codebuddy 的账号
+// 环境同一纪律），宿主 process.env 永不改动，也不再受同批其它引擎影响。
 
-const QWENWORK_ENV_KEYS = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL", "QWEN_HOME"];
-let savedEnv = null;
-let envActive = false;
+/** 最近一次 prepare 得到的凭据；只给 qwenwork 子进程用，不写 process.env。 */
+let preparedRuntime = null;
+
+/** 缓存多久后不再注入（access key 约 2h 过期，10 分钟足够覆盖一轮派发）。 */
+const PREPARED_TTL_MS = 10 * 60_000;
+
+/** 按缓存的运行时组装子进程环境；无缓存或已过期返回 {}。 */
+export function qwenworkSpawnEnv() {
+  const runtime = preparedRuntime;
+  if (!runtime) return {};
+  if (runtime.preparedAt && Date.now() - runtime.preparedAt > PREPARED_TTL_MS) return {};
+  if (runtime.expiresAtMs && Date.now() >= runtime.expiresAtMs) return {};
+  return {
+    OPENAI_API_KEY: runtime.accessKey,
+    OPENAI_BASE_URL: runtime.apiBase,
+    OPENAI_MODEL: runtime.model,
+    QWEN_HOME: runtime.qwenHome,
+  };
+}
+
+/** 测试注入/清理用：设置或清空缓存的运行时。 */
+export function __setQwenworkPreparedForTest(runtime) {
+  preparedRuntime = runtime ?? null;
+}
 
 /**
- * 为 qwenwork 派发准备运行时：铸造 access key + 取默认模型，把 OpenAI 兼容凭据写进
- * process.env（各派发路由都在 spawn 前 resolveCli，子进程继承 process.env）。
- *
- * 与 Loomy 同一纪律：注入前记住原值，切到别的引擎时由 clearQwenworkRuntime 还原，
- * 避免污染其它引擎的子进程。
+ * 这个入口路径是不是千问办公捆绑的 qwen-code（cli.js）。
+ * 两类命中：解析出的目录在安装布局发现结果里；或路径本身就是
+ * `components/qwencode/<ver>/runtime/qwen-code/cli.js` 布局（用户指定目录时）。
+ * @param {string} binPath
+ * @param {string} [rootOverride]
+ * @returns {boolean}
+ */
+export function isQwenworkCli(binPath, rootOverride) {
+  const raw = String(binPath ?? "").trim();
+  if (!raw) return false;
+  const resolved = path.resolve(raw);
+  if (/[\\/]components[\\/]qwencode[\\/][^\\/]+[\\/]runtime[\\/]qwen-code[\\/]cli\.js$/i.test(resolved)) return true;
+  const dir = path.dirname(resolved);
+  return qwenworkRuntimeDirs(rootOverride).some((d) => path.resolve(d).toLowerCase() === dir.toLowerCase());
+}
+
+/**
+ * 为 qwenwork 派发准备运行时：铸造 access key + 取默认模型，结果缓存在模块内，
+ * 由 spawn-cli 在实际 spawn qwenwork 入口时注入子进程环境（不改宿主 process.env）。
  *
  * @param {string} root career-ops 根目录（QWEN_HOME 落在 data/qwenwork 下，gitignore）
  * @param {{ fetchImpl?: typeof fetch }} [opts]
@@ -279,30 +321,13 @@ export async function prepareQwenworkRuntime(root, { fetchImpl } = {}) {
   } catch {
     /* 目录建不出来时交给子进程自己报，不在这里吞掉整个派发 */
   }
-  if (!envActive) {
-    savedEnv = {};
-    for (const key of QWENWORK_ENV_KEYS) savedEnv[key] = process.env[key];
-    envActive = true;
-  }
-  process.env.OPENAI_API_KEY = mint.accessKey;
-  process.env.OPENAI_BASE_URL = mint.apiBase;
-  process.env.OPENAI_MODEL = model;
-  process.env.QWEN_HOME = qwenHome;
+  preparedRuntime = {
+    accessKey: mint.accessKey,
+    apiBase: mint.apiBase,
+    model,
+    qwenHome,
+    expiresAtMs: mint.expiresAtMs || 0,
+    preparedAt: Date.now(),
+  };
   return { ok: true, model, baseUrl: mint.apiBase };
-}
-
-/** 还原 qwenwork 注入前的环境（其它引擎派发前调用）。 */
-export function clearQwenworkRuntime() {
-  if (!envActive || !savedEnv) return;
-  for (const key of QWENWORK_ENV_KEYS) {
-    if (savedEnv[key] === undefined) delete process.env[key];
-    else process.env[key] = savedEnv[key];
-  }
-  envActive = false;
-  savedEnv = null;
-}
-
-/** 供诊断/测试：当前是否处于 qwenwork 注入态。 */
-export function isQwenworkRuntimeActive() {
-  return envActive;
 }

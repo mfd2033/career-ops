@@ -10,7 +10,7 @@ import { loadClaudeModels } from "./claude-models.mjs";
 import { LOOMY_DEFAULT_MODEL } from "./loomy-local.mjs";
 import { clearLoomyRuntime, loadLoomyModelsFromRoot, normalizeLoomyModelId, prepareLoomyRuntime, resetLoomyModelCache } from "./loomy-runtime.mjs";
 import { qwenworkRuntimeDirs } from "./qwenwork-local.mjs";
-import { clearQwenworkRuntime, loadQwenworkModels, prepareQwenworkRuntime, resetQwenworkModelCache } from "./qwenwork-runtime.mjs";
+import { loadQwenworkModels, prepareQwenworkRuntime, resetQwenworkModelCache } from "./qwenwork-runtime.mjs";
 import { loadCodeartsModels, resetCodeartsModelCache } from "./codearts-models.mjs";
 import { codeartsCliArgs, parseCodeartsEvent } from "./codearts-invocation.mjs";
 import { prepareCodeartsRuntime } from "./codearts-runtime.mjs";
@@ -913,8 +913,8 @@ export async function resolveCli(id: string): Promise<{ spec: CliSpec; binPath: 
   if (!spec) return null;
   // 非 Loomy 引擎派发前还原被 Loomy 注入的 OPENCODE_CONFIG，避免污染普通 OpenCode。
   if (id !== "loomy") clearLoomyRuntime();
-  // 同理：非 qwenwork 引擎派发前还原被千问办公注入的 OPENAI_* / QWEN_HOME。
-  if (id !== "qwenwork") clearQwenworkRuntime();
+  // 千问办公的 OPENAI_* / QWEN_HOME 不再写宿主 process.env：prepareQwenworkRuntime
+  // 只把凭据缓存在模块里，spawn-cli 按入口注入 qwenwork 子进程，别的引擎清不到。
   // Same dir list as detection: a runtime the config page reports as installed
   // must also be resolvable for an actual dispatch, or the engine is selectable
   // and then fails at spawn (ADR-0052) — including the dir the user specified
