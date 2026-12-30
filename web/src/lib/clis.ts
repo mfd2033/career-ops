@@ -14,6 +14,7 @@ import { clearQwenworkRuntime, loadQwenworkModels, prepareQwenworkRuntime, reset
 import { loadCodeartsModels, resetCodeartsModelCache } from "./codearts-models.mjs";
 import { codeartsCliArgs, parseCodeartsEvent } from "./codearts-invocation.mjs";
 import { prepareCodeartsRuntime } from "./codearts-runtime.mjs";
+import { codeartsActiveAccountEnv } from "./codearts-accounts.mjs";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { cliDisplayName } from "./cli-labels.mjs";
 import { cliSearchDirs, npmPrefixDirs, workbuddyBundledCliDirs } from "./cli-bin-dirs.mjs";
@@ -785,8 +786,14 @@ async function detectOneCli(c: CliSpec, customDirs: Record<string, string>): Pro
   }
   // 码道 CLI 的模型目录来自 `codearts models` 表（codearts-models.mjs）；读不到
   // （缺 AK/SK / 离线）就保持空表，不编造清单。default 留空（CLI 自己的默认模型）。
+  // 多账号：用「当前使用」账号的隔离目录与凭据查目录，切换账号后目录随之变化。
   if (c.id === "codearts" && found) {
-    const dynamic = await loadCodeartsModels(found, { cwd: careerOpsRoot() });
+    const account = codeartsActiveAccountEnv(careerOpsRoot());
+    const dynamic = await loadCodeartsModels(found, {
+      cwd: careerOpsRoot(),
+      accountHome: account.accountHome || undefined,
+      credentialEnv: account.credentialEnv,
+    });
     if (dynamic.length > 0) {
       model = { ...c.model, options: dynamic };
     }

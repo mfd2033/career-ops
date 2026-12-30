@@ -48,6 +48,7 @@ import { writeConfigSnapshot } from "@/lib/config-store.mjs";
 import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
 import { hasCliAccount, hasCliTui } from "@/lib/cli-account-shared.mjs";
 import { CodebuddyAccountsPanel } from "@/components/codebuddy-accounts";
+import { CodeartsAccountsPanel } from "@/components/codearts-accounts";
 import { useI18n } from "@/lib/i18n/context";
 
 type ModelOption = { id: string; label: string };
@@ -1630,6 +1631,11 @@ export function ConfigForm() {
                     {/* CodeBuddy：TUI 斜杠命令登录 + 多账号（每账号一个独立 home）。
                         账号切换/新增/终端登录都在这个面板里；身份只读不存凭据。 */}
                     {hasCliTui(cliId) && selectedCli?.installed && <CodebuddyAccountsPanel />}
+                    {/* CodeArts（码道 CLI）：上传华为云 credentials.csv 的多账号面板；
+                        切换账号后模型目录可能随账号变化，回调里顺带刷新该引擎模型列表。 */}
+                    {cliId === "codearts" && selectedCli?.installed && (
+                      <CodeartsAccountsPanel onAccountChanged={() => void refreshModelsFor("codearts")} />
+                    )}
                   </div>
                   <p className="mt-2 text-[11px] leading-relaxed text-faint">
                     {isLoomy ? (

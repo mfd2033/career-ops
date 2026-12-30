@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { platform } from "node:os";
-import { codeartsSpawnEnv } from "./codearts-runtime.mjs";
+import { codeartsSpawnEnv, prepareCodeartsRuntime } from "./codearts-runtime.mjs";
 
 // Plain .mjs (same pattern as tracker-table.mjs/clean-chips.mjs) so
 // tests/lib/spawn-cli.test.mjs can import it directly under Node. Import it with the
@@ -121,11 +121,14 @@ export function sanitizeWorkerEnv(env = process.env) {
  * 自相矛盾。
  *
  * @param {string} binPath
+ * @param {Record<string, string | undefined>} [baseEnv] - 调用方合并好的环境；
+ *   codearts 多账号时会带 CODEARTS_ACCOUNT_HOME（隔离数据/配置目录）
  * @returns {Record<string, string>}
  */
-export function spawnEnvFor(binPath) {
+export function spawnEnvFor(binPath, baseEnv = {}) {
   const target = spawnTargetFor(binPath);
-  const codeartsEnv = isCodeartsBinary(binPath) ? codeartsSpawnEnv(binPath) : {};
+  const accountHome = typeof baseEnv?.CODEARTS_ACCOUNT_HOME === "string" ? baseEnv.CODEARTS_ACCOUNT_HOME : "";
+  const codeartsEnv = isCodeartsBinary(binPath) ? codeartsSpawnEnv(binPath, accountHome) : {};
   return { ...target.env, ...codeartsEnv };
 }
 
@@ -156,11 +159,18 @@ export function spawnEnvFor(binPath) {
  */
 export function spawnHeadlessCli(binPath, args, options) {
   const target = spawnTargetFor(binPath);
+  const baseEnv = sanitizeWorkerEnv(options?.env ?? process.env);
+  if (isCodeartsBinary(binPath)) {
+    // 多账号隔离目录：确保该账号的 CLI 配置里有只读代理、且信任 worker 的 cwd。
+    const accountHome =
+      typeof baseEnv.CODEARTS_ACCOUNT_HOME === "string" ? baseEnv.CODEARTS_ACCOUNT_HOME : "";
+    prepareCodeartsRuntime(binPath, options?.cwd, accountHome || undefined);
+  }
   // detached: true 让 CLI 成为独立进程组/session leader (POSIX)。
   // 终止时按进程组发信号才能连带杀掉 CLI 运行中派生的子进程。
   const child = spawn(target.command, [...target.args, ...args], {
     ...options,
-    env: { ...sanitizeWorkerEnv(options?.env ?? process.env), ...spawnEnvFor(binPath) },
+    env: { ...baseEnv, ...spawnEnvFor(binPath, baseEnv) },
     detached: true,
   });
   child.stdin?.end();

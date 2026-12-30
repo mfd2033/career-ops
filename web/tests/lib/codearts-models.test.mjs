@@ -57,3 +57,27 @@ test("loadCodeartsModels：结果缓存，reset 后重新查询；失败不缓�
   assert.equal(failed, 2, "失败结果不进缓存，下次仍会重试");
   resetCodeartsModelCache();
 });
+
+test("loadCodeartsModels：按当前账号的隔离目录与凭据跑 models 查询", async () => {
+  resetCodeartsModelCache();
+  const calls = [];
+  const exec = async (_file, _args, options) => {
+    calls.push(options);
+    return SAMPLE;
+  };
+  const prepared = [];
+  const models = await loadCodeartsModels("C:\\codearts\\bin\\codearts.exe", {
+    cwd: "C:\\repo",
+    accountHome: "H:\\homes\\ca-1",
+    credentialEnv: { CODEARTS_CLI_AK: "ACCOUNT_AK", CODEARTS_CLI_SK: "ACCOUNT_SK" },
+    exec,
+    prepare: (bin, cwd, accountHome) => prepared.push({ bin, cwd, accountHome }),
+    buildEnv: (bin, accountHome) => ({ KERNEL_DATA_DIR: accountHome + "\\cli-data" }),
+  });
+  assert.equal(models.length, 3);
+  assert.deepEqual(prepared, [{ bin: "C:\\codearts\\bin\\codearts.exe", cwd: "C:\\repo", accountHome: "H:\\homes\\ca-1" }]);
+  assert.equal(calls[0].env.KERNEL_DATA_DIR, "H:\\homes\\ca-1\\cli-data");
+  assert.equal(calls[0].env.CODEARTS_CLI_AK, "ACCOUNT_AK");
+  assert.equal(calls[0].env.CODEARTS_CLI_SK, "ACCOUNT_SK");
+  resetCodeartsModelCache();
+});

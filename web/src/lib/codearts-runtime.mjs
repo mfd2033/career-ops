@@ -29,8 +29,20 @@ const READONLY_AGENT_DEF = Object.freeze({
  * 定位码道 CLI 的数据/配置目录。
  *
  * @param {string} binPath - resolveCli 解析出的 codearts.exe 绝对路径
+ * @param {string} [accountHome] - 多账号隔离目录（data/codearts-homes/<id>）；给了就用它，
+ *   忽略安装目录的默认布局（每个账号独立的 cli-data + state + config）
  */
-export function codeartsInstallLayout(binPath) {
+export function codeartsInstallLayout(binPath, accountHome) {
+  if (typeof accountHome === "string" && accountHome.trim()) {
+    const home = accountHome.trim();
+    return {
+      root: home,
+      dataDir: path.join(home, "cli-data"),
+      stateDir: path.join(home, "state"),
+      configDir: path.join(home, "config"),
+      configFile: path.join(home, "config", "codearts_cli.json"),
+    };
+  }
   const exeDir = path.dirname(String(binPath || ""));
   // <root>/bin/codearts.exe → root；<root>/codearts.cmd → root
   const root = path.basename(exeDir).toLowerCase() === "bin" ? path.dirname(exeDir) : exeDir;
@@ -59,10 +71,11 @@ export function codeartsInstallLayout(binPath) {
  * 该引擎子进程需要的环境变量（对齐官方 codearts.cmd 包装器设置的那一组）。
  *
  * @param {string} binPath
+ * @param {string} [accountHome] - 多账号隔离目录；给了则数据/配置都指向它
  * @returns {Record<string, string>}
  */
-export function codeartsSpawnEnv(binPath) {
-  const layout = codeartsInstallLayout(binPath);
+export function codeartsSpawnEnv(binPath, accountHome) {
+  const layout = codeartsInstallLayout(binPath, accountHome);
   return {
     SCENARIO: "codeartsdoer",
     PLUGIN_ENV: "hc",
@@ -157,9 +170,10 @@ export function ensureTrustedFolders(settings, folders) {
  *
  * @param {string} binPath
  * @param {string} [cwd]
+ * @param {string} [accountHome] - 多账号隔离目录（缺省 = 安装目录默认布局）
  */
-export function prepareCodeartsRuntime(binPath, cwd) {
-  const layout = codeartsInstallLayout(binPath);
+export function prepareCodeartsRuntime(binPath, cwd, accountHome) {
+  const layout = codeartsInstallLayout(binPath, accountHome);
   try {
     fs.mkdirSync(layout.dataDir, { recursive: true });
   } catch {
@@ -197,5 +211,5 @@ export function prepareCodeartsRuntime(binPath, cwd) {
   } catch {
     // settings.json 损坏时不覆盖它
   }
-  return { ok: true, layout, env: codeartsSpawnEnv(binPath) };
+  return { ok: true, layout, env: codeartsSpawnEnv(binPath, accountHome) };
 }

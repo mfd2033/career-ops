@@ -1,8 +1,8 @@
 // 评估工具菜单的「上次选择」记忆（纯逻辑，node --test 可直接钉住）。
 //
-// 记三样东西：上次在单选菜单里选的工具、每个工具上次用的模型、CodeBuddy 上次选的账号。
-// 存在服务端 ~/.career-ops-web/config.json 的 evalMemory 字段里，Web 端与招聘平台扩展
-// 共用同一份；只影响 ▾ 菜单的默认带出，不改配置页的「当前使用」。
+// 记几样东西：上次在单选菜单里选的工具、每个工具上次用的模型、CodeBuddy / CodeArts
+// 上次选的账号。存在服务端 ~/.career-ops-web/config.json 的 evalMemory 字段里，Web 端与
+// 招聘平台扩展共用同一份；只影响 ▾ 菜单的默认带出，不改配置页的「当前使用」。
 
 const MAX_MODELS = 64;
 const MAX_LEN = 200;
@@ -19,7 +19,7 @@ function cleanId(v) {
 /**
  * 清洗任意输入的记忆对象：只留合法字符串，脏值一律丢弃而不是报错。
  * @param {unknown} raw
- * @returns {{ cliId?: string, models: Record<string, string>, codebuddyAccountId?: string }}
+ * @returns {{ cliId?: string, models: Record<string, string>, codebuddyAccountId?: string, codeartsAccountId?: string }}
  */
 export function sanitizeEvalMemory(raw) {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -38,6 +38,8 @@ export function sanitizeEvalMemory(raw) {
   }
   const account = cleanId(src.codebuddyAccountId);
   if (account) out.codebuddyAccountId = account;
+  const codeartsAccount = cleanId(src.codeartsAccountId);
+  if (codeartsAccount) out.codeartsAccountId = codeartsAccount;
   return out;
 }
 
@@ -63,12 +65,17 @@ export function mergeEvalMemory(current, patch) {
   if (Object.prototype.hasOwnProperty.call(rawPatch, "codebuddyAccountId") && rawPatch.codebuddyAccountId === "") {
     account = "";
   }
+  let codeartsAccount = next.codeartsAccountId || base.codeartsAccountId || "";
+  if (Object.prototype.hasOwnProperty.call(rawPatch, "codeartsAccountId") && rawPatch.codeartsAccountId === "") {
+    codeartsAccount = "";
+  }
   let cliId = next.cliId || base.cliId || "";
   if (Object.prototype.hasOwnProperty.call(rawPatch, "cliId") && rawPatch.cliId === "") cliId = "";
   return {
     ...(cliId ? { cliId } : {}),
     models: mergedModels,
     ...(account ? { codebuddyAccountId: account } : {}),
+    ...(codeartsAccount ? { codeartsAccountId: codeartsAccount } : {}),
   };
 }
 
@@ -91,8 +98,9 @@ export function resolveRememberedModel(cli, isCurrent, savedModel, rememberedMod
 }
 
 /**
- * CodeBuddy 默认带出的账号：记住的账号必须在当前账号列表里且已登录，否则跟随当前账号（空串）。
- * @param {{ id?: string, hasAuth?: boolean }[] | null | undefined} accounts
+ * 默认带出的账号（CodeBuddy / CodeArts）：记住的账号必须在当前账号列表里且可用
+ * （CodeBuddy 看 hasAuth，CodeArts 看 hasCredentials），否则跟随当前账号（空串）。
+ * @param {{ id?: string, hasAuth?: boolean, hasCredentials?: boolean }[] | null | undefined} accounts
  * @param {string | undefined} rememberedAccountId
  * @returns {string}
  */
@@ -101,7 +109,7 @@ export function resolveRememberedAccount(accounts, rememberedAccountId) {
   if (!id) return "";
   const list = Array.isArray(accounts) ? accounts : [];
   const hit = list.find((a) => a && a.id === id);
-  return hit && hit.hasAuth !== false ? id : "";
+  return hit && hit.hasAuth !== false && hit.hasCredentials !== false ? id : "";
 }
 
 /**
@@ -114,7 +122,7 @@ export function buildSingleEnginePick(p) {
   const cliId = cleanId(p && p.selectedCliId);
   if (!cliId) return null;
   const model = cleanId(p.pickedModel);
-  const accountId = cliId === "codebuddy" ? cleanId(p.accountId) : "";
+  const accountId = cliId === "codebuddy" || cliId === "codearts" ? cleanId(p.accountId) : "";
   const isCurrent = !!p.currentCliId && cliId === p.currentCliId;
   const saved = typeof p.currentModel === "string" ? p.currentModel : "";
   if (isCurrent) {
@@ -133,12 +141,13 @@ export function memoryPatchFromPick(pick) {
   const cliId = cleanId(pick && pick.cliId);
   if (!cliId) return { models: {} };
   const model = cleanId(pick.model);
-  const accountId = cliId === "codebuddy" ? cleanId(pick.accountId) : "";
+  const accountId = cliId === "codebuddy" || cliId === "codearts" ? cleanId(pick.accountId) : "";
   return {
     cliId,
     // 空串也一并带上：服务端把它当作「清除该工具记住的模型」，回到默认档。
     models: { [cliId]: model },
     ...(cliId === "codebuddy" ? { codebuddyAccountId: accountId } : {}),
+    ...(cliId === "codearts" ? { codeartsAccountId: accountId } : {}),
   };
 }
 
@@ -149,12 +158,18 @@ export function memoryPatchFromPick(pick) {
 export function memoryPatchFromPicks(picks) {
   const models = {};
   let codebuddyAccountId = null;
+  let codeartsAccountId = null;
   for (const pick of Array.isArray(picks) ? picks : []) {
     const cliId = cleanId(pick && pick.cliId);
     if (!cliId) continue;
     const model = cleanId(pick.model);
     models[cliId] = model;
     if (cliId === "codebuddy") codebuddyAccountId = cleanId(pick.accountId);
+    if (cliId === "codearts") codeartsAccountId = cleanId(pick.accountId);
   }
-  return { models, ...(codebuddyAccountId !== null ? { codebuddyAccountId } : {}) };
+  return {
+    models,
+    ...(codebuddyAccountId !== null ? { codebuddyAccountId } : {}),
+    ...(codeartsAccountId !== null ? { codeartsAccountId } : {}),
+  };
 }

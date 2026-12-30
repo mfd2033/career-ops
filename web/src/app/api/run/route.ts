@@ -11,6 +11,7 @@ import { resolveCli, dropCrossEngineModel } from "@/lib/clis";
 import { cliDisplayName } from "@/lib/cli-labels.mjs";
 import { resolveWorkerInvocation } from "@/lib/worker-invocation.mjs";
 import { codebuddyAccountEnv, hasCodebuddyAccount, resolveCodebuddyAccountId } from "@/lib/codebuddy-accounts.mjs";
+import { codeartsAccountEnv, hasCodeartsAccount, resolveCodeartsAccountId } from "@/lib/codearts-accounts.mjs";
 import { accumulateTokens, authExpiredHint, usageLimitHint, blacklistGateLedgerFields, checkupArtifactRowCount, checkupArtifactTodayForTracker, classifyFatalStderr, fatalStopMessage, makeCheckupHtmlProbe, detectBlacklistGate, failureEvidence, failureLedgerMsg, isFatalGenericStderr, persistRunOutcome, PERSISTENCE_GATED_KINDS, RUN_SILENCE_MS, silenceStopMessage, withModelFlag } from "@/lib/run-cli-support.mjs";
 import { spawnHeadlessCli, terminateCli } from "@/lib/spawn-cli.mjs";
 import { careerOpsRoot, readMemory, findReportFile, readInbox, readScanDates, findCheckupTarget, readApplications, rootScript, readMarketModesDir, listMarketModes, type InboxJob } from "@/lib/career-ops";
@@ -146,6 +147,13 @@ export async function POST(req: Request) {
   // CodeBuddy 多账号：可选 accountId（缺省 = default，用真实 USERPROFILE，行为不变）。
   if (cliId === "codebuddy" && accountId && !hasCodebuddyAccount(accountId, careerOpsRoot())) {
     return new Response(JSON.stringify({ error: `Unknown CodeBuddy account '${accountId}'` }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  // CodeArts 多账号：accountId 缺省 = 配置页「当前使用」；"env" = 本机环境变量账号。
+  if (cliId === "codearts" && accountId && !hasCodeartsAccount(accountId, careerOpsRoot())) {
+    return new Response(JSON.stringify({ error: `Unknown CodeArts account '${accountId}'` }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
     });
@@ -695,7 +703,11 @@ async function runPipeline({
     cliId,
     model: model || undefined,
     // 同账号串行：codebuddy 按有效账号分桶（每桶 1 个），其余引擎忽略。
-    accountId: resolveCodebuddyAccountId(cliId, accountId, careerOpsRoot()) || undefined,
+    // codearts 的账号 id 也记进快照（池分桶不按它切，但台账/在跑列表能看出是哪个账号）。
+    accountId:
+      resolveCodebuddyAccountId(cliId, accountId, careerOpsRoot()) ||
+      resolveCodeartsAccountId(cliId, accountId, careerOpsRoot()) ||
+      undefined,
     runId,
     kind,
     reportNum: reservedReportNum,
@@ -1069,7 +1081,7 @@ async function runPipeline({
       // stdio:["ignore",…], generalized into spawnHeadlessCli).
       // CodeBuddy 多账号：非 default 账号把 USERPROFILE/HOME 指到该账号的独立 home
       // （CLI 的 auth 由 os.homedir() 派生，见 codebuddy-accounts.mjs）；其它引擎/账号返回 {}。
-      child = spawnHeadlessCli(binPath, dispatchArgs, { cwd: careerOpsRoot(), env: { ...process.env, ...codebuddyAccountEnv(cliId, accountId, careerOpsRoot()) } });
+      child = spawnHeadlessCli(binPath, dispatchArgs, { cwd: careerOpsRoot(), env: { ...process.env, ...codebuddyAccountEnv(cliId, accountId, careerOpsRoot()), ...codeartsAccountEnv(cliId, accountId, careerOpsRoot()) } });
       // 子进程真的不在了的信号：'close'（stdio 全关，不可能再写文件——替换路径等的
       // 就是它）与 'error'（spawn 失败，进程从未存在）。体检把它交给在跑登记表当等死
       // 信号（ADR-0033 决议 6）；childClosed 同时供 clearCheckupLiveOnce 区分

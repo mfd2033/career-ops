@@ -36,6 +36,7 @@ import { buildBatchChildRecord } from "@/lib/batch-child-ledger.mjs";
 import { resolveCli, dropCrossEngineModel, type CliSpec } from "@/lib/clis";
 import { readRequestedEngines, engineForIndex } from "@/lib/batch-engines.mjs";
 import { codebuddyAccountEnv, hasCodebuddyAccount, resolveCodebuddyAccountId } from "@/lib/codebuddy-accounts.mjs";
+import { codeartsAccountEnv, hasCodeartsAccount, resolveCodeartsAccountId } from "@/lib/codearts-accounts.mjs";
 import {
   withModelFlag,
   isFatalGenericStderr,
@@ -124,6 +125,12 @@ export async function POST(req: Request) {
   for (const pick of requestedEngines) {
     if (pick.cliId === "codebuddy" && pick.accountId && !hasCodebuddyAccount(pick.accountId, careerOpsRoot())) {
       return new Response(JSON.stringify({ error: `Unknown CodeBuddy account '${pick.accountId}'` }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (pick.cliId === "codearts" && pick.accountId && !hasCodeartsAccount(pick.accountId, careerOpsRoot())) {
+      return new Response(JSON.stringify({ error: `Unknown CodeArts account '${pick.accountId}'` }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
       });
@@ -326,7 +333,10 @@ export async function POST(req: Request) {
               cliId: engine.cliId,
               model: engine.model || undefined,
               // 同账号串行：codebuddy 按有效账号分桶（每桶 1 个），其余引擎忽略。
-              accountId: resolveCodebuddyAccountId(engine.cliId, engine.accountId, root) || undefined,
+              accountId:
+                resolveCodebuddyAccountId(engine.cliId, engine.accountId, root) ||
+                resolveCodeartsAccountId(engine.cliId, engine.accountId, root) ||
+                undefined,
             });
             poolHandles.add(poolHandle);
             // 当天已有该行的台账行 = 这一项是复检（同 /api/run，2026-11-18 #1360 后续）：
@@ -384,7 +394,7 @@ export async function POST(req: Request) {
               const startedMs = Date.now();
               const child = spawnHeadlessCli(binPath, args, {
                 cwd: root,
-                env: { ...process.env, ...codebuddyAccountEnv(engine.cliId, engine.accountId, root) },
+                env: { ...process.env, ...codebuddyAccountEnv(engine.cliId, engine.accountId, root), ...codeartsAccountEnv(engine.cliId, engine.accountId, root) },
               });
               children.add(child);
               let stderrBuf = "";
@@ -488,7 +498,10 @@ export async function POST(req: Request) {
         // 放行上限 = 各桶上限之和：普通工具每桶 perToolCap；codebuddy 按有效账号分桶、每桶 1。
         const bucketCaps = new Map<string, number>();
         for (const e of resolvedEngines) {
-          const k = poolBucketKey({ cliId: e.cliId, accountId: resolveCodebuddyAccountId(e.cliId, e.accountId, root) });
+          const k = poolBucketKey({
+            cliId: e.cliId,
+            accountId: resolveCodebuddyAccountId(e.cliId, e.accountId, root) || resolveCodeartsAccountId(e.cliId, e.accountId, root),
+          });
           bucketCaps.set(k, poolBucketCap(k, perToolCap));
         }
         const poolLimit = Math.max(1, Math.min(targets.length, [...bucketCaps.values()].reduce((s, n) => s + n, 0)));

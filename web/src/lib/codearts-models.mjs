@@ -57,15 +57,19 @@ export function resetCodeartsModelCache() {
  * @param {string} binPath - 解析出的 codearts.exe
  * @param {{
  *   cwd?: string,
+ *   accountHome?: string,
+ *   credentialEnv?: Record<string, string>,
  *   exec?: (file: string, args: string[], options: object) => Promise<string>,
- *   prepare?: (binPath: string, cwd?: string) => unknown,
- *   buildEnv?: (binPath: string) => Record<string, string>,
+ *   prepare?: (binPath: string, cwd?: string, accountHome?: string) => unknown,
+ *   buildEnv?: (binPath: string, accountHome?: string) => Record<string, string>,
  * }} [options]
  * @returns {Promise<{id: string, label: string}[]>}
  */
 export async function loadCodeartsModels(binPath, options = {}) {
   const {
     cwd,
+    accountHome,
+    credentialEnv,
     exec = stdoutOf,
     prepare = prepareCodeartsRuntime,
     buildEnv = codeartsSpawnEnv,
@@ -75,8 +79,12 @@ export async function loadCodeartsModels(binPath, options = {}) {
   }
   try {
     // 首次查询时 CLI 配置里可能还没有只读代理/目录信任：顺手补齐（幂等）。
-    if (typeof binPath === "string" && binPath && cwd) prepare(binPath, cwd);
-    const env = { ...sanitizeWorkerEnv(process.env), ...buildEnv(binPath) };
+    if (typeof binPath === "string" && binPath && cwd) prepare(binPath, cwd, accountHome || undefined);
+    const env = {
+      ...sanitizeWorkerEnv(process.env),
+      ...buildEnv(binPath, accountHome || undefined),
+      ...(credentialEnv ?? {}),
+    };
     const out = await exec(binPath || "codearts", ["models"], {
       timeoutMs: 20_000,
       env,

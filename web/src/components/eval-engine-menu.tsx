@@ -48,10 +48,28 @@ type CliRow = {
   model?: { default?: string; options?: { id: string; label?: string }[] };
 };
 
-/** CodeBuddy CLI 的账号（/api/codebuddy-accounts 只给展示信息，不含 token）。 */
-type CbAccount = { id: string; alias: string; isDefault?: boolean; hasAuth: boolean; nickname?: string };
+/** 多账号引擎的账号展示信息（/api/codebuddy-accounts、/api/codearts-accounts 都不含凭据/token）。 */
+type EngineAccount = {
+  id: string;
+  alias: string;
+  isDefault?: boolean;
+  hasAuth?: boolean;
+  hasCredentials?: boolean;
+  nickname?: string;
+  akTail?: string;
+  userName?: string;
+};
+/** CodeBuddy CLI 的账号。 */
+type CbAccount = EngineAccount;
+/** CodeArts（码道 CLI）的账号：hasCredentials 表示凭据是否已配置。 */
+type CaAccount = EngineAccount;
 
-type EvalMemory = { cliId?: string; models: Record<string, string>; codebuddyAccountId?: string };
+type EvalMemory = {
+  cliId?: string;
+  models: Record<string, string>;
+  codebuddyAccountId?: string;
+  codeartsAccountId?: string;
+};
 
 type LoadState =
   | { status: "loading" }
@@ -63,6 +81,8 @@ type LoadState =
       clis: CliRow[];
       cbAccounts: CbAccount[];
       cbActiveAccountId: string;
+      caAccounts: CaAccount[];
+      caActiveAccountId: string;
       memory: EvalMemory;
     };
 
@@ -134,10 +154,11 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
       // AI 工具列表直接用配置页检测后写入的浏览器缓存（career-ops:clis），
       // 不再每次打开菜单都请求 /api/clis；只有没有可用缓存时才重查一次并写回。
       const cached = readClisCache();
-      const [engine, clis, accRes, cfgRes] = await Promise.all([
+      const [engine, clis, accRes, caAccRes, cfgRes] = await Promise.all([
         resolveEngineConfig(),
         cached ? Promise.resolve(cached.clis as CliRow[]) : fetchClisAndCache(),
         fetch("/api/codebuddy-accounts", { cache: "no-store" }).catch(() => null),
+        fetch("/api/codearts-accounts", { cache: "no-store" }).catch(() => null),
         fetch("/api/config", { cache: "no-store" }).catch(() => null),
       ]);
       let cbAccounts: CbAccount[] = [];
@@ -146,6 +167,13 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         const acc = (await accRes.json()) as { accounts?: CbAccount[]; activeAccountId?: string };
         if (Array.isArray(acc.accounts)) cbAccounts = acc.accounts;
         if (typeof acc.activeAccountId === "string") cbActiveAccountId = acc.activeAccountId;
+      }
+      let caAccounts: CaAccount[] = [];
+      let caActiveAccountId = "env";
+      if (caAccRes?.ok) {
+        const acc = (await caAccRes.json()) as { accounts?: CaAccount[]; activeAccountId?: string };
+        if (Array.isArray(acc.accounts)) caAccounts = acc.accounts;
+        if (typeof acc.activeAccountId === "string") caActiveAccountId = acc.activeAccountId;
       }
       let memory: EvalMemory = { models: {} };
       if (cfgRes?.ok) {
@@ -160,6 +188,8 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         clis,
         cbAccounts,
         cbActiveAccountId,
+        caAccounts,
+        caActiveAccountId,
         memory,
       });
     } catch {
@@ -281,12 +311,38 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
       const name = a.isDefault ? t("jobs.evalMenuAccountDefault") : a.alias;
       return a.nickname ? `${name} · ${a.nickname}` : name;
     };
-    const activeAccount = loadState.cbAccounts.find((a) => a.id === loadState.cbActiveAccountId);
-    const activeAccountLabel = activeAccount ? accountLabel(activeAccount) : t("jobs.evalMenuAccountDefault");
+    const codeartsAccountLabel = (a: CaAccount) => {
+      const name = a.isDefault ? t("jobs.evalMenuAccountEnv") : a.alias;
+      return a.userName ? `${name} · ${a.userName}` : name;
+    };
+    const accountsFor = (cliId: string): EngineAccount[] =>
+      cliId === "codebuddy" ? loadState.cbAccounts : cliId === "codearts" ? loadState.caAccounts : [];
+    const accountLabelFor = (cliId: string, a: EngineAccount) =>
+      cliId === "codearts" ? codeartsAccountLabel(a) : accountLabel(a);
+    const activeAccountLabelFor = (cliId: string) => {
+      if (cliId === "codebuddy") {
+        const a = loadState.cbAccounts.find((x) => x.id === loadState.cbActiveAccountId);
+        return a ? accountLabel(a) : t("jobs.evalMenuAccountDefault");
+      }
+      if (cliId === "codearts") {
+        const a = loadState.caAccounts.find((x) => x.id === loadState.caActiveAccountId);
+        return a ? codeartsAccountLabel(a) : t("jobs.evalMenuAccountEnv");
+      }
+      return "";
+    };
+    // CodeBuddy：有账号就显示（含默认账号）；CodeArts：至少两个账号才值得显示（env + 至少一个上传的）。
+    const showAccountPicker = (cliId: string) =>
+      cliId === "codebuddy" ? loadState.cbAccounts.length > 0 : cliId === "codearts" ? loadState.caAccounts.length > 1 : false;
+    const notReadyLabel = (cliId: string, a: EngineAccount) =>
+      cliId === "codearts" ? a.hasCredentials === false : a.hasAuth === false;
     const rememberedModelFor = (cli: CliRow, isCurrent: boolean) =>
       resolveRememberedModel(cli, isCurrent, loadState.currentModel, loadState.memory.models[cli.id]);
     const rememberedAccountFor = (cliId: string) =>
-      cliId === "codebuddy" ? resolveRememberedAccount(loadState.cbAccounts, loadState.memory.codebuddyAccountId) : "";
+      cliId === "codebuddy"
+        ? resolveRememberedAccount(loadState.cbAccounts, loadState.memory.codebuddyAccountId)
+        : cliId === "codearts"
+          ? resolveRememberedAccount(loadState.caAccounts, loadState.memory.codeartsAccountId)
+          : "";
 
     if (batch) {
       if (others.length === 0) {
@@ -443,7 +499,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                             <span className="text-[10.5px] text-faint">{t("jobs.evalMenuNoModels")}</span>
                           )}
                         </div>
-                        {cli.id === "codebuddy" && loadState.cbAccounts.length > 0 && (
+                        {showAccountPicker(cli.id) && (
                           <div className="flex items-center gap-2">
                             <label
                               htmlFor={`eval-engine-account-${cli.id}`}
@@ -458,12 +514,14 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                               className="h-7 min-w-0 flex-1 cursor-pointer rounded-lg border border-border bg-surface px-2 text-[11px] text-foreground outline-none transition-colors hover:border-brand focus-visible:ring-2 focus-visible:ring-brand/40"
                             >
                               <option value="">
-                                {t("jobs.evalMenuAccountFollow", { name: activeAccountLabel })}
+                                {t("jobs.evalMenuAccountFollow", { name: activeAccountLabelFor(cli.id) })}
                               </option>
-                              {loadState.cbAccounts.map((a) => (
+                              {accountsFor(cli.id).map((a) => (
                                 <option key={a.id} value={a.id}>
-                                  {accountLabel(a)}
-                                  {!a.hasAuth ? ` · ${t("jobs.evalMenuAccountNotSignedIn")}` : ""}
+                                  {accountLabelFor(cli.id, a)}
+                                  {notReadyLabel(cli.id, a)
+                                    ? ` · ${t(cli.id === "codearts" ? "jobs.evalMenuAccountNotConfigured" : "jobs.evalMenuAccountNotSignedIn")}`
+                                    : ""}
                                 </option>
                               ))}
                             </select>
@@ -714,7 +772,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                             <span className="text-[10.5px] text-faint">{t("jobs.evalMenuNoModels")}</span>
                           )}
                         </div>
-                        {cli.id === "codebuddy" && loadState.cbAccounts.length > 0 && (
+                        {showAccountPicker(cli.id) && (
                           <div className="flex items-center gap-2">
                             <label
                               htmlFor={`eval-single-account-${cli.id}`}
@@ -729,12 +787,14 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                               className="h-7 min-w-0 flex-1 cursor-pointer rounded-lg border border-border bg-surface px-2 text-[11px] text-foreground outline-none transition-colors hover:border-brand focus-visible:ring-2 focus-visible:ring-brand/40"
                             >
                               <option value="">
-                                {t("jobs.evalMenuAccountFollow", { name: activeAccountLabel })}
+                                {t("jobs.evalMenuAccountFollow", { name: activeAccountLabelFor(cli.id) })}
                               </option>
-                              {loadState.cbAccounts.map((a) => (
+                              {accountsFor(cli.id).map((a) => (
                                 <option key={a.id} value={a.id}>
-                                  {accountLabel(a)}
-                                  {!a.hasAuth ? ` · ${t("jobs.evalMenuAccountNotSignedIn")}` : ""}
+                                  {accountLabelFor(cli.id, a)}
+                                  {notReadyLabel(cli.id, a)
+                                    ? ` · ${t(cli.id === "codearts" ? "jobs.evalMenuAccountNotConfigured" : "jobs.evalMenuAccountNotSignedIn")}`
+                                    : ""}
                                 </option>
                               ))}
                             </select>
