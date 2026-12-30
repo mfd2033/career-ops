@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, Search, Snowflake, Trash2, Zap } from "lucide-react";
+import { ArrowLeft, Ban, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, Search, Trash2, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { fieldCls } from "@/components/ui/field-styles";
 import { CompanyLogo } from "@/components/company-logo";
@@ -36,7 +36,15 @@ import { useI18n } from "@/lib/i18n/context";
 // is the core's followup-cadence.mjs (via /api/followups?full=1) — this view
 // only filters, sorts, and records.
 
-const URGENCY_TABS = ["ALL", "OVERDUE", "URGENT", "WAITING", "COLD"] as const;
+// Tab 顺序：今日跟进（默认，URL 不带 urgency）/ 暂不用跟 / 未回复 / 建议放弃 / 全部。
+// 「已逾期」「紧急」两个旧 tab 并入「今日跟进」（= daysUntilNext ≤ 0），旧链接仍落到它。
+const TAB_KEYS = ["TODAY", "WAITING", "COLD", "FREEZE", "ALL"] as const;
+const LEGACY_TAB_ALIASES: Record<string, string> = { OVERDUE: "TODAY", URGENT: "TODAY" };
+
+/** 今天到期或已过期：引擎的 overdue / urgent 两档（等价于 daysUntilNext ≤ 0）。 */
+function isDueToday(e: CadenceEntry): boolean {
+  return e.urgency === "overdue" || e.urgency === "urgent";
+}
 
 const COLUMNS = [
   { key: "company" },
@@ -135,8 +143,8 @@ export function FollowupsView() {
   // stays local for snappy typing, seeded from the URL. No sort param → the
   // engine's own order (most pressing first) and all headers show ⇅.
   const pTab = (params.get("urgency") ?? "").toUpperCase();
-  const tab: string =
-    pTab === "FREEZE" || (URGENCY_TABS as readonly string[]).includes(pTab) ? pTab : "ALL";
+  const aliasTab = LEGACY_TAB_ALIASES[pTab] ?? pTab;
+  const tab: string = (TAB_KEYS as readonly string[]).includes(aliasTab) ? aliasTab : "TODAY";
   const pSort = params.get("sort") ?? "";
   const sortKey: SortKey | null = (SORT_KEYS as readonly string[]).includes(pSort) ? (pSort as SortKey) : null;
   const dir = (params.get("dir") === "-1" ? -1 : 1) as 1 | -1;
@@ -185,10 +193,13 @@ export function FollowupsView() {
   }, [freezeToast]);
 
   const filtering = tab !== "ALL" || q.trim().length > 0;
+  // 「一句话先说最急的」只在默认视图或全部里显示；被 tab/搜索收窄后隐藏。
+  const showNarrative = (tab === "TODAY" || tab === "ALL") && q.trim().length === 0;
   const filtered = useMemo(() => {
     let rows = entries;
-    if (tab === "FREEZE") rows = rows.filter((e) => e.freezeSuggested);
-    else if (tab !== "ALL") rows = rows.filter((e) => e.urgency.toUpperCase() === tab);
+    if (tab === "TODAY") rows = rows.filter(isDueToday);
+    else if (tab === "FREEZE") rows = rows.filter((e) => e.freezeSuggested);
+    else if (tab !== "ALL") rows = rows.filter((e) => e.urgency === tab.toLowerCase());
     if (q.trim()) {
       const needle = q.toLowerCase();
       // Company/role substring match, PLUS a report-number lookup when the query
@@ -341,28 +352,35 @@ export function FollowupsView() {
         </div>
       </div>
 
-      {meta && !filtering && <NarrativeCard meta={meta} entries={entries} />}
+      {meta && showNarrative && <NarrativeCard meta={meta} entries={entries} />}
 
-      {/* urgency filter（「建议冻结」tab 常驻，计数随引擎判定走） */}
+      {/* tab 筛选（「建议放弃」常驻，计数随引擎判定走；TODAY 是默认视图，URL 不带参数） */}
       <div className="mt-6 flex flex-wrap gap-1 border-b border-border">
-        {[...URGENCY_TABS, "FREEZE"].map((tabKey) => {
+        {TAB_KEYS.map((tabKey) => {
           const count =
             tabKey === "ALL"
               ? entries.length
               : tabKey === "FREEZE"
                 ? entries.filter((e) => e.freezeSuggested).length
-                : entries.filter((e) => e.urgency.toUpperCase() === tabKey).length;
+                : tabKey === "TODAY"
+                  ? entries.filter(isDueToday).length
+                  : entries.filter((e) => e.urgency === tabKey.toLowerCase()).length;
           return (
             <button
               key={tabKey}
-              onClick={() => setParams({ urgency: tabKey === "ALL" ? null : tabKey })}
+              type="button"
+              title={t(`followups.tabHint.${tabKey.toLowerCase()}`)}
+              onClick={() => setParams({ urgency: tabKey === "TODAY" ? null : tabKey })}
               className={cn(
-                "-mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors",
+                "-mb-px inline-flex items-center gap-1 border-b-2 px-3 py-2 text-xs font-medium transition-colors",
                 tab === tabKey ? "border-brand text-foreground" : "border-transparent text-muted hover:text-foreground",
               )}
             >
               {tabKey === "FREEZE" ? (
-                <>❄ {t("followups.freezeTab")}</>
+                <>
+                  <Ban className="size-3.5" aria-hidden />
+                  {t("followups.freezeTab")}
+                </>
               ) : (
                 t(`followups.tab.${tabKey.toLowerCase()}`)
               )}{" "}
@@ -661,7 +679,7 @@ function FollowupRow({
         <td className={cn("px-2.5 py-3 tabular-nums num-col", daysHeatClass(e.daysSinceLastFollowup))}>
           {e.daysSinceLastFollowup == null ? <span className="text-faint">—</span> : e.daysSinceLastFollowup}
         </td>
-        {/* career-ops-49：沉默天数 + 冻结判定（❄ 仅「沉默达阈值」时出现，悬停看全称） */}
+        {/* career-49：沉默天数 + 放弃建议（禁止符仅「沉默达阈值」时出现，悬停看全称） */}
         <td className="px-2.5 py-3 num-col">
           {e.silenceDays == null ? (
             <span className="text-faint">—</span>
@@ -670,7 +688,7 @@ function FollowupRow({
               className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300"
               title={t("followups.freezeBadge")}
             >
-              <Snowflake className="size-3.5" aria-label={t("followups.freezeBadge")} />
+              <Ban className="size-3.5" aria-label={t("followups.freezeBadge")} />
               <span className="tabular-nums">{e.silenceDays}</span>
             </span>
           ) : (
@@ -727,7 +745,7 @@ function FollowupRow({
                 aria-label={t("followups.freezeAction")}
                 className="rounded-md p-1.5 text-sky-700 transition-colors hover:bg-sky-400/10 hover:text-sky-500 dark:text-sky-300"
               >
-                <Snowflake className="size-3.5" />
+                <Ban className="size-3.5" />
               </button>
             )}
           </span>
