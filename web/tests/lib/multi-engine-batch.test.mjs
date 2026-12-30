@@ -307,7 +307,11 @@ test("批量菜单：勾选多工具、逐工具模型下拉、分配预览与�
   assert.match(src, /role="menuitemcheckbox"/, "批量工具项必须可多选");
   assert.match(src, /modelSelectChoices\(cli, isCurrent, loadState\.currentModel\)/, "逐工具模型选项来自该工具自己的目录");
   assert.match(src, /selected && \(/, "勾选工具后才显示模型下拉");
-  assert.match(src, /buildBatchEnginePicks\(split, checked, effectiveModels, loadState\.currentModel, effectiveAccounts\)/);
+  assert.match(
+    src,
+    /buildBatchEnginePicks\( split, checked, effectiveModels, loadState\.currentModel, effectiveAccounts, loadState\.toolOrder, \)/,
+    "批量派发顺序要带上配置页设置的 toolOrder",
+  );
   assert.match(src, /distributeCounts\(total, picks\)/);
   assert.match(src, /engineSlots\(total, picks\)/);
   assert.match(src, /evalMenuDistEmpty/, "未勾选时展示空态提示");

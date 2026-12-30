@@ -3,6 +3,7 @@ import { readAppConfig, writeAppConfig, UNKNOWN_EMPLOYER_OPTIONS, type AppConfig
 import { sanitizeCliDirs } from "@/lib/cli-dirs.mjs";
 import { dropCrossEngineModel } from "@/lib/clis";
 import { mergeEvalMemory } from "@/lib/eval-memory.mjs";
+import { sanitizeToolOrder } from "@/lib/eval-engine-menu.mjs";
 import { logOperation } from "@/lib/op-log-server";
 
 // Config page cliId/model → server-side store. The BOSS直聘 extension reads this
@@ -13,7 +14,7 @@ import { logOperation } from "@/lib/op-log-server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const SAFE_KEYS = ["cliId", "model", "unknownEmployer", "concurrencyPool", "cliDirs", "evalMemory"] as const;
+const SAFE_KEYS = ["cliId", "model", "unknownEmployer", "concurrencyPool", "cliDirs", "evalMemory", "toolOrder"] as const;
 
 export async function GET() {
   return Response.json(readAppConfig());
@@ -54,6 +55,13 @@ export async function POST(req: Request) {
       const dirs = sanitizeCliDirs(rec.cliDirs, os.homedir());
       if (Object.keys(dirs).length > 0) next.cliDirs = dirs;
       else delete next.cliDirs;
+      continue;
+    }
+    if (key === "toolOrder") {
+      // 评估菜单的工具顺序：去空去重保序；空数组等于「恢复默认」，删键而非存空表。
+      const order = sanitizeToolOrder(rec.toolOrder);
+      if (order.length > 0) next.toolOrder = order;
+      else delete next.toolOrder;
       continue;
     }
     if (key === "evalMemory") {

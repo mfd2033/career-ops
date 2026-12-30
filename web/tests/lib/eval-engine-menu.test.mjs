@@ -18,7 +18,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isSelectableTool, splitInstalledTools } from "../../src/lib/eval-engine-menu.mjs";
+import {
+  buildBatchEnginePicks,
+  evalMenuRows,
+  isSelectableTool,
+  orderInstalledTools,
+  reorderToolIds,
+  sanitizeToolOrder,
+  sortToolsByOrder,
+  splitInstalledTools,
+} from "../../src/lib/eval-engine-menu.mjs";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (rel) => readFileSync(join(WEB, "src", ...rel.split("/")), "utf8");
@@ -160,6 +169,131 @@ test("单选菜单：选工具后可展开模型与 CodeBuddy 账号下拉，底
   assert.match(src, /JSON\.stringify\(\{ evalMemory: patch \}\)/, "派发时把本次选择写回服务端记忆");
   assert.match(src, /fetch\("\/api\/config", \{ cache: "no-store" \}\)/, "打开菜单时读取共用记忆");
   assert.match(src, /memoryPatchFromPicks\(picks\)/, "批量菜单派发时记住各工具模型与账号");
+});
+
+test("工具顺序清洗：去空、去重、保序", () => {
+  assert.deepEqual(sanitizeToolOrder(["codearts", " qwenwork ", "codearts", "", 42, null]), [
+    "codearts",
+    "qwenwork",
+  ]);
+  assert.deepEqual(sanitizeToolOrder("not-an-array"), []);
+  assert.deepEqual(sanitizeToolOrder(undefined), []);
+});
+
+test("按自定义顺序排已安装工具，未列出的新装工具按检测顺序排末尾", () => {
+  const clis = [
+    { id: "claude", installed: true },
+    { id: "codex", installed: false },
+    { id: "codebuddy", installed: true },
+    { id: "codearts", installed: true },
+    { id: "qwenwork", installed: true },
+  ];
+  assert.deepEqual(
+    orderInstalledTools(clis, ["codearts", "qwenwork"]).map((c) => c.id),
+    ["codearts", "qwenwork", "claude", "codebuddy"],
+    "顺序表命中的排前面，未列出的按检测顺序跟在后面，未安装的不出现",
+  );
+  assert.deepEqual(
+    orderInstalledTools(clis, []).map((c) => c.id),
+    ["claude", "codebuddy", "codearts", "qwenwork"],
+    "没配顺序时保持检测顺序",
+  );
+  assert.deepEqual(
+    sortToolsByOrder([{ id: "a" }, { id: "b" }], ["b"]).map((c) => c.id),
+    ["b", "a"],
+  );
+});
+
+test("菜单行：没配顺序时当前设置置顶；配了顺序后整表按顺序排，当前只打标", () => {
+  const clis = [
+    { id: "claude", installed: true },
+    { id: "codebuddy", installed: true },
+    { id: "codearts", installed: true },
+  ];
+  const legacy = evalMenuRows(clis, "codebuddy", []);
+  assert.deepEqual(
+    legacy.map((r) => [r.cli.id, r.isCurrent]),
+    [
+      ["codebuddy", true],
+      ["claude", false],
+      ["codearts", false],
+    ],
+  );
+  const ordered = evalMenuRows(clis, "codebuddy", ["codearts", "claude", "codebuddy"]);
+  assert.deepEqual(
+    ordered.map((r) => [r.cli.id, r.isCurrent]),
+    [
+      ["codearts", false],
+      ["claude", false],
+      ["codebuddy", true],
+    ],
+    "当前设置在自定义顺序里不再强制置顶，但 isCurrent 标记保留",
+  );
+});
+
+test("批量派发：勾选工具按自定义顺序出列（决定轮流分配顺序）", () => {
+  const clis = [
+    { id: "claude", installed: true, usable: true },
+    { id: "codebuddy", installed: true, usable: true },
+    { id: "codearts", installed: true, usable: true },
+  ];
+  const split = splitInstalledTools(clis, "codebuddy");
+  const checked = new Set(["codebuddy", "claude", "codearts"]);
+  const legacy = buildBatchEnginePicks(split, checked, {}, "", {});
+  assert.deepEqual(
+    legacy.map((p) => p.cliId),
+    ["codebuddy", "claude", "codearts"],
+  );
+  const ordered = buildBatchEnginePicks(split, checked, {}, "", {}, ["codearts", "claude", "codebuddy"]);
+  assert.deepEqual(
+    ordered.map((p) => p.cliId),
+    ["codearts", "claude", "codebuddy"],
+  );
+});
+
+test("拖拽排序：移到目标前后；非法输入返回副本不改原数组", () => {
+  const ids = ["a", "b", "c", "d"];
+  assert.deepEqual(reorderToolIds(ids, "d", "a", false), ["d", "a", "b", "c"]);
+  assert.deepEqual(reorderToolIds(ids, "a", "c", true), ["b", "c", "a", "d"]);
+  assert.deepEqual(reorderToolIds(ids, "b", "b", false), ["a", "b", "c", "d"]);
+  assert.deepEqual(reorderToolIds(ids, "x", "a", false), ["a", "b", "c", "d"]);
+  const copy = reorderToolIds(ids, "d", "a", false);
+  assert.deepEqual(ids, ["a", "b", "c", "d"], "不得原地修改入参数组");
+  assert.notEqual(copy, ids);
+});
+
+test("配置页拖拽顺序：服务端落盘、配置页拖拽、菜单读取同一份", () => {
+  const route = read("app/api/config/route.ts");
+  const appConfig = read("lib/app-config.ts");
+  const form = read("components/config-form.tsx");
+  const savedCli = read("lib/saved-cli.ts");
+  assert.match(route, /"toolOrder"/, "POST /api/config 白名单必须包含 toolOrder");
+  assert.match(route, /sanitizeToolOrder\(rec\.toolOrder\)/, "服务端写入必须走统一清洗");
+  assert.match(appConfig, /toolOrder\?: string\[\]/, "AppConfig 类型必须带 toolOrder");
+  assert.match(appConfig, /sanitizeToolOrder\(raw\.toolOrder\)/, "读配置时也必须清洗");
+  assert.match(savedCli, /export async function readSavedToolOrder/, "配置页要有服务端读取入口");
+  assert.match(form, /readSavedToolOrder\(\)\.then\(setToolOrder\)/, "配置页挂载时读取已保存顺序");
+  assert.match(form, /draggable/, "排序行必须可拖拽");
+  assert.match(form, /setToolOrder\(reorderToolIds\(/, "落点后按拖拽结果写草稿");
+  assert.match(form, /touch\("toolOrder"\)/, "改动必须进入底部统一保存计数");
+  assert.match(form, /toolOrder \}\)\.then\(/, "统一保存必须把 toolOrder 提交服务端");
+  assert.match(MENU, /toolOrder = sanitizeToolOrder\(cfg\?\.toolOrder\)/, "菜单打开时读取同一份顺序");
+  assert.match(MENU, /evalMenuRows\(loadState\.clis, loadState\.currentCliId, loadState\.toolOrder\)/, "菜单行按自定义顺序生成");
+  const keys = [
+    "config.toolOrderTitle",
+    "config.toolOrderDesc",
+    "config.toolOrderReset",
+    "config.toolOrderDirty",
+    "config.toolOrderFoot",
+    "config.toolOrderGripAria",
+    "config.toolOrderCurrentBadge",
+  ];
+  const configDict = read("lib/i18n/clusters/config.ts");
+  const [cfgEn, cfgZh] = configDict.split("export const zh");
+  for (const key of keys) {
+    assert.ok(cfgEn.includes(`"${key}":`), `英文词典缺 ${key}`);
+    assert.ok(cfgZh.includes(`"${key}":`), `中文词典缺 ${key}`);
+  }
 });
 
 test("菜单文案中英成对", () => {

@@ -5,6 +5,7 @@ import {
   resolveUnknownEmployer,
 } from "./unknown-employer.mjs";
 import { preferServerEngine, reconcileEnginePick } from "./model-ownership.mjs";
+import { sanitizeToolOrder } from "./eval-engine-menu.mjs";
 
 export const CONFIG_KEY = "career-ops:config";
 
@@ -224,6 +225,21 @@ export async function readSavedCliDirs(): Promise<Record<string, string>> {
     return out;
   } catch {
     return {};
+  }
+}
+
+/**
+ * 评估 / 重试菜单的工具顺序（配置页拖拽调整过的顺序）。服务端持真值，
+ * 读不到 / 请求失败 / 未配置 → 空数组（菜单按默认顺序显示）。
+ */
+export async function readSavedToolOrder(): Promise<string[]> {
+  try {
+    const res = await fetch("/api/config", { cache: "no-store" });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { toolOrder?: unknown };
+    return sanitizeToolOrder(data.toolOrder);
+  } catch {
+    return [];
   }
 }
 

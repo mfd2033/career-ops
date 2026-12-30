@@ -13,6 +13,7 @@ import {
   ChevronRight,
   RefreshCw,
   Sparkles,
+  GripVertical,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CadenceSettings } from "@/components/followups/cadence-settings";
@@ -24,7 +25,8 @@ import { SkillsPanel } from "@/components/skills-panel";
 import { AboutPanel } from "@/components/about-panel";
 import { JobTargetSettings } from "@/components/job-target-settings";
 import { SalaryTargetSettings } from "@/components/salary-target-settings";
-import { persistModel, pushServerConfig, readSavedCliId, readSavedModel, readServerEngineConfig, mirrorServerEngine, readSavedUnknownEmployer, persistUnknownEmployer, readServerUnknownEmployer, mirrorUnknownEmployer, pickDefaultInstalled, readSavedCliDirs, type UnknownEmployerPolicy } from "@/lib/saved-cli";
+import { persistModel, pushServerConfig, readSavedCliId, readSavedModel, readServerEngineConfig, mirrorServerEngine, readSavedUnknownEmployer, persistUnknownEmployer, readServerUnknownEmployer, mirrorUnknownEmployer, pickDefaultInstalled, readSavedCliDirs, readSavedToolOrder, type UnknownEmployerPolicy } from "@/lib/saved-cli";
+import { reorderToolIds, sortToolsByOrder } from "@/lib/eval-engine-menu.mjs";
 import { preferServerEngine } from "@/lib/model-ownership.mjs";
 import { readSavedConcurrencyPool, persistConcurrencyPool, CONCURRENCY_POOL_DEFAULT } from "@/lib/saved-cli";
 import { resolveModelPicker } from "@/lib/model-picker.mjs";
@@ -180,6 +182,11 @@ export function ConfigForm() {
   // ADR-0097：未检测到的引擎 → 用户指定的安装目录（草稿）。服务端持真值，这里只是
   // 一份回显＋待保存的草稿；落库走底部的统一保存。
   const [cliDirs, setCliDirs] = useState<Record<string, string>>({});
+  // 评估 / 重试菜单里的工具顺序（草稿）：服务端持真值，这里回显 + 拖拽后待统一保存。
+  const [toolOrder, setToolOrder] = useState<string[]>([]);
+  // 拖拽排序的页面态：正在拖的工具有 id，落点行 + 前后半区决定插入线画在哪。
+  const [draggingToolId, setDraggingToolId] = useState<string | null>(null);
+  const [dropMark, setDropMark] = useState<{ id: string; after: boolean } | null>(null);
   // 目录测试的回执，按引擎 id 记：一个引擎测完不改动别的引擎的那一行。
   const [dirChecks, setDirChecks] = useState<Record<string, DirCheck>>({});
   // ADR-0097 决议 9：系统目录对话框的进行态与失败回执。成功和取消都不留痕——
@@ -321,6 +328,8 @@ export function ConfigForm() {
     readSavedConcurrencyPool().then(setConcurrencyPool);
     // 指定安装目录同理（服务端持真值）：早于此读到结果不影响已有输入。
     readSavedCliDirs().then(setCliDirs);
+    // 评估菜单工具顺序同理：服务端持真值，菜单与配置页读同一份。
+    readSavedToolOrder().then(setToolOrder);
   }, []);
 
   // 缓存渲染与真查渲染共用同一条落地路径（ADR-0015）：下拉选中/自动保存逻辑
@@ -751,7 +760,7 @@ export function ConfigForm() {
       const trimmed = dir.trim();
       if (trimmed) dirsPayload[engineId] = trimmed;
     }
-    pushServerConfig({ cliId, model: nextModel, cliDirs: dirsPayload }).then((ok) => {
+    pushServerConfig({ cliId, model: nextModel, cliDirs: dirsPayload, toolOrder }).then((ok) => {
       setMirrorFailed(!ok);
       // 目录一变检测结论就变（未安装 → 可用）：保存成功后立刻重查，让「未安装」分组
       // 与工具回执跟上用户刚做的动作；写入失败则保留旧结果，不假装成功。
@@ -762,6 +771,21 @@ export function ConfigForm() {
   const installed = clis?.filter((c) => c.installed) ?? [];
   // 未安装的工具只作为「还能用什么」的知情信息出现在禁用分组里，不进可选集合。
   const missing = clis?.filter((c) => !c.installed) ?? [];
+  // 评估菜单工具顺序的展示列表：没配自定义顺序时按菜单默认顺序展示（当前使用在前，
+  // 其余按检测顺序），拖动后把完整展示顺序存成自定义顺序；后来新装的工具排末尾。
+  const orderedInstalled =
+    toolOrder.length > 0
+      ? sortToolsByOrder(installed, toolOrder)
+      : (() => {
+          const cur = installed.find((c) => c.id === savedCliId);
+          return cur ? [cur, ...installed.filter((c) => c.id !== cur.id)] : installed;
+        })();
+  const dropToolOn = (targetId: string, after: boolean) => {
+    const dragId = draggingToolId;
+    if (!dragId || dragId === targetId) return;
+    setToolOrder(reorderToolIds(orderedInstalled.map((c) => c.id), dragId, targetId, after));
+    touch("toolOrder");
+  };
   const selectedCli = clis?.find((c) => c.id === cliId) ?? null;
   // The tool the app is actually running on: the last-saved pick, and NOTHING
   // else while nothing was saved (ADR-0073 决议 2) —— 未落盘的本机默认不是「当前使用」，
@@ -1653,6 +1677,106 @@ export function ConfigForm() {
                       </>
                     )}
                   </p>
+                  {/* 评估 / 重试时「选择 AI 工具」菜单的显示顺序：拖拽整行调整，
+                      随统一保存落服务端（菜单每次打开读同一份）。只有一个已安装工具时不显示。 */}
+                  {installed.length > 1 && (
+                    <div className="mt-4 rounded-xl border border-border bg-surface">
+                      <div className="flex items-start justify-between gap-3 px-[18px] pt-3.5 pb-2.5">
+                        <div>
+                          <p className="text-[13px] font-semibold text-foreground">{t("config.toolOrderTitle")}</p>
+                          <p className="mt-0.5 text-[11.5px] leading-relaxed text-faint">{t("config.toolOrderDesc")}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setToolOrder([]);
+                            touch("toolOrder");
+                          }}
+                          disabled={toolOrder.length === 0}
+                          className="shrink-0 cursor-pointer text-[11.5px] text-brand-text hover:underline disabled:cursor-default disabled:text-faint disabled:no-underline disabled:opacity-55 max-sm:min-h-[44px]"
+                        >
+                          {t("config.toolOrderReset")}
+                        </button>
+                      </div>
+                      <div className="grid gap-0.5 px-2 pb-2.5" aria-label={t("config.toolOrderTitle")}>
+                        {orderedInstalled.map((c, idx) => {
+                          const showMark = dropMark?.id === c.id && draggingToolId !== c.id;
+                          return (
+                            <div
+                              key={c.id}
+                              draggable
+                              aria-label={t("config.toolOrderGripAria", { name: c.name })}
+                              onDragStart={(e) => {
+                                setDraggingToolId(c.id);
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", c.id);
+                              }}
+                              onDragEnd={() => {
+                                setDraggingToolId(null);
+                                setDropMark(null);
+                              }}
+                              onDragOver={(e) => {
+                                if (!draggingToolId || draggingToolId === c.id) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = "move";
+                                const r = e.currentTarget.getBoundingClientRect();
+                                const after = e.clientY > r.top + r.height / 2;
+                                setDropMark((prev) =>
+                                  prev && prev.id === c.id && prev.after === after ? prev : { id: c.id, after },
+                                );
+                              }}
+                              onDrop={(e) => {
+                                if (!draggingToolId || draggingToolId === c.id) return;
+                                e.preventDefault();
+                                const r = e.currentTarget.getBoundingClientRect();
+                                dropToolOn(c.id, e.clientY > r.top + r.height / 2);
+                              }}
+                              className={cn(
+                                "relative flex cursor-grab items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 transition-colors select-none active:cursor-grabbing",
+                                draggingToolId === c.id ? "bg-surface-hover opacity-40" : "hover:bg-surface-hover",
+                              )}
+                            >
+                              {showMark && (
+                                <span
+                                  aria-hidden
+                                  className={cn(
+                                    "pointer-events-none absolute inset-x-2 h-0.5 rounded bg-brand",
+                                    dropMark?.after ? "-bottom-px" : "-top-px",
+                                  )}
+                                />
+                              )}
+                              <GripVertical className="size-3.5 shrink-0 text-faint" aria-hidden />
+                              <span className="w-4 shrink-0 text-right font-mono text-[11px] text-faint tabular-nums">
+                                {idx + 1}
+                              </span>
+                              <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-1.5 text-[12.5px] font-medium text-foreground">
+                                {c.name}
+                                {c.version && (
+                                  <span className="font-mono text-[10px] font-normal text-faint">{`v${c.version}`}</span>
+                                )}
+                                {c.id === savedCliId && (
+                                  <span className="shrink-0 rounded-md bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand-text">
+                                    {t("config.toolOrderCurrentBadge")}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center justify-between gap-2.5 border-t border-border px-[18px] py-2.5 text-[10.5px] text-faint">
+                        {dirty.has("toolOrder") ? (
+                          <span className="inline-flex items-center gap-1.5 font-medium text-brand-text">
+                            <span className="size-1.5 rounded-full bg-brand" aria-hidden />
+                            {t("config.toolOrderDirty")}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        <span>{t("config.toolOrderFoot")}</span>
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>

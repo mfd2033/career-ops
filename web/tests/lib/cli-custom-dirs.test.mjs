@@ -198,7 +198,11 @@ test("the probe is a read-only POST route", () => {
 test("the page reads saved dirs from the server and saves them through the unified save bar", () => {
   assert.match(SAVED_CLI, /export async function readSavedCliDirs/, "readSavedCliDirs must exist");
   assert.match(FORM, /readSavedCliDirs\(\)\.then\(setCliDirs\)/, "the page must prefill from the server");
-  assert.match(FORM, /pushServerConfig\(\{ cliId, model: nextModel, cliDirs: dirsPayload \}\)/, "save() must persist the dirs");
+  assert.match(
+    FORM,
+    /pushServerConfig\(\{ cliId, model: nextModel, cliDirs: dirsPayload, toolOrder \}\)/,
+    "save() must persist the dirs (alongside the eval-menu tool order)",
+  );
   assert.match(FORM, /\/api\/clis\/verify/, "the test button must call the verify route");
   assert.match(FORM, /touch\("cliDirs"\)/, "editing a dir must count as an unsaved change");
 });

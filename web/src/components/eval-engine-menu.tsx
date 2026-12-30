@@ -10,8 +10,10 @@ import { cliDisplayName } from "@/lib/cli-labels.mjs";
 import {
   buildBatchEnginePicks,
   effectiveEngineModel,
+  evalMenuRows,
   isSelectableTool,
   modelSelectChoices,
+  sanitizeToolOrder,
   splitInstalledTools,
 } from "@/lib/eval-engine-menu.mjs";
 import {
@@ -91,6 +93,8 @@ type LoadState =
       qwAccounts: QwAccount[];
       qwActiveAccountId: string;
       memory: EvalMemory;
+      /** 配置页拖拽设置的评估菜单工具顺序（空 = 默认顺序：当前使用置顶）。 */
+      toolOrder: string[];
     };
 
 // 同一时刻只允许一个菜单打开（列表里每张卡各持一个 hook 实例）。
@@ -191,9 +195,13 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         if (typeof acc.activeAccountId === "string") qwActiveAccountId = acc.activeAccountId;
       }
       let memory: EvalMemory = { models: {} };
+      let toolOrder: string[] = [];
       if (cfgRes?.ok) {
-        const cfg = (await cfgRes.json().catch(() => null)) as { evalMemory?: unknown } | null;
+        const cfg = (await cfgRes.json().catch(() => null)) as
+          | { evalMemory?: unknown; toolOrder?: unknown }
+          | null;
         memory = sanitizeEvalMemory(cfg?.evalMemory) as EvalMemory;
+        toolOrder = sanitizeToolOrder(cfg?.toolOrder);
       }
       if (req !== reqRef.current) return;
       setLoadState({
@@ -208,6 +216,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         qwAccounts,
         qwActiveAccountId,
         memory,
+        toolOrder,
       });
     } catch {
       if (req === reqRef.current) setLoadState({ status: "error" });
@@ -327,6 +336,10 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
   let currentName = "";
   if (loadState.status === "ready") {
     const { current, others } = splitInstalledTools(loadState.clis, loadState.currentCliId);
+    // 配置页拖拽设置的顺序：配了就整表按顺序排（当前设置只打标不置顶）；
+    // 没配时 menuRows 与旧行为一致（当前设置置顶，其余按检测顺序）。
+    const customOrder = sanitizeToolOrder(loadState.toolOrder).length > 0;
+    const menuRows = evalMenuRows(loadState.clis, loadState.currentCliId, loadState.toolOrder);
     currentName =
       (loadState.currentCliId ? current?.name || cliDisplayName(loadState.currentCliId) : "") ||
       t("jobs.evalMenuNoCurrent");
@@ -410,10 +423,10 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         );
       } else {
         const split = { current, others };
-        const rows = [
-          ...(current ? [{ cli: current, isCurrent: true }] : []),
-          ...others.map((cli) => ({ cli, isCurrent: false })),
-        ];
+        // 行顺序决定勾选后的派发与轮流分配顺序：配了自定义顺序用 menuRows，否则沿用默认。
+        const rows = customOrder
+          ? menuRows
+          : [...(current ? [{ cli: current, isCurrent: true }] : []), ...others.map((cli) => ({ cli, isCurrent: false }))];
         // 未手动改动过的工具带出记住的模型 / 账号；改过的以本次选择为准。
         const effectiveModels: Record<string, string> = {};
         const effectiveAccounts: Record<string, string> = {};
@@ -421,7 +434,14 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           effectiveModels[cli.id] = models[cli.id] ?? rememberedModelFor(cli, isCurrent);
           effectiveAccounts[cli.id] = accounts[cli.id] ?? rememberedAccountFor(cli.id);
         }
-        const picks = buildBatchEnginePicks(split, checked, effectiveModels, loadState.currentModel, effectiveAccounts);
+        const picks = buildBatchEnginePicks(
+          split,
+          checked,
+          effectiveModels,
+          loadState.currentModel,
+          effectiveAccounts,
+          loadState.toolOrder,
+        );
         const counts = distributeCounts(total, picks);
         const slots = engineSlots(total, picks);
         const pickedInfo = picks.map((p, idx) => {
@@ -657,10 +677,16 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
       }
     } else {
       const currentRow = loadState.currentCliId ? current ?? ({ id: loadState.currentCliId } as CliRow) : null;
-      const rows: { cli: CliRow; isCurrent: boolean }[] = [
-        ...(currentRow ? [{ cli: currentRow, isCurrent: true }] : []),
-        ...others.map((cli) => ({ cli, isCurrent: false })),
-      ];
+      // 配了自定义顺序就按顺序排；当前工具不在已安装列表里时（占位行）仍放最前，避免它消失。
+      const rows: { cli: CliRow; isCurrent: boolean }[] = customOrder
+        ? [
+            ...(currentRow && !menuRows.some((row) => row.isCurrent) ? [{ cli: currentRow, isCurrent: true }] : []),
+            ...menuRows,
+          ]
+        : [
+            ...(currentRow ? [{ cli: currentRow, isCurrent: true }] : []),
+            ...others.map((cli) => ({ cli, isCurrent: false })),
+          ];
       if (rows.length === 0) {
         content = (
           <>

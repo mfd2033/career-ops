@@ -11,6 +11,7 @@ import path from "node:path";
 import { sanitizeCliDirs } from "./cli-dirs.mjs";
 import { sanitizeSkillDirs } from "./skill-registry.mjs";
 import { sanitizeEvalMemory } from "./eval-memory.mjs";
+import { sanitizeToolOrder } from "./eval-engine-menu.mjs";
 
 export type UnknownEmployerPolicy = "placeholder" | "agency";
 
@@ -36,6 +37,9 @@ export type AppConfig = {
   skillDirs?: string[];
   /** 评估工具菜单记住的上次选择（工具 / 各工具模型 / CodeBuddy 账号）。 */
   evalMemory?: EvalMemory;
+  /** 评估 / 重试菜单的工具显示顺序（配置页拖拽调整；空 = 默认顺序：当前使用置顶）。
+   *  菜单在所有页面和扩展侧都读服务端这一份，保证口径一致。 */
+  toolOrder?: string[];
 };
 
 export const UNKNOWN_EMPLOYER_OPTIONS: readonly UnknownEmployerPolicy[] = ["placeholder", "agency"];
@@ -75,6 +79,8 @@ export function readAppConfig(): AppConfig {
     ) {
       out.evalMemory = memory;
     }
+    const toolOrder = sanitizeToolOrder(raw.toolOrder);
+    if (toolOrder.length > 0) out.toolOrder = toolOrder;
     return out;
   } catch {
     return {};
