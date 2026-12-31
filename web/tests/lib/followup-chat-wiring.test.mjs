@@ -11,8 +11,10 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const readWeb = (rel) => readFileSync(join(HERE, "..", "..", "src", rel), "utf8");
 const readRepo = (rel) => readFileSync(join(HERE, "..", "..", "..", rel), "utf8");
+// 先剥行注释再剥块注释：行注释里出现的 /*（如 URL 通配 /api/*-accounts）不能
+// 被当成块注释起点，否则会一路吞掉后面的代码。
 const stripComments = (src) =>
-  src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/.*$/gm, "");
+  src.replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 const HOME_CARD = stripComments(readWeb("components/home/follow-up-card.tsx"));
 const VIEW = stripComments(readWeb("components/followups/followups-view.tsx"));

@@ -18,9 +18,9 @@ const ROOT = join(HERE, "..", "..", "..");
 const readWeb = (rel) => readFileSync(join(HERE, "..", "..", "src", rel), "utf8");
 const readRepo = (rel) => readFileSync(join(ROOT, rel), "utf8");
 
-/** 剥掉块注释与行内注释，守卫量结构不量散文。 */
+/** 剥掉块注释与行内注释，守卫量结构不量散文；先剥行注释，避免行注释里的 /* 被当成块注释起点。 */
 function stripComments(src) {
-  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/.*$/gm, "");
+  return src.replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 }
 
 const VIEW = stripComments(readWeb("components/followups/followups-view.tsx"));
