@@ -56,6 +56,15 @@
   let navSeq = 0;
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    // SW 主动推的批量检查进度（followup-chat-check 扫描期间逐站推送）→ 转给页面订阅者
+    if (msg && msg.type === "followup-chat-progress") {
+      try {
+        window.postMessage({ tag: `${TAG}:evt`, event: "followup-progress", data: msg.progress || null }, "*");
+      } catch {
+        /* page tearing down - drop the event */
+      }
+      return undefined;
+    }
     if (!msg || msg.type !== "career-navigate" || typeof msg.path !== "string") return undefined;
     const id = ++navSeq;
     let settled = false;

@@ -9,7 +9,23 @@
 // 语义：同一套标签、同一个自增 id、同一条超时。改口径只改这里。
 
 const EXT_BRIDGE_TAG = "__careerExt";
+const EXT_EVENT_TAG = `${EXT_BRIDGE_TAG}:evt`;
 let extMsgSeq = 0;
+
+/**
+ * 订阅扩展 SW 主动推来的事件（web-bridge.js 转发成 `__careerExt:evt`）。
+ * 批量检查聊天记录用它接逐站进度（event = "followup-progress"）；返回取消订阅函数。
+ */
+export function onExtEvent(handler: (event: string, data: unknown) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  function onMsg(e: MessageEvent) {
+    const d = e.data;
+    if (!d || d.tag !== EXT_EVENT_TAG) return;
+    handler(String(d.event || ""), d.data);
+  }
+  window.addEventListener("message", onMsg);
+  return () => window.removeEventListener("message", onMsg);
+}
 
 /**
  * 向扩展 SW 发一条消息并等应答。

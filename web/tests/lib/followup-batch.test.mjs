@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  applyCheckProgress,
   BATCH_FOLLOWUP_DEFAULTS,
   BATCH_INTERVAL_OPTIONS,
   buildBackfillNotes,
@@ -12,9 +13,11 @@ import {
   buildSameHrDiscardNote,
   classifyChatCheck,
   groupByHr,
+  initCheckProgress,
   isSystemNoticeText,
   jobIdFromPostingUrl,
   normalizeBatchConfig,
+  summarizeCheckProgress,
   validateBatchConfig,
 } from "../../src/lib/followup-batch.mjs";
 
@@ -279,6 +282,94 @@ test("扩展接线：后台有 followup-chat-check / followup-hr-probe，且三�
   assert.match(bg, /\.friend-content/);
   assert.match(bg, /\.im-session-item/);
   assert.match(bg, /\.im-ui-contact-list-item/);
+});
+
+test("检查进度：没有职位编号的行先算完成，逐站事件累计成整体进度与三站计数", () => {
+  const checkable = [
+    { num: 1, platform: "boss" },
+    { num: 2, platform: "boss" },
+    { num: 3, platform: "zhaopin" },
+    { num: 4, platform: "liepin" },
+    { num: 5, platform: "liepin" },
+    { num: 6, platform: "other" }, // 其他来源没编号，开窗即算核对完
+    { num: 7, platform: "boss" }, // boss 没编号（取不到 jobId）
+  ];
+  const payload = [
+    { num: 1, platform: "boss" },
+    { num: 2, platform: "boss" },
+    { num: 3, platform: "zhaopin" },
+    { num: 4, platform: "liepin" },
+    { num: 5, platform: "liepin" },
+  ];
+  let st = initCheckProgress(checkable, payload);
+  let sum = summarizeCheckProgress(st);
+  assert.equal(sum.total, 7);
+  assert.equal(sum.done, 2, "没有职位编号的 2 行（other + boss 无编号）开窗就应算完成");
+  assert.equal(sum.percent, 29);
+  assert.deepEqual(sum.platforms, [
+    { platform: "boss", done: 1, total: 3 },
+    { platform: "zhaopin", done: 0, total: 1 },
+    { platform: "liepin", done: 0, total: 2 },
+  ]);
+
+  st = applyCheckProgress(st, { platform: "boss", step: "opening", done: 0 });
+  st = applyCheckProgress(st, { platform: "boss", step: "reading", done: 0 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.done, 2);
+  assert.equal(sum.last.step, "reading");
+  assert.equal(sum.percent, 29);
+
+  st = applyCheckProgress(st, { platform: "boss", step: "done", done: 2 });
+  st = applyCheckProgress(st, { platform: "zhaopin", step: "done", done: 1 });
+  st = applyCheckProgress(st, { platform: "liepin", step: "matching", done: 1, sessionsDone: 3, sessionsTotal: 9 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.done, 6);
+  assert.equal(sum.percent, 86);
+  assert.deepEqual(sum.platforms.find((p) => p.platform === "liepin"), { platform: "liepin", done: 1, total: 2 });
+  assert.equal(sum.last.sessionsDone, 3);
+  assert.equal(sum.last.sessionsTotal, 9);
+
+  // done 不会超过该站待核对行数
+  st = applyCheckProgress(st, { platform: "boss", step: "done", done: 99 });
+  sum = summarizeCheckProgress(st);
+  assert.deepEqual(sum.platforms.find((p) => p.platform === "boss"), { platform: "boss", done: 3, total: 3 });
+  assert.equal(sum.done, 6);
+  st = applyCheckProgress(st, { platform: "liepin", step: "done", done: 2 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.done, 7);
+  assert.equal(sum.percent, 100);
+
+  // 脏事件不动状态
+  const same = applyCheckProgress(st, { step: "opening" });
+  assert.equal(same, st);
+});
+
+test("检查进度接线：扩展逐站推送 → web-bridge 转发 → 弹窗订阅并渲染进度条/三站计数", () => {
+  const bg = repoFile("extension/background.js");
+  assert.match(bg, /function scanFollowupPlatforms\(platforms, opts\)/);
+  assert.match(bg, /onProgress\(Object\.assign\(\{ platform, step, done: 0 \}/);
+  assert.match(bg, /report\(key, "opening"\)/);
+  assert.match(bg, /report\(key, "reading"\)/);
+  assert.match(bg, /report\(key, "matching"/);
+  assert.match(bg, /type: "followup-chat-progress"/);
+  assert.match(bg, /scanFollowupPlatforms\(scanPlatformsOf\(rows\), \{ rows, onProgress \}\)/);
+
+  const bridge = repoFile("extension/web-bridge.js");
+  assert.match(bridge, /msg\.type === "followup-chat-progress"/);
+  assert.match(bridge, /tag: `\$\{TAG\}:evt`, event: "followup-progress"/);
+
+  const extBridge = webSrc("lib/ext-bridge.ts");
+  assert.match(extBridge, /export function onExtEvent/);
+  assert.match(extBridge, /__careerExt/);
+
+  const dlg = webSrc("components/followups/batch-check-dialog.tsx");
+  assert.match(dlg, /onExtEvent\(/);
+  assert.match(dlg, /applyCheckProgress\(/);
+  assert.match(dlg, /summarizeCheckProgress\(/);
+  assert.match(dlg, /initCheckProgress\(/);
+  assert.match(dlg, /style=\{\{ width: `\$\{prog\.percent\}%` \}\}/);
+  assert.match(dlg, /prog\.done\} \/ \{prog\.total\}/);
+  assert.doesNotMatch(dlg, /animate-pulse rounded-full bg-brand/);
 });
 
 test("文案：followups.batch.* 键在 en 与 zh 两块一一对应", () => {

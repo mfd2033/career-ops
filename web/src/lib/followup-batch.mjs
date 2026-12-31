@@ -279,3 +279,61 @@ export function buildSameHrDiscardNote(keepNum) {
 
 /** 聊天记录检测到对方回复时，改为已回复的状态变更备注。 */
 export const CHAT_REPLIED_STATUS_NOTE = "聊天记录检测到对方回复";
+
+// ---- 批量检查聊天记录：进度聚合（扩展逐站推送 → 进度条 / 逐平台计数） ----
+// 扩展扫每一站时推 { platform, step, done, sessionsDone?, sessionsTotal? }：
+//   step: "opening"（打开消息列表页）| "reading"（读会话列表）| "matching"（猎聘逐条核对职位）
+//         | "done" | "failed"；done = 该站已完成核对的「带职位编号」行数。
+// 没有职位编号的行扩展不会去扫，打开弹窗时就已算完成（baseDone），这样进度条和
+// 「全部可检查的 N 条」口径一致，不会卡在 99%。
+export const CHECK_PROGRESS_PLATFORMS = Object.freeze(["boss", "zhaopin", "liepin"]);
+
+/** @param checkable [{ num, platform }] 全部可检查行；@param payload [{ num }] 发给扩展的行 */
+export function initCheckProgress(checkable, payload) {
+  const payloadNums = new Set((Array.isArray(payload) ? payload : []).map((r) => r && r.num).filter((n) => n != null));
+  const per = new Map();
+  let total = 0;
+  let baseDone = 0;
+  for (const r of Array.isArray(checkable) ? checkable : []) {
+    if (!r) continue;
+    const platform = String(r.platform || "");
+    if (!per.has(platform)) per.set(platform, { platform, total: 0, baseDone: 0 });
+    const p = per.get(platform);
+    p.total += 1;
+    total += 1;
+    if (!payloadNums.has(r.num)) {
+      p.baseDone += 1;
+      baseDone += 1;
+    }
+  }
+  return { total, baseDone, platforms: Array.from(per.values()), events: {}, last: null };
+}
+
+/** 把一条扩展进度事件并进状态；非法事件原样返回旧状态。 */
+export function applyCheckProgress(state, evt) {
+  if (!state || !evt || typeof evt !== "object") return state;
+  const platform = String(evt.platform || "");
+  if (!platform) return state;
+  const doneRaw = Number(evt.done);
+  const next = { platform, step: String(evt.step || ""), done: Number.isFinite(doneRaw) && doneRaw > 0 ? Math.floor(doneRaw) : 0 };
+  const sd = Number(evt.sessionsDone);
+  const st = Number(evt.sessionsTotal);
+  if (Number.isFinite(sd) && sd >= 0) next.sessionsDone = Math.floor(sd);
+  if (Number.isFinite(st) && st >= 0) next.sessionsTotal = Math.floor(st);
+  return { ...state, events: { ...state.events, [platform]: next }, last: next };
+}
+
+/** 聚合给界面：done/total/percent、三站逐平台计数（对齐原型）、最近一条事件。 */
+export function summarizeCheckProgress(state) {
+  const src = state && typeof state === "object" ? state : { total: 0, baseDone: 0, platforms: [], events: {}, last: null };
+  const events = src.events && typeof src.events === "object" ? src.events : {};
+  const scan = (Array.isArray(src.platforms) ? src.platforms : []).filter((p) => CHECK_PROGRESS_PLATFORMS.includes(p.platform));
+  const platforms = scan.map((p) => {
+    const e = events[p.platform];
+    const extra = e ? Math.min(e.done, Math.max(0, p.total - p.baseDone)) : 0;
+    return { platform: p.platform, done: Math.min(p.total, p.baseDone + extra), total: p.total };
+  });
+  const done = (Number(src.baseDone) || 0) + platforms.reduce((sum, p) => sum + (p.done - (scan.find((s) => s.platform === p.platform)?.baseDone || 0)), 0);
+  const total = Number(src.total) || 0;
+  return { done: Math.min(done, total), total, percent: total > 0 ? Math.round((Math.min(done, total) / total) * 100) : 0, platforms, last: src.last || null };
+}

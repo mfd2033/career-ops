@@ -5,13 +5,16 @@ import { Check, Loader2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ChatJumpButton } from "@/components/followups/chat-jump-button";
 import { PlatformTag } from "@/components/followups/platform-tag";
-import { extRequest } from "@/lib/ext-bridge";
-import { platformKeyFor } from "@/lib/followup-platform.mjs";
+import { extRequest, onExtEvent } from "@/lib/ext-bridge";
+import { platformKeyFor, platformLabelFor } from "@/lib/followup-platform.mjs";
 import {
+  applyCheckProgress,
   buildBackfillNotes,
   CHAT_REPLIED_STATUS_NOTE,
   classifyChatCheck,
+  initCheckProgress,
   jobIdFromPostingUrl,
+  summarizeCheckProgress,
 } from "@/lib/followup-batch.mjs";
 import { type CadenceEntry, localISODate } from "@/lib/followups";
 import { cn } from "@/lib/cn";
@@ -96,18 +99,41 @@ export function BatchCheckDialog({
   const checkable = useMemo(() => checkRows.filter((r) => r.platform !== "51job"), [checkRows]);
   const excludedCount = checkRows.length - checkable.length;
 
+  // 发给扩展去扫的行（有职位编号的）；没编号的行不用扫，按「检查失败」直接进结果
+  const payload = useMemo(
+    () =>
+      checkable
+        .filter((r) => r.jobId)
+        .map((r) => ({
+          num: r.entry.num,
+          platform: r.platform,
+          jobId: r.jobId,
+          url: r.entry.postingUrl ?? "",
+        })),
+    [checkable],
+  );
+
+  // 检查进度（对齐原型）：整体 done/total + 进度条 + 三站逐平台计数
+  const [progress, setProgress] = useState(() =>
+    initCheckProgress(
+      checkable.map((r) => ({ num: r.entry.num, platform: r.platform })),
+      payload.map((r) => ({ num: r.num })),
+    ),
+  );
+  const prog = summarizeCheckProgress(progress);
+
   useEffect(() => {
     stoppedRef.current = false;
-    const payload = checkable.filter((r) => r.jobId).map((r) => ({
-      num: r.entry.num,
-      platform: r.platform,
-      jobId: r.jobId,
-      url: r.entry.postingUrl ?? "",
-    }));
     if (!payload.length) {
       setPhase("results");
       return;
     }
+    // 扩展扫描期间逐站推 followup-progress（background.js → web-bridge.js → 这里）
+    const offProgress = onExtEvent((event, data) => {
+      if (event !== "followup-progress" || stoppedRef.current) return;
+      if (!data || typeof data !== "object") return;
+      setProgress((prev) => applyCheckProgress(prev, data));
+    });
     (async () => {
       const res = await extRequest({ type: "followup-chat-check", rows: payload }, CHECK_TIMEOUT_MS);
       if (stoppedRef.current) return;
@@ -127,6 +153,7 @@ export function BatchCheckDialog({
     })();
     return () => {
       stoppedRef.current = true;
+      offProgress();
     };
     // 只在打开时跑一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -299,6 +326,23 @@ export function BatchCheckDialog({
 
   const platformBadge = (platform: string) => <PlatformTag platform={platform} />;
 
+  // 检查中那一行文案：按扩展最近一条进度事件显示阶段（打开 → 读取 → 猎聘逐条核对 → 本站完成）
+  const progressLine = (() => {
+    const last = prog.last as { platform?: string; step?: string; sessionsDone?: number; sessionsTotal?: number } | null;
+    if (!last || !last.platform) return t("followups.batch.check.opening");
+    const label = platformLabelFor(String(last.platform), t("followups.platform.other"));
+    if (last.step === "reading") return t("followups.batch.check.reading", { platform: label });
+    if (last.step === "matching") {
+      return t("followups.batch.check.matching", {
+        platform: label,
+        done: last.sessionsDone ?? 0,
+        total: last.sessionsTotal ?? 0,
+      });
+    }
+    if (last.step === "done") return t("followups.batch.check.platformDone", { platform: label });
+    return t("followups.batch.check.opening");
+  })();
+
   const scopeText =
     scope.mode === "all"
       ? t("followups.batch.check.scopeAll", { n: checkable.length })
@@ -351,11 +395,27 @@ export function BatchCheckDialog({
               </button>
             </div>
             <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
-              <div className="h-full w-1/2 animate-pulse rounded-full bg-brand" />
+              <div
+                className="h-full rounded-full bg-brand transition-[width] duration-200"
+                style={{ width: `${prog.percent}%` }}
+              />
             </div>
-            <p className="mt-2 flex items-center gap-2 text-xs text-muted">
-              <Loader2 className="size-3.5 animate-spin" /> {t("followups.batch.check.opening")}
-            </p>
+            <div className="mt-2 flex items-center gap-2 text-xs text-muted">
+              <Loader2 className="size-3.5 shrink-0 animate-spin" />
+              <span>{progressLine}</span>
+              <span className="ml-auto whitespace-nowrap tabular-nums text-faint">
+                {prog.done} / {prog.total}
+              </span>
+            </div>
+            {prog.platforms.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-faint tabular-nums">
+                {prog.platforms.map((p: { platform: string; done: number; total: number }) => (
+                  <span key={p.platform}>
+                    {platformLabelFor(p.platform, t("followups.platform.other"))} {p.done} / {p.total}
+                  </span>
+                ))}
+              </div>
+            )}
             <p className="mt-3 rounded-md border-l-2 border-faint bg-surface-hover px-2.5 py-1.5 text-[11px] leading-relaxed text-muted">
               {t("followups.batch.check.hint")}
             </p>

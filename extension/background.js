@@ -2243,14 +2243,36 @@ async function ensureLiepinDrawerOpen(tabId) {
   return false;
 }
 
-async function scanFollowupPlatforms(platforms) {
+async function scanFollowupPlatforms(platforms, opts) {
   const sessions = [];
   const platformErrors = {};
   const created = [];
+  const rows = opts && Array.isArray(opts.rows) ? opts.rows : [];
+  const onProgress = opts && typeof opts.onProgress === "function" ? opts.onProgress : null;
+  // 每站待核对的行数（进度条分母）；猎聘再按 jobId 记已核对上的行
+  const rowsPerPlatform = {};
+  const liepinJobIds = new Set();
+  for (const r of rows) {
+    const p = String((r && r.platform) || "").toLowerCase();
+    if (!p) continue;
+    rowsPerPlatform[p] = (rowsPerPlatform[p] || 0) + 1;
+    if (p === "liepin" && r.jobId != null) liepinJobIds.add(String(r.jobId).toLowerCase());
+  }
+  const report = (platform, step, extra) => {
+    if (!onProgress) return;
+    try {
+      onProgress(Object.assign({ platform, step, done: 0 }, extra || {}));
+    } catch {
+      /* 进度只是提示，推失败不影响检查本身 */
+    }
+  };
   try {
     for (const key of platforms) {
+      const total = rowsPerPlatform[key] || 0;
       try {
+        report(key, "opening");
         const tabId = await findOrOpenScanTab(key, created);
+        report(key, "reading");
         let res;
         if (key === "boss") res = await runScanScript(tabId, extScanBoss);
         else if (key === "zhaopin") res = await runScanScript(tabId, extScanZhaopin);
@@ -2258,34 +2280,51 @@ async function scanFollowupPlatforms(platforms) {
           const opened = await ensureLiepinDrawerOpen(tabId);
           if (!opened) {
             platformErrors.liepin = "drawer-unavailable";
+            report(key, "failed", { done: total });
             continue;
           }
           res = await runScanScript(tabId, extScanLiepin);
         } else continue;
         if (!res || res.ok !== true) {
           platformErrors[key] = (res && res.error) || "scan-failed";
+          report(key, "failed", { done: total });
           continue;
         }
         const rawList = Array.isArray(res.sessions) ? res.sessions : [];
         if (res.empty || rawList.length === 0) {
           platformErrors[key] = "no-sessions";
+          report(key, "failed", { done: total });
+          continue;
+        }
+        if (key === "liepin") {
+          // 猎聘：一条会话要问一次 job-preview 才能认出职位，逐条报已核对会话数
+          const matched = new Set();
+          for (let i = 0; i < rawList.length; i++) {
+            const s = normalizeScanSession(key, rawList[i]);
+            if (s.toImId) {
+              const job = await requestLiepinJobPreview(tabId, s.toImId).catch(() => null);
+              if (job && job.jobId) {
+                s.jobId = Number(job.jobKind) === 1 ? String(job.jobId) : `19${job.jobId}`;
+                s.hrId = s.toImId;
+                s.hrKey = `liepin:${s.toImId}`;
+                delete s.toImId;
+                sessions.push(s);
+                const jid = String(s.jobId).toLowerCase();
+                if (liepinJobIds.has(jid)) matched.add(jid);
+              }
+            }
+            report(key, "matching", { done: matched.size, sessionsDone: i + 1, sessionsTotal: rawList.length });
+          }
+          report(key, "done", { done: total });
           continue;
         }
         for (const raw of rawList) {
-          const s = normalizeScanSession(key, raw);
-          if (key === "liepin") {
-            if (!s.toImId) continue;
-            const job = await requestLiepinJobPreview(tabId, s.toImId).catch(() => null);
-            if (!job || !job.jobId) continue; // 职位对不上的会话跳过（不据此下结论）
-            s.jobId = Number(job.jobKind) === 1 ? String(job.jobId) : `19${job.jobId}`;
-            s.hrId = s.toImId;
-            s.hrKey = `liepin:${s.toImId}`;
-            delete s.toImId;
-          }
-          sessions.push(s);
+          sessions.push(normalizeScanSession(key, raw));
         }
+        report(key, "done", { done: total });
       } catch (e) {
         platformErrors[key] = String((e && e.message) || e || "scan-failed");
+        report(key, "failed", { done: total });
       }
     }
   } finally {
@@ -2551,7 +2590,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // 不点进会话、不发消息；判定留给 web 侧纯函数。某站读不到 → platformErrors 记下原因，
         // 由 web 把该站行呈现为「检查失败」，不伪装成「没有沟通」。
         try {
-          const out = await scanFollowupPlatforms(scanPlatformsOf(msg && msg.rows));
+          const rows = Array.isArray(msg && msg.rows) ? msg.rows : [];
+          // 扫描期间逐站把进度推回发起检查的 web 面板（web-bridge.js 转成页面事件）
+          const webTabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+          const onProgress =
+            webTabId == null
+              ? null
+              : (progress) => {
+                  try {
+                    chrome.tabs.sendMessage(webTabId, { type: "followup-chat-progress", progress }).catch(() => {});
+                  } catch {
+                    /* 面板已关就丢弃进度 */
+                  }
+                };
+          const out = await scanFollowupPlatforms(scanPlatformsOf(rows), { rows, onProgress });
           sendResponse(out);
         } catch (err) {
           sendResponse({
