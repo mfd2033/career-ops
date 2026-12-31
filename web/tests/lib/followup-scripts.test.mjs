@@ -67,10 +67,12 @@ test("每条话术用的占位符都在白名单里：自动六个或手填三�
   }
 });
 
-test("随包文件只用手填占位符里的这三个——新写一个手填键必须同步登记", () => {
+test("随包文件只用手填占位符里的这几个——新写一个手填键必须同步登记", () => {
   const used = new Set(parseScripts(SHIPPED).flatMap((s) => s.placeholders));
   const manual = MANUAL_PLACEHOLDERS.filter((key) => used.has(key));
-  assert.deepEqual(manual, MANUAL_PLACEHOLDERS);
+  // 「售前问出差 · 约面先问清」不再留 {城市} 手填占位符（改为直接说「需要出差」），自动跟进不会再因缺城市被跳过
+  assert.deepEqual(manual, ["{原因}", "{时间}"]);
+  assert.ok(!used.has("{城市}"), "随包话术不该再依赖手填 {城市}");
 });
 
 test("自动与手填占位符没有交集——同一个键不能既自动又要人补", () => {
