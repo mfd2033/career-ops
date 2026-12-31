@@ -81,6 +81,11 @@ export function BatchCheckDialog({
   const [applyError, setApplyError] = useState<string | null>(null);
   // 已处理完的行（补录 / 改已回复成功）：从列表里移除，但窗口留着继续处理其它结果
   const [handled, setHandled] = useState<Set<number>>(new Set());
+  // 「不支持 / 失败」行：聊天看过之后手动标记 —— 未跟进（不动数据，行仍在今日跟进里）
+  // 或 已回复（调 /api/status 改 Responded）；标记过的行只从本次结果划掉
+  const [issueMarks, setIssueMarks] = useState<Record<number, { kind: "unfollowed" | "replied"; company: string }>>({});
+  const [issueBusy, setIssueBusy] = useState<number | null>(null);
+  const [issueError, setIssueError] = useState<string | null>(null);
   const stoppedRef = useRef(false);
 
   const checkRows = useMemo<CheckRow[]>(
@@ -191,10 +196,13 @@ export function BatchCheckDialog({
       } else if (c.kind === "replied") {
         replied.push({ entry: row.entry, date: c.date ?? "", text: c.text ?? "", contact: c.contact ?? "" });
       } else if (c.kind === "unsupported") {
-        if (platform !== "51job") {
-          issues.push({ entry: row.entry, platform, kind: "failed", reasonKey: "followups.batch.check.jobIdReason" });
-        }
-        // 51job 行单列在「不支持」区里按平台汇总，不进逐行 issues
+        // 51job 行不再只按平台汇总：和检查失败的行一样逐条列出，给聊天入口 + 手动标记
+        issues.push({
+          entry: row.entry,
+          platform,
+          kind: platform === "51job" ? "unsupported" : "failed",
+          reasonKey: platform === "51job" ? "followups.batch.check.unsupportedReason" : "followups.batch.check.jobIdReason",
+        });
       } else if (platformFailed) {
         issues.push({ entry: row.entry, platform, kind: "failed", reasonKey: "followups.batch.check.extensionReason" });
       } else if (c.kind === "unknown") {
@@ -322,6 +330,41 @@ export function BatchCheckDialog({
     setApplying(false);
     onChanged();
     finishApplied("replied", doneNums, failed);
+  };
+
+  // 还没手动确认的「不支持 / 失败」行 + 已确认的汇总（不关窗，逐条划掉）
+  const openIssues = useMemo(
+    () => buckets.issues.filter((x) => !issueMarks[x.entry.num]),
+    [buckets.issues, issueMarks],
+  );
+  const issueDoneList = useMemo(() => Object.values(issueMarks), [issueMarks]);
+
+  const markIssue = async (item: IssueItem, kind: "unfollowed" | "replied") => {
+    const num = item.entry.num;
+    if (issueBusy != null) return;
+    setIssueError(null);
+    if (kind === "unfollowed") {
+      // 只确认「还没跟进」：不改任何数据，行仍留在今日跟进里，从本次结果里划掉
+      setIssueMarks((prev) => ({ ...prev, [num]: { kind, company: item.entry.company } }));
+      onToast(t("followups.batch.check.markedUnfollowedToast"));
+      return;
+    }
+    setIssueBusy(num);
+    try {
+      const res = await fetch("/api/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ n: String(num), status: "Responded", note: CHAT_REPLIED_STATUS_NOTE }),
+      });
+      if (!res.ok) throw new Error("status-failed");
+      setIssueMarks((prev) => ({ ...prev, [num]: { kind, company: item.entry.company } }));
+      onToast(t("followups.batch.check.respondedToast", { n: 1 }));
+      onChanged();
+    } catch {
+      setIssueError(t("followups.batch.check.applyError"));
+    } finally {
+      setIssueBusy(null);
+    }
   };
 
   const platformBadge = (platform: string) => <PlatformTag platform={platform} />;
@@ -466,7 +509,7 @@ export function BatchCheckDialog({
                 {t("followups.batch.check.tab.none")} {buckets.none.length}
               </Badge>
               <Badge tone="muted">
-                {t("followups.batch.check.tab.issues")} {excludedCount + buckets.issues.length}
+                {t("followups.batch.check.tab.issues")} {openIssues.length}
               </Badge>
             </div>
             {extFailed && <p className="mt-2 text-xs text-red-500">{t("followups.batch.check.extUnavailable")}</p>}
@@ -475,7 +518,7 @@ export function BatchCheckDialog({
               {tabBtn("unrecorded", t("followups.batch.check.tab.unrecorded"), buckets.unrec.length)}
               {tabBtn("replied", t("followups.batch.check.tab.replied"), buckets.replied.length)}
               {tabBtn("none", t("followups.batch.check.tab.none"), buckets.none.length)}
-              {tabBtn("issues", t("followups.batch.check.tab.issues"), excludedCount + buckets.issues.length)}
+              {tabBtn("issues", t("followups.batch.check.tab.issues"), openIssues.length)}
             </div>
 
             <div className="mt-3">
@@ -581,43 +624,77 @@ export function BatchCheckDialog({
 
               {activeTab === "issues" && (
                 <div className="flex flex-col gap-2">
-                  {excludedCount > 0 && (
-                    <div className="rounded-lg border border-border bg-surface p-2.5 text-sm">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <b>前程无忧</b>
-                        <span className="text-faint">{excludedCount}</span>
-                        <Badge tone="muted">{t("followups.batch.check.tab.issues")}</Badge>
-                      </div>
-                      <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
-                        {t("followups.batch.check.unsupportedReason")}
-                      </div>
-                    </div>
-                  )}
-                  {buckets.issues.map((x) => (
-                    <div key={x.entry.num} className="flex items-start justify-between gap-2 rounded-lg border border-border bg-surface p-2.5 text-sm">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <b>{x.entry.company}</b>
-                          <span className="text-faint">
-                            {x.entry.role} · #{x.entry.num}
-                          </span>
-                          {platformBadge(x.platform)}
+                  {buckets.issues.length === 0 ? (
+                    <Empty>{t("followups.batch.check.issuesEmpty")}</Empty>
+                  ) : openIssues.length === 0 ? (
+                    <Empty>{t("followups.batch.check.issuesAllHandled", { n: buckets.issues.length })}</Empty>
+                  ) : (
+                    <>
+                      <p className="text-[11px] leading-relaxed text-faint">{t("followups.batch.check.issuesHint")}</p>
+                      {openIssues.map((x) => (
+                        <div key={x.entry.num} className="flex items-start justify-between gap-2 rounded-lg border border-border bg-surface p-2.5 text-sm">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <b>{x.entry.company}</b>
+                              <span className="text-faint">
+                                {x.entry.role} · #{x.entry.num}
+                              </span>
+                              {platformBadge(x.platform)}
+                              <Badge tone={x.kind === "unsupported" ? "muted" : "warn"}>
+                                {x.kind === "unsupported"
+                                  ? t("followups.batch.check.issueTagUnsupported")
+                                  : t("followups.batch.check.failedTitle")}
+                              </Badge>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-faint">{t(x.reasonKey)}</div>
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => markIssue(x, "unfollowed")}
+                                disabled={issueBusy != null}
+                                className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
+                              >
+                                {t("followups.batch.check.markUnfollowed")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void markIssue(x, "replied")}
+                                disabled={issueBusy != null}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
+                              >
+                                {issueBusy === x.entry.num && <Loader2 className="size-3 animate-spin" />}
+                                {t("followups.batch.check.markReplied")}
+                              </button>
+                            </div>
+                          </div>
+                          <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
                         </div>
-                        <div className="mt-0.5 text-[11px] text-faint">{t(x.reasonKey)}</div>
-                      </div>
-                      <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
-                    </div>
-                  ))}
-                  {excludedCount === 0 && buckets.issues.length === 0 && (
-                    <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-faint">
-                      {t("followups.batch.check.failedDesc")}
-                    </div>
+                      ))}
+                    </>
+                  )}
+                  {issueDoneList.length > 0 && (
+                    <p className="text-[11px] text-faint">
+                      {t("followups.batch.check.issuesHandledLine", {
+                        n: issueDoneList.length,
+                        items: issueDoneList
+                          .map(
+                            (m) =>
+                              `${m.company} · ${t(
+                                m.kind === "replied"
+                                  ? "followups.batch.check.markReplied"
+                                  : "followups.batch.check.markUnfollowed",
+                              )}`,
+                          )
+                          .join(", "),
+                      })}
+                    </p>
                   )}
                 </div>
               )}
             </div>
 
             {applyError && <p className="mt-2 text-xs text-red-500">{applyError}</p>}
+            {issueError && <p className="mt-2 text-xs text-red-500">{issueError}</p>}
 
             <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
               {activeTab === "unrecorded" ? (

@@ -245,6 +245,34 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   assert.match(dlg, /hide-scrollbar/);
 });
 
+test("不支持 / 失败页签：逐条列出（含 51job），聊天看过回来可手动标记未跟进 / 已回复", () => {
+  const dlg = webSrc("components/followups/batch-check-dialog.tsx");
+  // 51job 不再只按平台汇总成一张卡，进逐行 issues，给聊天入口和手动标记
+  assert.match(dlg, /kind: platform === "51job" \? "unsupported" : "failed"/);
+  assert.doesNotMatch(dlg, /excludedCount > 0 && \(/);
+  assert.match(dlg, /markIssue = async \(item: IssueItem, kind: "unfollowed" \| "replied"\)/);
+  // 未跟进：不动数据，只从本次结果划掉
+  assert.match(dlg, /onClick=\{\(\) => markIssue\(x, "unfollowed"\)\}/);
+  assert.match(dlg, /setIssueMarks\(\(prev\) => \(\{ \.\.\.prev, \[num\]: \{ kind, company: item\.entry\.company \} \}\)\)/);
+  assert.match(dlg, /followups\.batch\.check\.markedUnfollowedToast/);
+  // 已回复：调 /api/status 改 Responded，并通知父级刷新
+  assert.match(dlg, /onClick=\{\(\) => void markIssue\(x, "replied"\)\}/);
+  assert.match(dlg, /status: "Responded", note: CHAT_REPLIED_STATUS_NOTE/);
+  assert.match(dlg, /followups\.batch\.check\.respondedToast", \{ n: 1 \}/);
+  // 文案键齐备（en/zh 一一对应由下面的文案测试兜底）
+  for (const key of [
+    "issuesHint",
+    "issuesEmpty",
+    "issuesAllHandled",
+    "issuesHandledLine",
+    "issueTagUnsupported",
+    "markUnfollowed",
+    "markReplied",
+  ]) {
+    assert.match(dlg, new RegExp(`followups\\.batch\\.check\\.${key}`), `缺少文案键 ${key}`);
+  }
+});
+
 test("批量自动跟进弹窗接线：探测 HR 身份 → followup-send 逐条发 → 回填记录 / 放弃写 Discarded", () => {
   const dlg = webSrc("components/followups/batch-auto-dialog.tsx");
   assert.match(dlg, /type: "followup-hr-probe"/);
