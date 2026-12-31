@@ -76,6 +76,8 @@ export function BatchCheckDialog({
   const [selReplied, setSelReplied] = useState<Set<number>>(new Set());
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
+  // 已处理完的行（补录 / 改已回复成功）：从列表里移除，但窗口留着继续处理其它结果
+  const [handled, setHandled] = useState<Set<number>>(new Set());
   const stoppedRef = useRef(false);
 
   const checkRows = useMemo<CheckRow[]>(
@@ -152,6 +154,7 @@ export function BatchCheckDialog({
     const none: CadenceEntry[] = [];
     const issues: IssueItem[] = [];
     for (const c of classified) {
+      if (handled.has(c.num)) continue;
       const row = byNum.get(c.num);
       if (!row) continue;
       const platform = row.platform;
@@ -174,7 +177,7 @@ export function BatchCheckDialog({
       }
     }
     return { unrec, replied, none, issues };
-  }, [classified, checkRows, platformErrors]);
+  }, [classified, checkRows, platformErrors, handled]);
 
   // 结果出来时默认全选（与原型一致：未记录 / 已回复 的发现默认都勾上）
   useEffect(() => {
@@ -199,12 +202,49 @@ export function BatchCheckDialog({
     onToast(t("followups.batch.check.stopped"));
   };
 
+  // 处理完一批后：窗口不关；成功的行移出列表、提示条报数；只剩没有待处理项时才自动关闭
+  const finishApplied = (kind: "unrec" | "replied", doneNums: number[], failed: boolean) => {
+    if (doneNums.length) {
+      const nextHandled = new Set(handled);
+      for (const n of doneNums) nextHandled.add(n);
+      setHandled(nextHandled);
+      if (kind === "unrec") {
+        setSelUnrec((prev) => {
+          const next = new Set(prev);
+          for (const n of doneNums) next.delete(n);
+          return next;
+        });
+      } else {
+        setSelReplied((prev) => {
+          const next = new Set(prev);
+          for (const n of doneNums) next.delete(n);
+          return next;
+        });
+      }
+      onToast(
+        kind === "unrec"
+          ? t("followups.batch.check.backfilledToast", { n: doneNums.length })
+          : t("followups.batch.check.respondedToast", { n: doneNums.length }),
+      );
+      const remainingUnrec = buckets.unrec.filter((x) => !nextHandled.has(x.entry.num)).length;
+      const remainingReplied = buckets.replied.filter((x) => !nextHandled.has(x.entry.num)).length;
+      if (!failed && remainingUnrec + remainingReplied === 0) {
+        onClose();
+        return;
+      }
+      // 当前页签清空了就切到另一类待处理项
+      if (kind === "unrec" && remainingUnrec === 0 && remainingReplied > 0) setActiveTab("replied");
+      if (kind === "replied" && remainingReplied === 0 && remainingUnrec > 0) setActiveTab("unrecorded");
+    }
+    if (failed) setApplyError(t("followups.batch.check.applyError"));
+  };
+
   const applyBackfill = async () => {
     const picked = buckets.unrec.filter((x) => selUnrec.has(x.entry.num));
     if (!picked.length || applying) return;
     setApplying(true);
     setApplyError(null);
-    let ok = 0;
+    const doneNums: number[] = [];
     let failed = false;
     for (const item of picked) {
       try {
@@ -221,7 +261,7 @@ export function BatchCheckDialog({
             notes: buildBackfillNotes(item.text),
           }),
         });
-        if (res.ok) ok += 1;
+        if (res.ok) doneNums.push(item.entry.num);
         else failed = true;
       } catch {
         failed = true;
@@ -229,12 +269,7 @@ export function BatchCheckDialog({
     }
     setApplying(false);
     onChanged();
-    if (failed) {
-      setApplyError(t("followups.batch.check.applyError"));
-      return;
-    }
-    onToast(t("followups.batch.check.backfilledToast", { n: ok }));
-    onClose();
+    finishApplied("unrec", doneNums, failed);
   };
 
   const applyResponded = async () => {
@@ -242,7 +277,7 @@ export function BatchCheckDialog({
     if (!picked.length || applying) return;
     setApplying(true);
     setApplyError(null);
-    let ok = 0;
+    const doneNums: number[] = [];
     let failed = false;
     for (const item of picked) {
       try {
@@ -251,7 +286,7 @@ export function BatchCheckDialog({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ n: String(item.entry.num), status: "Responded", note: CHAT_REPLIED_STATUS_NOTE }),
         });
-        if (res.ok) ok += 1;
+        if (res.ok) doneNums.push(item.entry.num);
         else failed = true;
       } catch {
         failed = true;
@@ -259,12 +294,7 @@ export function BatchCheckDialog({
     }
     setApplying(false);
     onChanged();
-    if (failed) {
-      setApplyError(t("followups.batch.check.applyError"));
-      return;
-    }
-    onToast(t("followups.batch.check.respondedToast", { n: ok }));
-    onClose();
+    finishApplied("replied", doneNums, failed);
   };
 
   const platformBadge = (platform: string) => <PlatformTag platform={platform} />;
@@ -391,7 +421,11 @@ export function BatchCheckDialog({
             <div className="mt-3">
               {activeTab === "unrecorded" &&
                 (buckets.unrec.length === 0 ? (
-                  <Empty>{t("followups.batch.check.unrecordedEmpty")}</Empty>
+                  <Empty>
+                    {handled.size
+                      ? t("followups.batch.check.allHandled")
+                      : t("followups.batch.check.unrecordedEmpty")}
+                  </Empty>
                 ) : (
                   <>
                     <p className="text-[11px] leading-relaxed text-faint">{t("followups.batch.check.unrecordedHint")}</p>
@@ -436,7 +470,11 @@ export function BatchCheckDialog({
 
               {activeTab === "replied" &&
                 (buckets.replied.length === 0 ? (
-                  <Empty>{t("followups.batch.check.repliedEmpty")}</Empty>
+                  <Empty>
+                    {handled.size
+                      ? t("followups.batch.check.allHandled")
+                      : t("followups.batch.check.repliedEmpty")}
+                  </Empty>
                 ) : (
                   <>
                     <p className="text-[11px] leading-relaxed text-faint">{t("followups.batch.check.repliedHint")}</p>

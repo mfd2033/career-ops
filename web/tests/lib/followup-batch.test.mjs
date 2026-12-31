@@ -228,6 +228,11 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   assert.match(dlg, /classifyChatCheck\(/);
   assert.match(dlg, /buildBackfillNotes\(/);
   assert.match(dlg, /CHAT_REPLIED_STATUS_NOTE/);
+  // 处理完一批（补录 / 改已回复）不立刻关窗：成功的行移出列表继续处理其它结果，只剩没有待处理项才自动关
+  assert.match(dlg, /const finishApplied = \(kind: "unrec" \| "replied", doneNums: number\[\], failed: boolean\) => \{/);
+  assert.match(dlg, /if \(!failed && remainingUnrec \+ remainingReplied === 0\) \{\s*onClose\(\);/);
+  assert.match(dlg, /setHandled\(nextHandled\)/);
+  assert.match(dlg, /followups\.batch\.check\.allHandled/);
   // 检查结果每条可跳转到对应聊天窗口核对（复用既有 ChatJumpButton）
   assert.match(dlg, /import \{ ChatJumpButton \} from "@\/components\/followups\/chat-jump-button"/);
   assert.match(dlg, /<ChatJumpButton entry=\{x\.entry\} variant="row" onNotify=\{onToast\} \/>/);
