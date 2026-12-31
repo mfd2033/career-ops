@@ -299,12 +299,19 @@ test("core.js：列表卡 / 聊天条 / 消息列表 / 详情浮窗都接入单�
   assert.match(core, /reserve-right\{margin-right:22px;\}/);
 });
 
-test("智联右栏：评估本职位改成主按钮 + ▾ 分段，接入同一单选菜单并透传模型 / 账号", () => {
+test("智联右栏：评估本职位 / 快评按钮已下线，ensureRightPaneButton 只做旧按钮清理", () => {
   const z = flat(ZHAOPIN);
+  // 旧按钮 id（含分段容器 / ▾ 菜单）保留用于清理升级前残留在 DOM 的按钮。
+  assert.match(z, /LIST_EVAL_BTN_ID = "career-ext-list-eval-btn"/);
+  assert.match(z, /LIST_QUICK_BTN_ID = "career-ext-list-quick-btn"/);
   assert.match(z, /LIST_EVAL_TOGGLE_ID = "career-ext-list-eval-menu-btn"/);
   assert.match(z, /LIST_EVAL_SPLIT_ID = "career-ext-list-eval-split"/);
-  assert.match(z, /C\.openEvalMenu\(toggle, \(choice\) => runPaneEval\(choice\)\)/);
-  assert.match(z, /Object\.assign\(extra, C\.choiceFields\(choice\)\)/);
+  // 不再注入按钮：无创建按钮 / 无右栏评估派发 / 无分段菜单接线。
+  assert.doesNotMatch(z, /C\.makeButton\(/);
+  assert.doesNotMatch(z, /runPaneEval/);
+  assert.doesNotMatch(z, /PANE_EVAL_BTN_CSS/);
+  assert.doesNotMatch(z, /openEvalMenu\(toggle/);
+  assert.match(z, /function ensureRightPaneButton\(\) \{ .*?\.remove\(\); .*? \} \}/);
 });
 
 test("popup：评估选中职位改为批量菜单（多选工具 + 模型 + 账号）并携带 engines", () => {

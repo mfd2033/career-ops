@@ -4,8 +4,9 @@
 //   • isDetailPath —— /jobdetail/{id}.htm 识别、列表/其他路径排除；
 //   • site 对象契约形状 —— hostMatch、选择器非空、extraTrackingParams 全量
 //     (refcode/srccode/preactionid)、evaluateInlineJd 声明、右栏能力声明
-//     (智联是有右栏面板的两栏站,与猎聘相反,ids/ensureRightPaneButton/
-//     extractListPaneJd/currentActiveUrl 都提供);
+//     (智联是有右栏面板的两栏站,与猎聘相反,ids/extractListPaneJd/
+//     currentActiveUrl 都提供;ensureRightPaneButton 保留但只做旧按钮清理,
+//     右栏注入按钮已于 2026-12-31 下线);
 // DOM 依赖的提取/取 URL 函数（extractDetailJd / extractPosterName /
 // extractListPaneJd / cardUrl / currentActiveUrl）在真实浏览器手工验证
 // (已随智联功能验证通过),node 无 jsdom 不重复测 —— 与 site-liepin 测试同口径。
@@ -70,9 +71,10 @@ test("ZHAOPIN_SITE: cardSelector covers all three page skeletons (search / colle
   assert.equal(typeof ZHAOPIN_SITE.fetchCardJd, "function");
 });
 
-test("ZHAOPIN_SITE: right-pane capabilities ARE declared (two-pane board, like BOSS / unlike LIEpIN)", () => {
-  // 智联搜索页是"左列表+右描述面板"两栏布局 → 提供 BOSS 式右栏能力。core 以
-  // typeof 守卫,声明即用;这与猎聘(无右栏,全部缺失)形成对比,契约测试锁死。
+test("ZHAOPIN_SITE: right-pane capabilities ARE declared (cleanup-only ensureRightPaneButton)", () => {
+  // 智联搜索页是"左列表+右描述面板"两栏布局,与猎聘(无右栏,全部缺失)形成对比。
+  // 右栏注入按钮已下线:ensureRightPaneButton 仅保留作旧按钮清理,ids 供 core
+  // 完成回调按 id 探测(元素不存在即跳过),extractListPaneJd/currentActiveUrl 仍导出。
   assert.equal(typeof ZHAOPIN_SITE.ids, "object");
   assert.equal(typeof ZHAOPIN_SITE.ensureRightPaneButton, "function");
   assert.equal(typeof ZHAOPIN_SITE.extractListPaneJd, "function");

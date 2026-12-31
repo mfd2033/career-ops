@@ -1,4 +1,4 @@
-// 智联招聘 site 适配 — 选择器 / JD 提取 / positionList 职位 URL / 右栏面板按钮。
+// 智联招聘 site 适配 — 选择器 / JD 提取 / positionList 职位 URL / 右栏旧按钮清理。
 //
 // 站点无关逻辑（徽章、详情页按钮、消息、observer、diag）在 core.js；
 // 本文件只含智联专属事实，末尾把适配对象交给 core 启动。
@@ -6,7 +6,9 @@
 //
 // 与 BOSS/猎聘的关键差异：
 //   • 搜索页 = 左列表 + 右描述面板（两栏，同 BOSS，非猎聘"仅徽章"）→ 提供
-//     ensureRightPaneButton / extractListPaneJd / currentActiveUrl，右栏快评可行；
+//     ensureRightPaneButton / extractListPaneJd / currentActiveUrl；右栏注入按钮
+//     （评估本职位/快评）已下线（同 BOSS 2026-11-10 口径，2026-12-31），
+//     ensureRightPaneButton 只做旧按钮清理，列表评估/快评走每卡操作区；
 //   • 搜索卡片 DIV.job-card 内【无职位 <a>】（唯一 <a> 指向公司详情）→ 职位 URL
 //     无法从卡片 DOM 取得，必须用 window.__INITIAL_STATE__.positionList 的
 //     positionUrl 按卡片 index 映射；positionList 只在主世界可见，扩展侧靠
@@ -26,7 +28,7 @@
   "use strict";
 
   // 惰性引用 core:前导声明避免 node 测试(无 window)加载即崩;浏览器分支 init
-  // 前赋值,ensureRightPaneButton(仅浏览器路径调用)用时必已就位。
+  // 前赋值,页面注入与站点钩子(仅浏览器路径调用)用时必已就位。
   let C = null;
 
   // 搜索页列表卡片。SPA 渲染，卡片是 DIV.job-card（BEM 块），active 为
@@ -419,8 +421,9 @@
   }
 
   /**
-   * 从搜索页右栏面板（.job-detail-panel 含当前选中职位描述全文）提取 JD 文本，
-   * 供「快评」用。回退到 active 卡片标题。返回 {title,text}。
+   * 从搜索页右栏面板（.job-detail-panel 含当前选中职位描述全文）提取 JD 文本。
+   * 右栏按钮下线后核心流程不再调用（保留导出以兼容诊断/测试脚本）；回退到
+   * active 卡片标题。返回 {title,text}。
    */
   function extractListPaneJd() {
     const panel = document.querySelector(".job-detail-panel");
@@ -595,193 +598,23 @@
     return t.slice(0, 40);
   }
 
-  // 列表右栏「评估本职位」+「快评」按钮 — 锚到搜索页右栏 .job-detail-panel。
-  // 智联右栏无 BOSS 的 .job-detail-op 操作栏，故按钮以 absolute 定位到面板
-  // 顶部右侧，随面板重渲染跟着走（面板每次换选会重建，ensureRightPaneButton
-  // 由 core 的 applyAllInjections / observer 反复调用，重插同 id 时跳过）。
+  // 列表右栏的「评估本职位」「快评」按钮已下线（用户决策 2026-12-31，同 BOSS
+  // 2026-11-10 口径）：每卡操作区与详情页的评估入口保留。ids 仍导出（core.js 的
+  // 完成回调会按 id 探测 DOM，元素不存在即安全跳过）；ensureRightPaneButton
+  // 保留但只做旧按钮清理，避免升级前已注入 DOM 的按钮残留。
   const LIST_EVAL_BTN_ID = "career-ext-list-eval-btn";
   const LIST_QUICK_BTN_ID = "career-ext-list-quick-btn";
   const LIST_EVAL_TOGGLE_ID = "career-ext-list-eval-menu-btn";
   const LIST_EVAL_SPLIT_ID = "career-ext-list-eval-split";
 
-  // 横向布局不写死在 CSS：位置由 positionPaneButtons 依据面板/摘要锚计算，
-  // 两按钮同一行靠右排（修 bug2 重叠）并避开面板右侧官方 收藏/分享/举报 与 投递 按钮（修 bug3 遮盖）。
-  const BUTTON_CSS =
-    "padding:6px 12px;border:none;border-radius:6px;cursor:pointer;" +
-    "background:#00c68d;color:#fff;font-size:13px;font-weight:600;" +
-    "font-family:system-ui,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.2);";
-  const QUICK_BUTTON_CSS = BUTTON_CSS.replace("background:#00c68d", "background:#7c5cff");
-  const PANE_EVAL_BTN_CSS =
-    "padding:6px 12px;border:none;border-radius:0;cursor:pointer;" +
-    "background:#00c68d;color:#fff;font-size:13px;font-weight:600;" +
-    "font-family:system-ui,sans-serif;height:100%;";
-  const PANE_EVAL_TOGGLE_CSS =
-    "width:26px;padding:0;border:none;border-left:1px solid rgba(0,0,0,.16);border-radius:0;cursor:pointer;" +
-    "background:#00b17e;color:#fff;display:inline-flex;align-items:center;justify-content:center;" +
-    "font-family:system-ui,sans-serif;height:100%;";
-  const PANE_CHEVRON_SVG =
-    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
-
+  // 右栏按钮不再注入（用户决策 2026-12-31，见上方 ids 注释）。core.js 的
+  // observer / applyAllInjections 以 typeof 守卫调用它，这里只负责清掉升级前
+  // 已注入 DOM 的旧按钮（含分段按钮容器与 ▾ 菜单按钮）。
   function ensureRightPaneButton() {
-    const cleanup = () => {
-      for (const id of [LIST_EVAL_SPLIT_ID, LIST_EVAL_BTN_ID, LIST_EVAL_TOGGLE_ID, LIST_QUICK_BTN_ID]) {
-        const el = document.getElementById(id);
-        if (el) el.remove();
-      }
-    };
-    if (isDetailPath(location.pathname)) {
-      cleanup();
-      return;
+    for (const id of [LIST_EVAL_SPLIT_ID, LIST_EVAL_BTN_ID, LIST_EVAL_TOGGLE_ID, LIST_QUICK_BTN_ID]) {
+      const stale = document.getElementById(id);
+      if (stale) stale.remove();
     }
-    const panel = document.querySelector(".job-detail-panel");
-    if (!panel) return; // 面板未渲染 — observer 会重试
-    // 同排布局：两按钮同一行、右缘对齐，位于摘要段(含 立即投递/收藏/分享/举报)横线之下，避开官方按钮。
-    const positionPaneButtons = (split, qbtn) => {
-      const pr = panel.getBoundingClientRect();
-      let topPx = 8;
-      // 横线锚 = 摘要段(含 立即投递/收藏/分享/举报 .job-detail-summary…)的底边框；
-      // 按钮放该横线之下(边框下 10px)。摘要段取不到时回退 apply 按钮所在容器。
-      let anchor = panel.querySelector(
-        '.job-detail-summary, section[class*="job-detail-summary"], section[class*="summary"]',
-      );
-      if (!anchor) {
-        const ap = panel.querySelector('button[class*="apply"], a[class*="apply"], [class*="__apply"]');
-        anchor = ap ? ap.closest("section,div") : null;
-      }
-      if (anchor) topPx = anchor.getBoundingClientRect().bottom - pr.top + 10;
-      const pos = getComputedStyle(panel).position;
-      if (pos === "static" || pos === "" || pos === "sticky") panel.style.position = "relative";
-      split.style.position = "absolute";
-      split.style.right = "8px";
-      split.style.top = topPx + "px";
-      if (qbtn) {
-        const w = split.offsetWidth || 120;
-        qbtn.style.position = "absolute";
-        qbtn.style.right = 8 + w + 6 + "px";
-        qbtn.style.top = topPx + "px";
-      }
-    };
-
-    // 创建/取回按钮：已存在时返回既有元素，不重复创建。listener 绑定与创建
-    // 解耦，统一走 bindOnce —— 只有全新实例才绑定，既有实例直接跳过。
-    const make = (id, text, q) => {
-      const existing = document.getElementById(id);
-      if (existing) return existing;
-      const b = C.makeButton({ id, text, css: q ? QUICK_BUTTON_CSS : BUTTON_CSS });
-      panel.appendChild(b);
-      return b;
-    };
-    // 一次性绑定 click：同一按钮实例只绑一次监听器。防止 observer / applyAllInjections
-    // 反复调用 ensureRightPaneButton 时，对已存在于 DOM 的按钮叠加监听器 —— 否则
-    // 一次点击触发多个 handler、对同一职位派发多次评估（报告号 226→243 持续
-    // 增长即此缺陷）。面板若重建销毁旧按钮，新按钮无 dataset.extBound 标记，
-    // 会重新绑定，覆盖重建场景。
-    const bindOnce = (btn, tag, handler) => {
-      if (btn.dataset.extBound) return;
-      btn.dataset.extBound = tag;
-      btn.addEventListener("click", handler);
-    };
-
-    // 评估本职位 = 分段按钮（主按钮 + ▾ 菜单）：菜单与列表卡 / 详情浮窗共用同一张单选菜单。
-    let split = document.getElementById(LIST_EVAL_SPLIT_ID);
-    if (!split) {
-      // 清理旧版本留下的裸按钮，避免并排出现两个「评估本职位」。
-      for (const id of [LIST_EVAL_BTN_ID, LIST_EVAL_TOGGLE_ID]) {
-        const stale = document.getElementById(id);
-        if (stale) stale.remove();
-      }
-      split = document.createElement("span");
-      split.id = LIST_EVAL_SPLIT_ID;
-      split.style.cssText =
-        "position:absolute;z-index:50;display:inline-flex;align-items:stretch;" +
-        "border-radius:6px;overflow:hidden;box-shadow:0 2px 6px rgba(0,0,0,.2);";
-      const b = C.makeButton({ id: LIST_EVAL_BTN_ID, text: "评估本职位", css: PANE_EVAL_BTN_CSS });
-      b.dataset.careerAction = "list-eval";
-      const tg = C.makeButton({ id: LIST_EVAL_TOGGLE_ID, text: "", css: PANE_EVAL_TOGGLE_CSS });
-      tg.type = "button";
-      tg.dataset.careerAction = "list-eval-menu";
-      tg.title = "选择本次评估用的 AI 工具";
-      tg.setAttribute("aria-label", "选择本次评估用的 AI 工具");
-      tg.setAttribute("aria-haspopup", "menu");
-      tg.innerHTML = PANE_CHEVRON_SVG;
-      split.appendChild(b);
-      split.appendChild(tg);
-      panel.appendChild(split);
-    }
-    const btn = split.querySelector(`#${LIST_EVAL_BTN_ID}`);
-    const toggle = split.querySelector(`#${LIST_EVAL_TOGGLE_ID}`);
-
-    const runPaneEval = async (choice) => {
-      const el = document.getElementById(LIST_EVAL_BTN_ID);
-      const tg = document.getElementById(LIST_EVAL_TOGGLE_ID);
-      if (!el || el.disabled) return;
-      // 右栏通常直接给 jobdetail 锚；推荐/搜索页偶发只有卡片时，经缓存补齐再取。
-      const active = document.querySelector("div.job-card--active") || document.querySelector(CARD_SELECTOR);
-      const url = currentActiveUrl() || (active ? await ensureCardUrl(active) : null);
-      if (!url) {
-        C.toast("未选中职位，请先在左侧点击一个职位", true);
-        return;
-      }
-      el.disabled = true;
-      if (tg) tg.disabled = true;
-      el.textContent = "评估中...";
-      const { title, text } = extractListPaneJd();
-      const extra = {};
-      if (text) {
-        extra.jdText = [title, text].filter(Boolean).join("\n").trim().slice(0, 12000);
-        extra.company = extractPosterName();
-      }
-      Object.assign(extra, C.choiceFields(choice));
-      C.beginEval(url);
-      C.sendSingleEvaluate(url, (err) => {
-        el.disabled = false;
-        if (document.getElementById(LIST_EVAL_TOGGLE_ID)) document.getElementById(LIST_EVAL_TOGGLE_ID).disabled = false;
-        el.textContent = "评估本职位";
-        C.endEval();
-        C.toast(err, true);
-      }, extra);
-    };
-    if (btn) {
-      bindOnce(btn, "eval", async () => {
-        await runPaneEval(null);
-      });
-    }
-    if (toggle) {
-      bindOnce(toggle, "eval-menu", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (toggle.disabled) return;
-        C.openEvalMenu(toggle, (choice) => runPaneEval(choice));
-      });
-    }
-    const qbtn = make(LIST_QUICK_BTN_ID, "快评", true);
-    if (qbtn) {
-      bindOnce(qbtn, "quick", async () => {
-        if (C.isQuickEvaluating() || qbtn.disabled) return;
-        const active = document.querySelector("div.job-card--active") || document.querySelector(CARD_SELECTOR);
-        const url = currentActiveUrl() || (active ? await ensureCardUrl(active) : null);
-        if (!url) {
-          C.toast("未选中职位，请先在左侧点击一个职位", true);
-          return;
-        }
-        const { title, text } = extractListPaneJd();
-        if (!text) {
-          C.toast("快评：未能提取职位描述文本", true);
-          return;
-        }
-        C.setQuickEvaluating(true);
-        qbtn.disabled = true;
-        qbtn.textContent = "快评中...";
-        C.sendQuickEval({ url, title, text, poster: extractPosterName() }, (err) => {
-          C.setQuickEvaluating(false);
-          qbtn.disabled = false;
-          qbtn.textContent = "快评";
-          C.showQuickError(err);
-        });
-      });
-    }
-    // 面板每次重建/换选都重排（top/left 计算幂等，重复执行安全）。
-    if (split && qbtn) positionPaneButtons(split, qbtn);
   }
 
   // ---- 每卡操作区（快评 / 评估 + 状态胶囊）--------------------------------
