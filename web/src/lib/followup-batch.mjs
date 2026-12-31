@@ -266,6 +266,39 @@ export function classifyChatCheck(rows, sessions) {
   });
 }
 
+/** 还没发出任何一条时的单条发送耗时估计（秒）；发过之后改用实测平均值。 */
+export const DEFAULT_SEND_SECONDS = 10;
+
+/**
+ * 批量自动跟进剩余耗时估计（秒）：
+ * 剩余条目（发送中 + 排队中）各按平均发送耗时估算，相邻两条之间插入
+ * 按配置区间均值 (min + max) / 2 估算的等待；最后一条后面没有等待。
+ */
+export function estimateBatchRemainingSeconds({
+  remaining,
+  sendAvgSeconds,
+  intervalMinSeconds,
+  intervalMaxSeconds,
+} = {}) {
+  const count = Math.floor(Number(remaining));
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  const send = Number(sendAvgSeconds);
+  const avgSend = Number.isFinite(send) && send > 0 ? send : DEFAULT_SEND_SECONDS;
+  const minRaw = Number(intervalMinSeconds);
+  const maxRaw = Number(intervalMaxSeconds);
+  const min = Number.isFinite(minRaw) && minRaw > 0 ? minRaw : 0;
+  const max = Number.isFinite(maxRaw) && maxRaw > min ? maxRaw : min;
+  const avgWait = (min + max) / 2;
+  return Math.max(1, Math.ceil(count * avgSend + (count - 1) * avgWait));
+}
+
+/** 预计结束时刻的本地时钟文本 HH:MM（24 小时制）。 */
+export function formatEtaClock(epochMs) {
+  const d = new Date(epochMs);
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 /** 聊天记录补录时写给 data/follow-ups.md 的备注（带来源前缀，便于识别与事后撤回）。 */
 export function buildBackfillNotes(text) {
   const cleaned = String(text == null ? "" : text).replace(/\s+/g, " ").trim();

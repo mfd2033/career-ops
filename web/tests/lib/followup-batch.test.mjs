@@ -12,6 +12,9 @@ import {
   buildBatchPlan,
   buildSameHrDiscardNote,
   classifyChatCheck,
+  DEFAULT_SEND_SECONDS,
+  estimateBatchRemainingSeconds,
+  formatEtaClock,
   groupByHr,
   initCheckProgress,
   isSystemNoticeText,
@@ -462,4 +465,51 @@ test("文案：followups.batch.* 键在 en 与 zh 两块一一对应", () => {
   const missingEn = [...zhKeys].filter((k) => !enKeys.has(k));
   assert.deepEqual(missingZh, [], `zh 缺键: ${missingZh.join(", ")}`);
   assert.deepEqual(missingEn, [], `en 缺键: ${missingEn.join(", ")}`);
+});
+
+test("预计剩余时间：每条平均发送耗时 + 剩余条目之间的平均间隔，最后一条后不算等待", () => {
+  // 1 条：只有发送耗时，没有间隔
+  assert.equal(estimateBatchRemainingSeconds({ remaining: 1, sendAvgSeconds: 8, intervalMinSeconds: 30, intervalMaxSeconds: 60 }), 8);
+  // 3 条：3×8 + 2×45 = 114
+  assert.equal(
+    estimateBatchRemainingSeconds({ remaining: 3, sendAvgSeconds: 8, intervalMinSeconds: 30, intervalMaxSeconds: 60 }),
+    114,
+  );
+  // 没实测发送耗时时用默认值
+  assert.equal(
+    estimateBatchRemainingSeconds({ remaining: 2, intervalMinSeconds: 30, intervalMaxSeconds: 60 }),
+    DEFAULT_SEND_SECONDS + (DEFAULT_SEND_SECONDS + 45),
+  );
+  // 脏输入不报错：没有剩余返回 0；间隔缺失按 0 算
+  assert.equal(estimateBatchRemainingSeconds({ remaining: 0 }), 0);
+  assert.equal(estimateBatchRemainingSeconds({ remaining: -2, sendAvgSeconds: 8 }), 0);
+  assert.equal(estimateBatchRemainingSeconds({ remaining: 2, sendAvgSeconds: 8 }), 16);
+  assert.equal(estimateBatchRemainingSeconds(), 0);
+});
+
+test("预计结束时刻：本地时钟 HH:MM 补零", () => {
+  const at = new Date(2026, 11, 31, 9, 5, 30).getTime();
+  assert.equal(formatEtaClock(at), "09:05");
+  const late = new Date(2026, 11, 31, 14, 32, 0).getTime();
+  assert.equal(formatEtaClock(late), "14:32");
+});
+
+test("批量自动跟进进度窗：显示预计结束时间与预计还需，运行中每秒刷新、暂停时改文案", () => {
+  const dlg = webSrc("components/followups/batch-auto-dialog.tsx");
+  assert.match(dlg, /estimateBatchRemainingSeconds/);
+  assert.match(dlg, /formatEtaClock\(Date\.now\(\) \+ etaSeconds \* 1000\)/);
+  assert.match(dlg, /run\.sendDurations\.push\(/);
+  assert.match(dlg, /followups\.batch\.progress\.etaEnd/);
+  assert.match(dlg, /followups\.batch\.progress\.etaRemaining/);
+  assert.match(dlg, /followups\.batch\.progress\.etaPaused/);
+  assert.match(dlg, /!current\.finished && !current\.paused/);
+  assert.match(dlg, /setInterval\([\s\S]{0,220}1000\)/);
+
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  const zhAt = cluster.indexOf("export const zh: Dict = {");
+  assert.ok(zhAt > 0, "找不到 zh 块");
+  for (const key of ["etaEnd", "etaRemaining", "etaPaused"]) {
+    assert.ok(cluster.slice(0, zhAt).includes(`"followups.batch.progress.${key}"`), `en 缺 ${key}`);
+    assert.ok(cluster.slice(zhAt).includes(`"followups.batch.progress.${key}"`), `zh 缺 ${key}`);
+  }
 });

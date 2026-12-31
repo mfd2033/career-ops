@@ -11,6 +11,8 @@ import {
   BATCH_FOLLOWUP_DEFAULTS,
   buildBatchPlan,
   buildSameHrDiscardNote,
+  estimateBatchRemainingSeconds,
+  formatEtaClock,
   groupByHr,
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
@@ -86,6 +88,8 @@ type RunState = {
   items: ProgressItem[];
   discarded: PlanDiscard[];
   skipped: { row: UiRow; reasonText: string }[];
+  /** 已完成发送的实测耗时（秒），用于预计剩余时间；没发过时按默认值估算。 */
+  sendDurations: number[];
   paused: boolean;
   stopped: boolean;
   finished: boolean;
@@ -280,6 +284,7 @@ export function BatchAutoDialog({
       items: plan.sendable.map((row) => ({ row, status: "queued" as const })),
       discarded: [],
       skipped: plan.skipped.map((s) => ({ row: s.row, reasonText: skipReasonText(s) })),
+      sendDurations: [],
       paused: false,
       stopped: false,
       finished: false,
@@ -317,11 +322,13 @@ export function BatchAutoDialog({
       force();
 
       let res: Record<string, unknown>;
+      const sendStartedAt = Date.now();
       try {
         res = await extRequest({ type: "followup-send", url: item.row.url, text: item.row.message }, SEND_TIMEOUT_MS);
       } catch {
         res = { ok: false, error: "ext-bridge-timeout" };
       }
+      run.sendDurations.push((Date.now() - sendStartedAt) / 1000);
       const status = typeof res.status === "string" ? res.status : "";
       const sent = res.ok === true && status === "sent";
       const uncertain = status === "uncertain";
@@ -407,6 +414,16 @@ export function BatchAutoDialog({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, sendingLocked]);
+
+  // 运行中每秒刷新一次：进度窗的「预计 X 结束 / 预计还需」随当前时间走，不至于停在上一张卡片完成时。
+  useEffect(() => {
+    if (phase !== "sending") return;
+    const id = window.setInterval(() => {
+      const current = runRef.current;
+      if (current && !current.finished && !current.paused) force();
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [phase]);
 
   const backdropClose = () => {
     if (!sendingLocked) onClose();
@@ -652,6 +669,31 @@ export function BatchAutoDialog({
   const pct = total ? Math.round((done / total) * 100) : 0;
   const discardedCount = run.discarded.length;
   const skippedCount = run.skipped.length;
+  const remaining = counts.sending + counts.queued;
+  const avgSendSeconds = run.sendDurations.length
+    ? run.sendDurations.reduce((sum, v) => sum + v, 0) / run.sendDurations.length
+    : undefined;
+  const etaSeconds = remaining
+    ? estimateBatchRemainingSeconds({
+        remaining,
+        sendAvgSeconds: avgSendSeconds,
+        intervalMinSeconds: config.intervalMinSeconds,
+        intervalMaxSeconds: config.intervalMaxSeconds,
+      })
+    : 0;
+  const durationText = (totalSeconds: number) => {
+    const sec = Math.max(1, Math.round(totalSeconds));
+    if (sec < 60) return t("followups.batch.progress.durationSeconds", { s: sec });
+    if (sec < 3600) {
+      const minutes = Math.floor(sec / 60);
+      const seconds = sec % 60;
+      return seconds === 0
+        ? t("followups.batch.progress.durationMinutes", { m: minutes })
+        : t("followups.batch.progress.durationMinutesSeconds", { m: minutes, s: seconds });
+    }
+    const totalMinutes = Math.round(sec / 60);
+    return t("followups.batch.progress.durationHoursMinutes", { h: Math.floor(totalMinutes / 60), m: totalMinutes % 60 });
+  };
 
   const subParts = [
     t("followups.batch.progress.done", { done, total }),
@@ -709,6 +751,20 @@ export function BatchAutoDialog({
         <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
           <div className="h-full rounded-full bg-brand transition-[width] duration-200" style={{ width: `${pct}%` }} />
         </div>
+
+        {!run.finished && remaining > 0 && etaSeconds > 0 && (
+          <p className="mt-2 text-xs text-muted">
+            {run.paused ? (
+              t("followups.batch.progress.etaPaused", { duration: durationText(etaSeconds) })
+            ) : (
+              <>
+                {t("followups.batch.progress.etaEnd", { time: formatEtaClock(Date.now() + etaSeconds * 1000) })}
+                {" · "}
+                {t("followups.batch.progress.etaRemaining", { duration: durationText(etaSeconds) })}
+              </>
+            )}
+          </p>
+        )}
 
         <div className="mt-3 flex flex-col gap-1.5">
           {run.items.map((it) => (
