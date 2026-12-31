@@ -205,7 +205,7 @@ export type FollowupScriptsPayload = {
 };
 
 /** fail-closed：文件缺失 / 读失败 / 解析出零条 / 本行 entry 取不到 → available:false。
- *  最后一条最要紧——没有 entry 就没有 {投递日}{岗位名} 的值，只回一堆空模板等于
+ *  最后一条最要紧——没有 entry 就没有 {岗位名} 的值，只回一堆空模板等于
  *  给了个填不了的话术，不如让 UI 安静地说一句「暂不可用」。 */
 export async function readFollowupScripts(row: CadenceEntry | null): Promise<FollowupScriptsPayload> {
   // 「打开职位」的目标（ADR-0081）：复用 readApplicationUrl —— 报告头 `**URL:**` 的

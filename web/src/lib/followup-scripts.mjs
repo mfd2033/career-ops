@@ -29,9 +29,12 @@ export function splitApplies(raw) {
 /** 正文固定三行，顺序即渲染顺序；左栏标签与正文同 line-height 对齐。 */
 export const LINE_LABELS = ["事实", "意向", "下一步"];
 
-/** 自动占位符：话术里的键 → CadenceEntry 上的字段。取不到值就保留花括号。 */
+/**
+ * 自动占位符：话术里的键 → CadenceEntry 上的字段。取不到值就保留花括号。
+ * 投递日期不参与话术（2026-12-31 用户决定，自动与手动话术都不带），
+ * 旧模板里遗留的 `{投递日}` 按未知占位符原样保留并报缺值。
+ */
 export const AUTO_PLACEHOLDER_MAP = {
-  "{投递日}": "appliedDate",
   "{岗位名}": "role",
   "{编号}": "num",
   "{公司名}": "company",

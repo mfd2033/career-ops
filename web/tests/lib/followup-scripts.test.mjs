@@ -58,7 +58,7 @@ test("模板名唯一——重名会让 chips 与 aria 标识撞车", () => {
   assert.equal(new Set(names).size, names.length);
 });
 
-test("每条话术用的占位符都在白名单里：自动七个或手填三个", () => {
+test("每条话术用的占位符都在白名单里：自动六个或手填三个", () => {
   const allowed = new Set([...Object.keys(AUTO_PLACEHOLDER_MAP), ...MANUAL_PLACEHOLDERS]);
   for (const script of parseScripts(SHIPPED)) {
     for (const key of script.placeholders) {
@@ -173,11 +173,26 @@ const ROW = {
 
 test("自动占位符按 CadenceEntry 字段替换", () => {
   const { text, missing } = fillText(
-    "{投递日} / {岗位名} / {编号} / {公司名} / {天数} / {上次跟进日} / {跟进次数}",
+    "{岗位名} / {编号} / {公司名} / {天数} / {上次跟进日} / {跟进次数}",
     ROW,
   );
-  assert.equal(text, "10-02 / 高级后端工程师 / 137 / 云枢科技 / 14 / 10-12 / 2");
+  assert.equal(text, "高级后端工程师 / 137 / 云枢科技 / 14 / 10-12 / 2");
   assert.deepEqual(missing, []);
+});
+
+test("投递日期不再进话术：{投递日} 不自动填 appliedDate，原样保留并报缺值", () => {
+  const { text, missing } = fillText("我是{投递日}投递的", ROW);
+  assert.equal(text, "我是{投递日}投递的");
+  assert.deepEqual(missing, ["{投递日}"]);
+});
+
+test("随包话术正文里不出现投递日期占位符", () => {
+  for (const script of parseScripts(SHIPPED)) {
+    assert.ok(
+      !script.placeholders.includes("{投递日}"),
+      `${script.name} 仍含 {投递日}`,
+    );
+  }
 });
 
 // 回归：引擎的 followups[] 是按日期降序的，取「最近一条」不能依赖数组下标。
@@ -211,16 +226,16 @@ test("缺值清单去重（同一键出现三次只报一次）", () => {
 });
 
 test("row 为空（引擎不可用等）时不抛异常，全部保留", () => {
-  const { text, missing } = fillText("{投递日}", null);
-  assert.equal(text, "{投递日}");
-  assert.deepEqual(missing, ["{投递日}"]);
+  const { text, missing } = fillText("{岗位名}", null);
+  assert.equal(text, "{岗位名}");
+  assert.deepEqual(missing, ["{岗位名}"]);
 });
 
 test("fillScript 返回三行 + 合并后的缺值清单", () => {
   const script = parseScripts(SHIPPED).find((s) => s.name.includes("投递后无回应"));
   const filled = fillScript(script, ROW);
   assert.deepEqual(filled.lines.map((l) => l.label), LINE_LABELS);
-  assert.equal(filled.lines[0].text, "您好，我是10-02投递咱们「高级后端工程师」岗位的候选人，想跟进一下简历筛选的进度");
+  assert.equal(filled.lines[0].text, "您好，我投递了咱们「高级后端工程师」岗位，想跟进一下简历筛选的进度");
   assert.deepEqual(filled.missing, []);
 });
 
