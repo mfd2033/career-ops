@@ -239,8 +239,6 @@ function renderMenu() {
   if (state.status === "ready") {
     const data = state.data || {};
     const cur = data.current || {};
-    const accounts = Array.isArray(data.accounts) ? data.accounts : [];
-    const activeAccountId = data.activeAccountId || "default";
     const memory = EVAL_MENU ? EVAL_MENU.cleanMemory(data.evalMemory) : { models: {} };
     const split = EVAL_MENU
       ? EVAL_MENU.splitInstalledTools(data.clis, cur.cliId)
@@ -260,12 +258,46 @@ function renderMenu() {
       evalMenuEl.appendChild(foot);
       return;
     }
-    const accountLabel = (a) => {
+    const engineAccountsOf = (cliId) => {
+      const byCli = data.engineAccounts && typeof data.engineAccounts === "object" ? data.engineAccounts : null;
+      const entry = byCli && byCli[cliId] ? byCli[cliId] : null;
+      if (entry && Array.isArray(entry.accounts)) {
+        return {
+          accounts: entry.accounts,
+          activeAccountId: entry.activeAccountId || (cliId === "codearts" ? "env" : "default"),
+        };
+      }
+      if (cliId === "codebuddy") {
+        return {
+          accounts: Array.isArray(data.accounts) ? data.accounts : [],
+          activeAccountId: data.activeAccountId || "default",
+        };
+      }
+      return { accounts: [], activeAccountId: cliId === "codearts" ? "env" : "default" };
+    };
+    const accountLabel = (cliId, a) => {
+      if (cliId === "codearts") {
+        const base = a.isDefault ? "本机环境变量" : a.alias || a.id;
+        return a.userName ? `${base} · ${a.userName}` : base;
+      }
+      if (cliId === "qwenwork") {
+        const base = a.isDefault ? "默认账号" : a.alias || a.id;
+        const who = a.name || a.username || "";
+        return who ? `${base} · ${who}` : base;
+      }
       const base = a.isDefault ? "默认账号" : a.alias || a.id;
       return a.nickname ? `${base} · ${a.nickname}` : base;
     };
-    const activeAcc = accounts.find((a) => a && a.id === activeAccountId);
-    const activeAccLabel = activeAcc ? accountLabel(activeAcc) : "默认账号";
+    const showAccountPicker = (cliId, accounts) =>
+      cliId === "codebuddy"
+        ? accounts.length > 0
+        : cliId === "codearts" || cliId === "qwenwork"
+          ? accounts.length > 1
+          : false;
+    const rememberedAccountFor = (cliId, accounts) => {
+      const key = EVAL_MENU ? EVAL_MENU.accountMemoryKey(cliId) : "";
+      return EVAL_MENU ? EVAL_MENU.resolveRememberedAccount(accounts, key ? memory[key] : "") : "";
+    };
     const effectiveModels = {};
     const effectiveAccounts = {};
     rows.forEach((row) => {
@@ -273,12 +305,12 @@ function renderMenu() {
       effectiveModels[cli.id] = Object.prototype.hasOwnProperty.call(menuModels, cli.id)
         ? menuModels[cli.id]
         : EVAL_MENU.resolveRememberedModel(cli, row.isCurrent, cur.model, memory.models && memory.models[cli.id]);
-      effectiveAccounts[cli.id] =
-        cli.id === "codebuddy"
-          ? Object.prototype.hasOwnProperty.call(menuAccounts, cli.id)
-            ? menuAccounts[cli.id]
-            : EVAL_MENU.resolveRememberedAccount(accounts, memory.codebuddyAccountId)
-          : "";
+      const cliAccounts = engineAccountsOf(cli.id).accounts;
+      effectiveAccounts[cli.id] = EVAL_MENU.isMultiAccountCli(cli.id)
+        ? Object.prototype.hasOwnProperty.call(menuAccounts, cli.id)
+          ? menuAccounts[cli.id]
+          : rememberedAccountFor(cli.id, cliAccounts)
+        : "";
     });
     const picks = EVAL_MENU
       ? EVAL_MENU.buildBatchEnginePicks(split, menuChecked, effectiveModels, cur.model, effectiveAccounts)
@@ -353,18 +385,27 @@ function renderMenu() {
           line.appendChild(sel);
           extra.appendChild(line);
         }
-        if (cli.id === "codebuddy" && accounts.length) {
+        const { accounts: cliAccounts, activeAccountId: cliActiveAccountId } = engineAccountsOf(cli.id);
+        if (showAccountPicker(cli.id, cliAccounts)) {
           const line = emEl("div", "em-fl");
           line.appendChild(emEl("label", null, "账号"));
           const sel = document.createElement("select");
+          const activeAcc = cliAccounts.find((a) => a && a.id === cliActiveAccountId);
+          const activeAccLabel = activeAcc
+            ? accountLabel(cli.id, activeAcc)
+            : cli.id === "codearts"
+              ? "本机环境变量"
+              : "默认账号";
+          const notReady = (a) => (cli.id === "codearts" ? a.hasCredentials === false : a.hasAuth === false);
+          const notReadyText = cli.id === "codearts" ? " · 未配置" : " · 未登录";
           const follow = document.createElement("option");
           follow.value = "";
           follow.textContent = `跟随当前账号（${activeAccLabel}）`;
           sel.appendChild(follow);
-          accounts.forEach((a) => {
+          cliAccounts.forEach((a) => {
             const opt = document.createElement("option");
             opt.value = a.id;
-            opt.textContent = accountLabel(a) + (a.hasAuth === false ? " · 未登录" : "");
+            opt.textContent = accountLabel(cli.id, a) + (notReady(a) ? notReadyText : "");
             sel.appendChild(opt);
           });
           sel.value = effectiveAccounts[cli.id] || "";

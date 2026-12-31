@@ -1798,18 +1798,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           const port = await ensureLivePort();
           const base = `http://127.0.0.1:${port}`;
-          const [cfgRes, clisRes, accRes] = await Promise.all([
+          const [cfgRes, clisRes, accRes, caAccRes, qwAccRes] = await Promise.all([
             localFetch(`${base}/api/config`, { timeoutMs: 5000 }),
             localFetch(`${base}/api/clis`, { timeoutMs: 10000 }),
             localFetch(`${base}/api/codebuddy-accounts`, { timeoutMs: 5000 }),
+            localFetch(`${base}/api/codearts-accounts`, { timeoutMs: 5000 }),
+            localFetch(`${base}/api/qwenwork-accounts`, { timeoutMs: 5000 }),
           ]);
           const cfg = await cfgRes.json().catch(() => ({}));
           const clisData = await clisRes.json().catch(() => ({}));
           const accData = await accRes.json().catch(() => ({}));
+          const caAccData = await caAccRes.json().catch(() => ({}));
+          const qwAccData = await qwAccRes.json().catch(() => ({}));
           if (!clisRes.ok) {
             sendResponse({ ok: false, error: `工具列表读取失败（HTTP ${clisRes.status}）` });
             break;
           }
+          // 按引擎归组的多账号展示信息（/api/*-accounts 都不含凭据/token）。
+          const engineAccountOf = (res, data, fallbackActiveId) => ({
+            accounts: res.ok && Array.isArray(data.accounts) ? data.accounts : [],
+            activeAccountId:
+              res.ok && typeof data.activeAccountId === "string" ? data.activeAccountId : fallbackActiveId,
+          });
+          const cbAccount = engineAccountOf(accRes, accData, "default");
           sendResponse({
             ok: true,
             current: {
@@ -1817,10 +1828,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               model: cfg && typeof cfg.model === "string" ? cfg.model : "",
             },
             clis: Array.isArray(clisData.clis) ? clisData.clis : [],
-            // CodeBuddy 多账号（只含展示信息）与上次选择记忆：单选 / 批量菜单都从这里取。
-            accounts: accRes.ok && Array.isArray(accData.accounts) ? accData.accounts : [],
-            activeAccountId:
-              accRes.ok && typeof accData.activeAccountId === "string" ? accData.activeAccountId : "default",
+            // CodeBuddy 账号保留旧字段；三种多账号引擎统一从 engineAccounts 取。
+            accounts: cbAccount.accounts,
+            activeAccountId: cbAccount.activeAccountId,
+            engineAccounts: {
+              codebuddy: cbAccount,
+              codearts: engineAccountOf(caAccRes, caAccData, "env"),
+              qwenwork: engineAccountOf(qwAccRes, qwAccData, "default"),
+            },
             evalMemory: EVAL_MENU.cleanMemory(cfg && cfg.evalMemory),
             configUrl: `${base}/config#engine`,
           });

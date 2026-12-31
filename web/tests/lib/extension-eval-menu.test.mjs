@@ -25,6 +25,8 @@ const {
   effectiveEngineModel,
   resolveRememberedModel,
   resolveRememberedAccount,
+  isMultiAccountCli,
+  accountMemoryKey,
   buildSingleEnginePick,
   buildBatchEnginePicks,
   distributeCounts,
@@ -99,7 +101,15 @@ test("显式换工具时只用该工具选定的模型，绝不继承配置页�
   assert.deepEqual(
     resolveDispatchEngine({ cfgCliId: "claude", cfgModel: "sonnet", cliId: "codex", accountId: "cb-1" }),
     { cliId: "codex", model: null },
-    "accountId 只对 CodeBuddy 有效",
+    "accountId 只对多账号引擎有效",
+  );
+  assert.deepEqual(
+    resolveDispatchEngine({ cfgCliId: "claude", cfgModel: "sonnet", cliId: "codearts", accountId: "ca-1" }),
+    { cliId: "codearts", model: null, accountId: "ca-1" },
+  );
+  assert.deepEqual(
+    resolveDispatchEngine({ cfgCliId: "claude", cfgModel: "sonnet", cliId: "qwenwork", model: "qwen-max", accountId: "qw-1" }),
+    { cliId: "qwenwork", model: "qwen-max", accountId: "qw-1" },
   );
 });
 
@@ -122,6 +132,8 @@ test("模型下拉项与上次选择带出：目录里不存在的记住模型�
   assert.equal(resolveRememberedAccount([{ id: "cb-1", hasAuth: true }, { id: "cb-2", hasAuth: false }], "cb-1"), "cb-1");
   assert.equal(resolveRememberedAccount([{ id: "cb-1", hasAuth: true }], "gone"), "");
   assert.equal(resolveRememberedAccount([{ id: "cb-2", hasAuth: false }], "cb-2"), "");
+  assert.equal(resolveRememberedAccount([{ id: "ca-2", hasCredentials: false }], "ca-2"), "");
+  assert.equal(resolveRememberedAccount([{ id: "ca-1", hasCredentials: true }], "ca-1"), "ca-1");
 });
 
 test("单选 / 批量派发组合：当前工具没改模型账号返回 null，换模型换工具带覆盖值；批量按顺序轮流分配", () => {
@@ -148,6 +160,21 @@ test("单选 / 批量派发组合：当前工具没改模型账号返回 null，
     { cliId: "claude", model: "sonnet" },
     { cliId: "codex", model: "o3" },
   ]);
+  assert.deepEqual(
+    buildSingleEnginePick({ currentCliId: "claude", currentModel: "opus", selectedCliId: "codearts", pickedModel: "", accountId: "ca-1" }),
+    { cliId: "codearts", accountId: "ca-1" },
+  );
+  const multiSplit = {
+    current: { id: "qwenwork", installed: true, usable: true, model: { default: "q" } },
+    others: [{ id: "codearts", installed: true, usable: true, model: { default: "c" } }],
+  };
+  assert.deepEqual(
+    buildBatchEnginePicks(multiSplit, ["qwenwork", "codearts"], {}, "q", { qwenwork: "qw-2", codearts: "ca-1" }),
+    [
+      { cliId: "qwenwork", model: "q", accountId: "qw-2" },
+      { cliId: "codearts", accountId: "ca-1" },
+    ],
+  );
   assert.deepEqual(distributeCounts(3, [{ cliId: "a" }, { cliId: "b" }]), [2, 1]);
   assert.deepEqual(engineSlots(3, [{ cliId: "a" }, { cliId: "b" }]), [[1, 3], [2]]);
 });
@@ -168,6 +195,48 @@ test("记忆补丁与清洗：单选记工具 / 模型 / 账号，批量逐个�
     models: { codebuddy: "hy4.1-pro" },
     codebuddyAccountId: "cb-1",
   });
+  assert.deepEqual(memoryPatchFromPick({ cliId: "codearts", model: "", accountId: "ca-1" }), {
+    cliId: "codearts",
+    models: { codearts: "" },
+    codeartsAccountId: "ca-1",
+  });
+  assert.deepEqual(memoryPatchFromPick({ cliId: "qwenwork", accountId: "" }), {
+    cliId: "qwenwork",
+    models: { qwenwork: "" },
+    qwenworkAccountId: "",
+  });
+  assert.deepEqual(
+    memoryPatchFromPicks([
+      { cliId: "qwenwork", accountId: "qw-2" },
+      { cliId: "codearts", accountId: "ca-1" },
+      { cliId: "codebuddy", accountId: "cb-1" },
+    ]),
+    {
+      models: { qwenwork: "", codearts: "", codebuddy: "" },
+      qwenworkAccountId: "qw-2",
+      codeartsAccountId: "ca-1",
+      codebuddyAccountId: "cb-1",
+    },
+  );
+  assert.deepEqual(
+    cleanMemory({
+      models: {},
+      codebuddyAccountId: "cb-1",
+      codeartsAccountId: "ca-1",
+      qwenworkAccountId: "qw-1",
+    }),
+    {
+      models: {},
+      codebuddyAccountId: "cb-1",
+      codeartsAccountId: "ca-1",
+      qwenworkAccountId: "qw-1",
+    },
+  );
+  assert.equal(isMultiAccountCli("codearts"), true);
+  assert.equal(isMultiAccountCli("qwenwork"), true);
+  assert.equal(isMultiAccountCli("claude"), false);
+  assert.equal(accountMemoryKey("qwenwork"), "qwenworkAccountId");
+  assert.equal(accountMemoryKey("claude"), "");
 });
 
 test("manifest：四个招聘站点的 content script 都加载 eval-menu-pure.js", () => {
@@ -182,6 +251,9 @@ test("background：工具数据带账号与记忆；单次 / 批量派发透传�
   assert.match(bg, /importScripts\("eval-menu-pure\.js"\)/);
   assert.match(bg, /case "get-eval-tools":/);
   assert.match(bg, /\/api\/codebuddy-accounts/);
+  assert.match(bg, /\/api\/codearts-accounts/);
+  assert.match(bg, /\/api\/qwenwork-accounts/);
+  assert.match(bg, /engineAccounts: \{/);
   assert.match(bg, /evalMemory: EVAL_MENU\.cleanMemory\(cfg && cfg\.evalMemory\)/);
   assert.match(bg, /case "remember-eval-memory":/);
   assert.match(bg, /case "open-config":/);
@@ -211,7 +283,10 @@ test("core.js：列表卡 / 聊天条 / 消息列表 / 详情浮窗都接入单�
   // 单选菜单：模型下拉、账号下拉、上次选择记忆与底部派发按钮
   assert.match(core, /function renderEvalSingleMenu\(menu, data, memory\)/);
   assert.match(core, /evalMenuModelRow\(cli, isCurrent, cur\.model, memory\)/);
-  assert.match(core, /evalMenuAccountRow\(cli, accounts, activeAccountId, memory\)/);
+  assert.match(core, /evalMenuAccountRow\(cli, data, memory\)/);
+  assert.match(core, /function evalMenuEngineAccounts\(data, cliId\)/);
+  assert.match(core, /data\.engineAccounts/);
+  assert.match(core, /本机环境变量/);
   assert.match(core, /function renderEvalBatchMenu\(menu, data, memory\)/);
   assert.match(core, /memoryPatchFromPick/);
   assert.match(core, /remember-eval-memory/);
@@ -243,6 +318,8 @@ test("popup：评估选中职位改为批量菜单（多选工具 + 模型 + 账
   assert.match(js, /payload\.engines = choice/);
   assert.match(js, /buildBatchEnginePicks\(split, menuChecked, effectiveModels, cur\.model, effectiveAccounts\)/);
   assert.match(js, /memoryPatchFromPicks\(picks\)/);
+  assert.match(js, /data\.engineAccounts/);
+  assert.match(js, /isMultiAccountCli/);
   assert.match(js, /msg\("get-eval-tools"\)/);
   assert.match(js, /evaluating = false;/);
 });

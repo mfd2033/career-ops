@@ -462,14 +462,60 @@
       : { models: {} };
   }
 
-  function evalMenuAccountLabel(account) {
+  /** 取某引擎的账号列表与当前账号：优先 engineAccounts，旧响应回落到 CodeBuddy 旧字段。 */
+  function evalMenuEngineAccounts(data, cliId) {
+    const byCli = data && data.engineAccounts && typeof data.engineAccounts === "object" ? data.engineAccounts : null;
+    const entry = byCli && byCli[cliId] ? byCli[cliId] : null;
+    if (entry && Array.isArray(entry.accounts)) {
+      return {
+        accounts: entry.accounts,
+        activeAccountId: entry.activeAccountId || (cliId === "codearts" ? "env" : "default"),
+      };
+    }
+    if (cliId === "codebuddy") {
+      return {
+        accounts: Array.isArray(data && data.accounts) ? data.accounts : [],
+        activeAccountId: (data && data.activeAccountId) || "default",
+      };
+    }
+    return { accounts: [], activeAccountId: cliId === "codearts" ? "env" : "default" };
+  }
+
+  function evalMenuAccountLabel(cliId, account) {
+    if (cliId === "codearts") {
+      const base = account.isDefault ? "本机环境变量" : account.alias || account.id || "";
+      return account.userName ? `${base} · ${account.userName}` : base;
+    }
+    if (cliId === "qwenwork") {
+      const base = account.isDefault ? "默认账号" : account.alias || account.id || "";
+      const who = account.name || account.username || "";
+      return who ? `${base} · ${who}` : base;
+    }
     const base = account.isDefault ? "默认账号" : account.alias || account.id || "";
     return account.nickname ? `${base} · ${account.nickname}` : base;
   }
 
-  function evalMenuActiveAccountLabel(accounts, activeAccountId) {
+  function evalMenuActiveAccountLabel(cliId, accounts, activeAccountId) {
     const hit = accounts.find((a) => a && a.id === activeAccountId);
-    return hit ? evalMenuAccountLabel(hit) : "默认账号";
+    if (hit) return evalMenuAccountLabel(cliId, hit);
+    return cliId === "codearts" ? "本机环境变量" : "默认账号";
+  }
+
+  /** 账号下拉显示条件：CodeBuddy 有账号就显示；CodeArts / 千问办公至少两个账号才显示。 */
+  function evalMenuShowAccountPicker(cliId, accounts) {
+    if (cliId === "codebuddy") return accounts.length > 0;
+    if (cliId === "codearts" || cliId === "qwenwork") return accounts.length > 1;
+    return false;
+  }
+
+  function evalMenuAccountNotReady(cliId, account) {
+    return cliId === "codearts" ? account.hasCredentials === false : account.hasAuth === false;
+  }
+
+  function evalMenuRememberedAccountId(cliId, accounts, memory) {
+    const key = EVAL_MENU ? EVAL_MENU.accountMemoryKey(cliId) : "";
+    const id = key && memory ? memory[key] : "";
+    return EVAL_MENU ? EVAL_MENU.resolveRememberedAccount(accounts, id) : "";
   }
 
   /** 建一行下拉（模型 / 账号）：label + select；options 为 {value,label}。 */
@@ -523,17 +569,22 @@
     });
   }
 
-  function evalMenuAccountRow(cli, accounts, activeAccountId, memory) {
-    if (cli.id !== "codebuddy" || !accounts.length) return null;
-    const remembered = EVAL_MENU ? EVAL_MENU.resolveRememberedAccount(accounts, memory.codebuddyAccountId) : "";
+  function evalMenuAccountRow(cli, data, memory) {
+    const { accounts, activeAccountId } = evalMenuEngineAccounts(data, cli.id);
+    if (!evalMenuShowAccountPicker(cli.id, accounts)) return null;
+    const remembered = evalMenuRememberedAccountId(cli.id, accounts, memory);
     const value = Object.prototype.hasOwnProperty.call(evalMenuAccounts, cli.id)
       ? evalMenuAccounts[cli.id]
       : remembered;
+    const notReadyText = cli.id === "codearts" ? " · 未配置" : " · 未登录";
     const options = [
-      { value: "", label: `跟随当前账号（${evalMenuActiveAccountLabel(accounts, activeAccountId)}）` },
+      {
+        value: "",
+        label: `跟随当前账号（${evalMenuActiveAccountLabel(cli.id, accounts, activeAccountId)}）`,
+      },
       ...accounts.map((a) => ({
         value: a.id,
-        label: `${evalMenuAccountLabel(a)}${a.hasAuth === false ? " · 未登录" : ""}`,
+        label: `${evalMenuAccountLabel(cli.id, a)}${evalMenuAccountNotReady(cli.id, a) ? notReadyText : ""}`,
       })),
     ];
     return evalMenuSelectRow("账号", options, value, (next) => {
@@ -578,8 +629,6 @@
 
   function renderEvalSingleMenu(menu, data, memory) {
     const { cur, rows } = evalMenuRowsOf(data);
-    const accounts = Array.isArray(data.accounts) ? data.accounts : [];
-    const activeAccountId = data.activeAccountId || "default";
     if (!evalMenuSingleTool || !rows.some((r) => r.cli.id === evalMenuSingleTool && evalMenuCanPick(r))) {
       evalMenuSingleTool = evalMenuInitialSingleTool(rows, memory);
     }
@@ -633,7 +682,7 @@
       if (selected) {
         const extra = evalMenuEl("div", "extra");
         extra.appendChild(evalMenuModelRow(cli, isCurrent, cur.model, memory));
-        const accRow = evalMenuAccountRow(cli, accounts, activeAccountId, memory);
+        const accRow = evalMenuAccountRow(cli, data, memory);
         if (accRow) extra.appendChild(accRow);
         wrap.appendChild(extra);
       }
@@ -649,12 +698,12 @@
       const modelValue = Object.prototype.hasOwnProperty.call(evalMenuModels, activeCli.id)
         ? evalMenuModels[activeCli.id]
         : EVAL_MENU.resolveRememberedModel(activeCli, activeIsCurrent, cur.model, memory.models && memory.models[activeCli.id]);
-      const accountValue =
-        activeCli.id === "codebuddy"
-          ? Object.prototype.hasOwnProperty.call(evalMenuAccounts, activeCli.id)
-            ? evalMenuAccounts[activeCli.id]
-            : EVAL_MENU.resolveRememberedAccount(accounts, memory.codebuddyAccountId)
-          : "";
+      const activeAccounts = evalMenuEngineAccounts(data, activeCli.id).accounts;
+      const accountValue = EVAL_MENU.isMultiAccountCli(activeCli.id)
+        ? Object.prototype.hasOwnProperty.call(evalMenuAccounts, activeCli.id)
+          ? evalMenuAccounts[activeCli.id]
+          : evalMenuRememberedAccountId(activeCli.id, activeAccounts, memory)
+        : "";
       const displayModel = modelValue || (!activeIsCurrent ? (activeCli.model && activeCli.model.default) || "" : "");
       const pick = EVAL_MENU.buildSingleEnginePick({
         currentCliId: cur.cliId,
@@ -690,8 +739,6 @@
 
   function renderEvalBatchMenu(menu, data, memory) {
     const { cur, split, rows } = evalMenuRowsOf(data);
-    const accounts = Array.isArray(data.accounts) ? data.accounts : [];
-    const activeAccountId = data.activeAccountId || "default";
     const checkSvg =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
     const effectiveModels = {};
@@ -701,12 +748,12 @@
       effectiveModels[cli.id] = Object.prototype.hasOwnProperty.call(evalMenuModels, cli.id)
         ? evalMenuModels[cli.id]
         : EVAL_MENU.resolveRememberedModel(cli, row.isCurrent, cur.model, memory.models && memory.models[cli.id]);
-      effectiveAccounts[cli.id] =
-        cli.id === "codebuddy"
-          ? Object.prototype.hasOwnProperty.call(evalMenuAccounts, cli.id)
-            ? evalMenuAccounts[cli.id]
-            : EVAL_MENU.resolveRememberedAccount(accounts, memory.codebuddyAccountId)
-          : "";
+      const cliAccounts = evalMenuEngineAccounts(data, cli.id).accounts;
+      effectiveAccounts[cli.id] = EVAL_MENU.isMultiAccountCli(cli.id)
+        ? Object.prototype.hasOwnProperty.call(evalMenuAccounts, cli.id)
+          ? evalMenuAccounts[cli.id]
+          : evalMenuRememberedAccountId(cli.id, cliAccounts, memory)
+        : "";
     });
     const picks = EVAL_MENU.buildBatchEnginePicks(split, evalMenuChecked, effectiveModels, cur.model, effectiveAccounts);
     const list = evalMenuEl("div", "list");
@@ -755,7 +802,7 @@
       if (selected) {
         const extra = evalMenuEl("div", "extra");
         extra.appendChild(evalMenuModelRow(cli, isCurrent, cur.model, memory));
-        const accRow = evalMenuAccountRow(cli, accounts, activeAccountId, memory);
+        const accRow = evalMenuAccountRow(cli, data, memory);
         if (accRow) extra.appendChild(accRow);
         wrap.appendChild(extra);
       }

@@ -3,7 +3,7 @@
 // 从 content script / background / popup 里剥出能脱离浏览器单测的判断：
 //   • isSelectableTool / splitInstalledTools —— 已安装且可用才能点选；当前设置单独取出；
 //   • resolveDispatchEngine —— 显式换工具时只用该工具选定的模型（没有就交给默认），绝不继承
-//                              配置页为「当前使用」保存的 model（跨引擎脏模型）；CodeBuddy 透传账号；
+//                              配置页为「当前使用」保存的 model（跨引擎脏模型）；多账号引擎透传账号；
 //   • modelSelectChoices / effectiveEngineModel —— 单选、批量菜单里的模型下拉项；
 //   • resolveRememberedModel / resolveRememberedAccount —— 上次选择的模型 / 账号是否仍有效；
 //   • buildSingleEnginePick / buildBatchEnginePicks —— 把菜单状态折成派发参数；
@@ -49,6 +49,21 @@
     return s;
   }
 
+  // 多账号引擎：菜单显示账号下拉、派发透传 accountId 白名单，以及各自在 evalMemory 里的字段名。
+  var ACCOUNT_MEMORY_KEY = {
+    codebuddy: "codebuddyAccountId",
+    codearts: "codeartsAccountId",
+    qwenwork: "qwenworkAccountId",
+  };
+
+  function isMultiAccountCli(cliId) {
+    return Object.prototype.hasOwnProperty.call(ACCOUNT_MEMORY_KEY, cliId);
+  }
+
+  function accountMemoryKey(cliId) {
+    return isMultiAccountCli(cliId) ? ACCOUNT_MEMORY_KEY[cliId] : "";
+  }
+
   function cleanMemory(raw) {
     var src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
     var out = { models: {} };
@@ -64,8 +79,10 @@
       out.models[cli] = model;
       count += 1;
     });
-    var account = cleanId(src.codebuddyAccountId);
-    if (account) out.codebuddyAccountId = account;
+    Object.keys(ACCOUNT_MEMORY_KEY).forEach(function (cli) {
+      var account = cleanId(src[ACCOUNT_MEMORY_KEY[cli]]);
+      if (account) out[ACCOUNT_MEMORY_KEY[cli]] = account;
+    });
     return out;
   }
 
@@ -73,7 +90,7 @@
    * 本次派发实际使用的引擎。
    * 未显式指定 cliId（或显式指定的就是配置页当前工具）→ 沿用配置页的 cliId + model；
    * 显式指定其他工具 → 用显式模型或空（交给该工具的默认模型），不回填 cfg.model。
-   * accountId 仅 CodeBuddy 透传（未指定 = 跟随后端登记的当前账号）。
+   * accountId 仅多账号引擎（CodeBuddy / CodeArts / 千问办公）透传（未指定 = 跟随后端登记的当前账号）。
    */
   function resolveDispatchEngine(opts) {
     var o = opts || {};
@@ -85,7 +102,7 @@
     var effectiveCliId = picked || cfgCliId;
     var model = picked && picked !== cfgCliId ? explicitModel : explicitModel || cfgModel;
     var out = { cliId: effectiveCliId, model: model };
-    if (effectiveCliId === "codebuddy" && explicitAccount) out.accountId = explicitAccount;
+    if (isMultiAccountCli(effectiveCliId) && explicitAccount) out.accountId = explicitAccount;
     return out;
   }
 
@@ -136,7 +153,7 @@
     var hit = list.find(function (a) {
       return a && a.id === id;
     });
-    return hit && hit.hasAuth !== false ? id : "";
+    return hit && hit.hasAuth !== false && hit.hasCredentials !== false ? id : "";
   }
 
   /** 单选菜单的派发参数：当前工具且模型 / 账号都没改时 null（走配置页默认）。 */
@@ -145,7 +162,7 @@
     var cliId = cleanId(src.selectedCliId);
     if (!cliId) return null;
     var model = cleanId(src.pickedModel);
-    var accountId = cliId === "codebuddy" ? cleanId(src.accountId) : "";
+    var accountId = isMultiAccountCli(cliId) ? cleanId(src.accountId) : "";
     var isCurrent = !!src.currentCliId && cliId === src.currentCliId;
     var saved = typeof src.currentModel === "string" ? src.currentModel : "";
     if (isCurrent && (!model || model === saved) && !accountId) return null;
@@ -172,7 +189,7 @@
       var acct = accounts && typeof accounts[cli.id] === "string" ? accounts[cli.id] : "";
       var pick = { cliId: cli.id };
       if (model) pick.model = model;
-      if (acct) pick.accountId = acct;
+      if (acct && isMultiAccountCli(cli.id)) pick.accountId = acct;
       picks.push(pick);
     });
     return picks;
@@ -205,31 +222,37 @@
     var cliId = cleanId(pick && pick.cliId);
     if (!cliId) return { models: {} };
     var model = cleanId(pick && pick.model);
-    var accountId = cliId === "codebuddy" ? cleanId(pick && pick.accountId) : "";
+    var accountId = isMultiAccountCli(cliId) ? cleanId(pick && pick.accountId) : "";
     var out = { cliId: cliId, models: {} };
     // 空串表示清除该工具记住的模型 / 账号（用户这次选了默认模型 / 跟随当前账号）。
     out.models[cliId] = model;
-    if (cliId === "codebuddy") out.codebuddyAccountId = accountId;
+    var key = accountMemoryKey(cliId);
+    if (key) out[key] = accountId;
     return out;
   }
 
   function memoryPatchFromPicks(picks) {
     var models = {};
-    var codebuddyAccountId = null;
+    var accountIds = {};
     (Array.isArray(picks) ? picks : []).forEach(function (pick) {
       var cliId = cleanId(pick && pick.cliId);
       if (!cliId) return;
       models[cliId] = cleanId(pick && pick.model);
-      if (cliId === "codebuddy") codebuddyAccountId = cleanId(pick && pick.accountId);
+      var key = accountMemoryKey(cliId);
+      if (key) accountIds[key] = cleanId(pick && pick.accountId);
     });
     var out = { models: models };
-    if (codebuddyAccountId !== null) out.codebuddyAccountId = codebuddyAccountId;
+    Object.keys(accountIds).forEach(function (key) {
+      out[key] = accountIds[key];
+    });
     return out;
   }
 
   var api = {
     isSelectableTool: isSelectableTool,
     splitInstalledTools: splitInstalledTools,
+    isMultiAccountCli: isMultiAccountCli,
+    accountMemoryKey: accountMemoryKey,
     cleanMemory: cleanMemory,
     resolveDispatchEngine: resolveDispatchEngine,
     modelSelectChoices: modelSelectChoices,
