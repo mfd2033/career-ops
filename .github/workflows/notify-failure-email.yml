@@ -29,6 +29,7 @@ on:
       - Tests
       - Web CI
       - Welcome
+      - "CI 失败自动修复（opencode）"
     types: [completed]
 
 permissions:

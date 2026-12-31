@@ -22,6 +22,6 @@
 ## 前提与边界
 
 - 仓库 Settings → Actions → General 的 Workflow permissions 需要是 Read and write，workflow 才能推送修复提交和派发 CI。
-- 这个 workflow 自己的失败不发通知邮件，没有登记进 `notify-failure-email.yml` 的 workflow 名单。
+- 这个 workflow 自己的失败（所有模型都没修好，或放弃推送）会发通知邮件：它的名字已登记在 `notify-failure-email.yml` 的 workflow 名单里。
 - 自动修复只修一轮：修复提交带着 `Autofix-Engine:`，不会再触发下一轮。
 - 本地验收只跑 `lint` 和 `test-all.mjs --quick`，不跑 Go 测试、托盘测试和 cv-visual，所以复验的那次 `Tests` 仍可能因为其它 job 变红。
