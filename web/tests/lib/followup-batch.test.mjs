@@ -174,6 +174,7 @@ test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附
     { num: 3, platform: "liepin", jobId: "j3", lastFollowupDate: null },
     { num: 4, platform: "boss", jobId: "j4", lastFollowupDate: null },
     { num: 5, platform: "boss", jobId: "j5", lastFollowupDate: null },
+    { num: 6, platform: "boss", jobId: "j6", lastFollowupDate: null },
   ];
   const sessions = [
     {
@@ -189,6 +190,8 @@ test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附
     { platform: "boss", jobId: "j4", hrName: "张女士", lastText: "张三.pdf", lastDate: "2026-12-28", lastFrom: "hr" },
     // 撤回提示：DOM 没有 .message-status 会被当成对方发的，不能算「对方已回复」
     { platform: "boss", jobId: "j5", hrName: "朱女士", lastText: "你撤回了一条消息", lastDate: "2026-12-31", lastFrom: "hr" },
+    // 我方发的撤回提示（lastIsSelf=true）同样不是一句跟进，归 unknown
+    { platform: "boss", jobId: "j6", hrName: "钱女士", lastText: "你撤回了一条消息", lastDate: "2026-12-31", lastFrom: "me" },
   ];
   const out = classifyChatCheck(rows, sessions);
   assert.deepEqual(out.map((x) => [x.num, x.kind]), [
@@ -197,6 +200,7 @@ test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附
     [3, "replied"],
     [4, "unknown"],
     [5, "unknown"],
+    [6, "unknown"],
   ]);
   assert.equal(isSystemNoticeText('不支持此消息查看，请登录"猎聘APP"查看消息内容！'), true);
   assert.equal(isSystemNoticeText("对方已同意，您的附件简历已发送给对方"), true);

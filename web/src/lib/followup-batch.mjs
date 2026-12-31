@@ -259,8 +259,10 @@ export function classifyChatCheck(rows, sessions) {
       hrKey: session.hrKey || "",
     };
     if (!date || !from) return { ...base, kind: "unknown" };
-    // 无「送达/已读」标记的不一定都是 HR 发的：平台系统提示（如猎聘「不支持此消息查看…」）也不是回复
-    if (from === "hr") return isSystemNoticeText(base.text) ? { ...base, kind: "unknown" } : { ...base, kind: "replied" };
+    // 平台系统提示/附件卡片/撤回提示（如「不支持此消息查看…」「你撤回了一条消息」）不分方向，
+    // 都不是一句人发的跟进或回复，交给用户核对
+    if (isSystemNoticeText(base.text)) return { ...base, kind: "unknown" };
+    if (from === "hr") return { ...base, kind: "replied" };
     const lastFollowup = ISO_DATE.test(String(row.lastFollowupDate || "")) ? row.lastFollowupDate : null;
     if (lastFollowup && date <= lastFollowup) return { ...base, kind: "none" };
     return { ...base, kind: "unrecorded" };
