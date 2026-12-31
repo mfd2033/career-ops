@@ -269,6 +269,21 @@ export function classifyChatCheck(rows, sessions) {
   });
 }
 
+/**
+ * 检查名单以「当前还在跟进列表里」的行为准：弹窗拿到的 scope 行可能是页面早先加载的
+ * 快照，状态在别处（另一个标签页 / 扩展 / 职位库）改成已放弃、已拒绝后仍留在快照里。
+ * 这些行已不再跟进，不能又被当成「对方已回复」报一遍。
+ * liveNums 为最新跟进列表的行号集合；没取到（null）时不过滤，按传入名单继续。
+ *
+ * @param rows     [{ num }]
+ * @param liveNums Set<number> | null
+ */
+export function keepStillTracked(rows, liveNums) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!(liveNums instanceof Set)) return list;
+  return list.filter((r) => r && liveNums.has(r.num));
+}
+
 /** 还没发出任何一条时的单条发送耗时估计（秒）；发过之后改用实测平均值。 */
 export const DEFAULT_SEND_SECONDS = 10;
 

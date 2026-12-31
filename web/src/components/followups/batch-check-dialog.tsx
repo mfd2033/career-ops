@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Loader2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ChatJumpButton } from "@/components/followups/chat-jump-button";
@@ -14,6 +14,7 @@ import {
   classifyChatCheck,
   initCheckProgress,
   jobIdFromPostingUrl,
+  keepStillTracked,
   summarizeCheckProgress,
 } from "@/lib/followup-batch.mjs";
 import { type CadenceEntry, localISODate } from "@/lib/followups";
@@ -89,9 +90,26 @@ export function BatchCheckDialog({
   const [issueError, setIssueError] = useState<string | null>(null);
   const stoppedRef = useRef(false);
 
+  // 弹窗拿到的 scope 行可能只是页面早先加载的旧快照（状态在另一个标签页 / 扩展 / 职位库
+  // 改成了已放弃、已拒绝，页面还没重取）。打开时和扫完时各重取一次当前跟进列表，
+  // 已不在列表里的行不进检查结果，免得又被当成「对方已回复」报一遍。
+  const [liveNums, setLiveNums] = useState<Set<number> | null>(null);
+  const loadLiveNums = useCallback(async () => {
+    try {
+      const res = await fetch("/api/followups?full=1");
+      if (!res.ok) return;
+      const data = (await res.json()) as { available?: boolean; entries?: { num?: number }[] };
+      if (!data?.available || !Array.isArray(data.entries)) return;
+      setLiveNums(new Set(data.entries.map((e) => e.num).filter((n): n is number => typeof n === "number")));
+    } catch {
+      // 取不到最新列表就按传入名单继续检查，不拦
+    }
+  }, []);
+
+  const activeRows = useMemo(() => keepStillTracked(scope.rows, liveNums), [scope.rows, liveNums]);
   const checkRows = useMemo<CheckRow[]>(
     () =>
-      scope.rows.map((entry) => {
+      activeRows.map((entry) => {
         const url = entry.postingUrl ?? "";
         return {
           entry,
@@ -100,7 +118,7 @@ export function BatchCheckDialog({
           lastFollowupDate: latestFollowupDate(entry),
         };
       }),
-    [scope.rows],
+    [activeRows],
   );
   const checkable = useMemo(() => checkRows.filter((r) => r.platform !== "51job"), [checkRows]);
   const excludedCount = checkRows.length - checkable.length;
@@ -130,6 +148,7 @@ export function BatchCheckDialog({
 
   useEffect(() => {
     stoppedRef.current = false;
+    void loadLiveNums();
     if (!payload.length) {
       setPhase("results");
       return;
@@ -155,6 +174,8 @@ export function BatchCheckDialog({
         for (const p of platforms) pe[p] = typeof res.error === "string" ? res.error : "ext-unavailable";
         setPlatformErrors(pe);
       }
+      // 扫描期间状态也可能被改掉，出结果前再对一次最新名单
+      void loadLiveNums();
       setPhase("results");
     })();
     return () => {

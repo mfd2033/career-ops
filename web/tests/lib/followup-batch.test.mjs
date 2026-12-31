@@ -21,6 +21,7 @@ import {
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
+  keepStillTracked,
   normalizeBatchConfig,
   summarizeCheckProgress,
   validateBatchConfig,
@@ -211,6 +212,16 @@ test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附
   assert.equal(isSystemNoticeText(null), false);
 });
 
+test("检查名单以当前跟进列表为准：已不在列表里的行（已放弃 / 已拒绝）剔掉，取不到最新列表时不过滤", () => {
+  const rows = [{ num: 1 }, { num: 2 }, { num: 3 }];
+  assert.deepEqual(
+    keepStillTracked(rows, new Set([1, 3])).map((r) => r.num),
+    [1, 3],
+  );
+  assert.deepEqual(keepStillTracked(rows, null).map((r) => r.num), [1, 2, 3]);
+  assert.deepEqual(keepStillTracked(null, new Set([1])), []);
+});
+
 test("聊天记录补录备注与同 HR 放弃备注带来源前缀", () => {
   assert.equal(buildBackfillNotes("你好  在吗"), "聊天记录补录：你好 在吗");
   assert.equal(buildBackfillNotes("  "), "聊天记录补录（核对聊天记录发现）");
@@ -263,6 +274,20 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   // 弹窗不超过视口、滚动条隐藏
   assert.match(dlg, /max-h-\[calc\(100dvh-2rem\)\]/);
   assert.match(dlg, /hide-scrollbar/);
+});
+
+test("已放弃的行不再出现在检查结果里：弹窗按最新跟进列表过滤名单，跟进页跟着数据变更重取", () => {
+  const dlg = webSrc("components/followups/batch-check-dialog.tsx");
+  // 打开时和扫完时各重取一次当前跟进列表，scope 里的旧快照按 liveNums 过滤
+  assert.match(dlg, /import \{[\s\S]*?keepStillTracked,[\s\S]*?\} from "@\/lib\/followup-batch\.mjs"/);
+  assert.match(dlg, /const loadLiveNums = useCallback\(async \(\) => \{/);
+  assert.match(dlg, /fetch\("\/api\/followups\?full=1"\)/);
+  assert.match(dlg, /const activeRows = useMemo\(\(\) => keepStillTracked\(scope\.rows, liveNums\), \[scope\.rows, liveNums\]\)/);
+  assert.equal((dlg.match(/void loadLiveNums\(\);/g) || []).length, 2, "打开时与出结果前都应重取最新名单");
+  // 跟进页订阅全局数据变更事件并重取，别处改了状态列表也跟着更新
+  const view = webSrc("components/followups/followups-view.tsx");
+  assert.match(view, /window\.addEventListener\("co-data-changed", onDataChanged\)/);
+  assert.match(view, /window\.removeEventListener\("co-data-changed", onDataChanged\)/);
 });
 
 test("不支持 / 失败页签：逐条列出（含 51job），聊天看过回来可手动标记未跟进 / 已回复", () => {

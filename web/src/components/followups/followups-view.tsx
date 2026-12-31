@@ -184,6 +184,24 @@ export function FollowupsView() {
       .catch(() => setData({ available: false, metadata: null, entries: [] }));
   }, []);
   useEffect(refetch, [refetch]);
+  // 别处（另一个标签页 / 扩展 / 职位库）改了状态或删了行：全局数据变更桥发出的
+  // co-data-changed 只触发 router.refresh()，不会重跑这里的客户端 refetch。
+  // 不跟着重取的话，已放弃的行还留在页面上，会被批量检查当成待处理项再报一遍。
+  useEffect(() => {
+    let timer: number | null = null;
+    const onDataChanged = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        refetch();
+      }, 300);
+    };
+    window.addEventListener("co-data-changed", onDataChanged);
+    return () => {
+      window.removeEventListener("co-data-changed", onDataChanged);
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [refetch]);
 
   // URL is the source of truth for tab/sort/dir (Pipeline convention); search
   // stays local for snappy typing, seeded from the URL. No sort param → the
