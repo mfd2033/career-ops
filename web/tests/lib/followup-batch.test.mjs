@@ -342,9 +342,10 @@ test("不支持 / 失败页签：逐条列出（含 51job），聊天看过回�
   assert.match(dlg, /kind: platform === "51job" \? "unsupported" : "failed"/);
   assert.doesNotMatch(dlg, /excludedCount > 0 && \(/);
   assert.match(dlg, /markIssue = async \(item: IssueItem, kind: "unfollowed" \| "replied"\)/);
-  // 未跟进：不动数据，只从本次结果划掉
+  // 未跟进：不动数据，只从结果里划掉并持久化记住（见 followup-check-marks.test.mjs）
   assert.match(dlg, /onClick=\{\(\) => markIssue\(x, "unfollowed"\)\}/);
-  assert.match(dlg, /setIssueMarks\(\(prev\) => \(\{ \.\.\.prev, \[num\]: \{ kind, company: item\.entry\.company \} \}\)\)/);
+  assert.match(dlg, /saveIssueMark\(num, kind, item\.entry\.company, item\.reasonKey\)/);
+  assert.match(dlg, /writeIssueMarks\(next\)/);
   assert.match(dlg, /followups\.batch\.check\.markedUnfollowedToast/);
   // 已回复：调 /api/status 改 Responded，并通知父级刷新
   assert.match(dlg, /onClick=\{\(\) => void markIssue\(x, "replied"\)\}/);

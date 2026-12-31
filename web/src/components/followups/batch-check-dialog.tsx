@@ -18,6 +18,7 @@ import {
   keepStillTracked,
   summarizeCheckProgress,
 } from "@/lib/followup-batch.mjs";
+import { isIssueMarked, readIssueMarks, withIssueMark, writeIssueMarks } from "@/lib/followup-check-marks.mjs";
 import { type CadenceEntry, localISODate } from "@/lib/followups";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n/context";
@@ -85,8 +86,11 @@ export function BatchCheckDialog({
   // 已处理完的行（补录 / 改已回复成功）：从列表里移除，但窗口留着继续处理其它结果
   const [handled, setHandled] = useState<Set<number>>(new Set());
   // 「不支持 / 失败」行：聊天看过之后手动标记 —— 未跟进（不动数据，行仍在今日跟进里）
-  // 或 已回复（调 /api/status 改 Responded）；标记过的行只从本次结果划掉
-  const [issueMarks, setIssueMarks] = useState<Record<number, { kind: "unfollowed" | "replied"; company: string }>>({});
+  // 或 已回复（调 /api/status 改 Responded）；标记存进 localStorage，下次检查同一职位
+  // （同一失败原因）不再重复提示，弹窗里归入「已手动确认」
+  const [issueMarks, setIssueMarks] = useState<
+    Record<number, { kind: "unfollowed" | "replied"; company: string; reasonKey: string }>
+  >({});
   const [issueBusy, setIssueBusy] = useState<number | null>(null);
   const [issueError, setIssueError] = useState<string | null>(null);
   const stoppedRef = useRef(false);
@@ -172,6 +176,11 @@ export function BatchCheckDialog({
     ),
   );
   const prog = summarizeCheckProgress(progress);
+
+  // 挂载后再读本机保存的手动确认标记（只在浏览器端有 localStorage）
+  useEffect(() => {
+    setIssueMarks(readIssueMarks());
+  }, []);
 
   useEffect(() => {
     stoppedRef.current = false;
@@ -314,7 +323,9 @@ export function BatchCheckDialog({
       );
       const remainingUnrec = buckets.unrec.filter((x) => !nextHandled.has(x.entry.num)).length;
       const remainingReplied = buckets.replied.filter((x) => !nextHandled.has(x.entry.num)).length;
-      const remainingIssues = buckets.issues.filter((x) => !issueMarks[x.entry.num]).length;
+      const remainingIssues = buckets.issues.filter(
+        (x) => !isIssueMarked(issueMarks[x.entry.num], x.reasonKey),
+      ).length;
       // 窗口不自动关：处理完这一批仍留在结果里，由用户自己关。
       // 当前页签清空了就切到还有待处理项的页签（另一类结果 → 不支持 / 失败）。
       if (kind === "unrec" && remainingUnrec === 0) {
@@ -396,20 +407,35 @@ export function BatchCheckDialog({
     finishApplied("replied", doneNums, failed);
   };
 
-  // 还没手动确认的「不支持 / 失败」行 + 已确认的汇总（不关窗，逐条划掉）
+  // 还没手动确认的「不支持 / 失败」行 + 本轮里已确认的汇总（含上次检查确认过的，不关窗，逐条划掉）
   const openIssues = useMemo(
-    () => buckets.issues.filter((x) => !issueMarks[x.entry.num]),
+    () => buckets.issues.filter((x) => !isIssueMarked(issueMarks[x.entry.num], x.reasonKey)),
     [buckets.issues, issueMarks],
   );
-  const issueDoneList = useMemo(() => Object.values(issueMarks), [issueMarks]);
+  const confirmedIssues = useMemo(
+    () =>
+      buckets.issues
+        .filter((x) => isIssueMarked(issueMarks[x.entry.num], x.reasonKey))
+        .map((x) => ({ company: x.entry.company, kind: issueMarks[x.entry.num].kind })),
+    [buckets.issues, issueMarks],
+  );
+
+  // 写一条手动确认标记：本弹窗立即生效并持久化，下次检查不再重复提示
+  const saveIssueMark = (num: number, kind: "unfollowed" | "replied", company: string, reasonKey: string) => {
+    setIssueMarks((prev) => {
+      const next = withIssueMark(prev, num, kind, company, reasonKey);
+      writeIssueMarks(next);
+      return next;
+    });
+  };
 
   const markIssue = async (item: IssueItem, kind: "unfollowed" | "replied") => {
     const num = item.entry.num;
     if (issueBusy != null) return;
     setIssueError(null);
     if (kind === "unfollowed") {
-      // 只确认「还没跟进」：不改任何数据，行仍留在今日跟进里，从本次结果里划掉
-      setIssueMarks((prev) => ({ ...prev, [num]: { kind, company: item.entry.company } }));
+      // 只确认「还没跟进」：不改任何数据，行仍留在今日跟进里，从结果里划掉并记住
+      saveIssueMark(num, kind, item.entry.company, item.reasonKey);
       onToast(t("followups.batch.check.markedUnfollowedToast"));
       return;
     }
@@ -424,7 +450,7 @@ export function BatchCheckDialog({
         body: JSON.stringify({ n: String(num), status: "Responded", note: CHAT_REPLIED_STATUS_NOTE }),
       });
       if (!res.ok) throw new Error("status-failed");
-      setIssueMarks((prev) => ({ ...prev, [num]: { kind, company: item.entry.company } }));
+      saveIssueMark(num, kind, item.entry.company, item.reasonKey);
       onToast(t("followups.batch.check.respondedToast", { n: 1 }));
       onChanged();
     } catch {
@@ -745,11 +771,11 @@ export function BatchCheckDialog({
                       ))}
                     </>
                   )}
-                  {issueDoneList.length > 0 && (
+                  {confirmedIssues.length > 0 && (
                     <p className="text-[11px] text-faint">
                       {t("followups.batch.check.issuesHandledLine", {
-                        n: issueDoneList.length,
-                        items: issueDoneList
+                        n: confirmedIssues.length,
+                        items: confirmedIssues
                           .map(
                             (m) =>
                               `${m.company} · ${t(
