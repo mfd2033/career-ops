@@ -139,7 +139,13 @@ async function probeRecruiters(baseRows: UiRow[]): Promise<{ map: Map<number, Pr
   const diag: ProbeDiag = { failed: false, error: "", platformErrors: {}, platformCounts: {} };
   const probeRows = baseRows
     .filter((r) => SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url))
-    .map((r) => ({ num: r.num, platform: r.platform, jobId: jobIdFromPostingUrl(r.url) as string, url: r.url }));
+    .map((r) => ({
+      num: r.num,
+      platform: r.platform,
+      jobId: jobIdFromPostingUrl(r.url) as string,
+      url: r.url,
+      company: r.company,
+    }));
   if (!probeRows.length) return { map, diag };
   try {
     const res = await extRequest({ type: "followup-hr-probe", rows: probeRows }, PROBE_TIMEOUT_MS);
@@ -518,6 +524,38 @@ export function BatchAutoDialog({
       default:
         return s.reason;
     }
+  };
+
+  /** 预演窗跳过原因：同公司保留哪条里的「#编号」可点开那条职位页，其余原因仍是纯文本。 */
+  const skipReasonNode = (s: PlanSkip) => {
+    if (s.reason === "same-company-unknown-hr" && !probeDiag.failed && !probeDiag.platformErrors[s.row.platform]) {
+      const company = String(s.row.company || "").trim();
+      const keeper = company ? plan.sendable.find((r) => String(r.company || "").trim() === company) : null;
+      if (keeper) {
+        const marker = "\u0000KEEPNUM\u0000";
+        const parts = t("followups.batch.auto.skip.sameCompanyKept", { num: marker }).split(marker);
+        return (
+          <>
+            {parts[0]}
+            {keeper.url ? (
+              <a
+                href={keeper.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={t("followups.batch.auto.jobAria")}
+                className="underline decoration-dotted underline-offset-2 hover:decoration-solid"
+              >
+                #{keeper.num}
+              </a>
+            ) : (
+              <>#{keeper.num}</>
+            )}
+            {parts[1]}
+          </>
+        );
+      }
+    }
+    return skipReasonText(s);
   };
 
   const reasonTextFor = (code?: string) =>
@@ -943,7 +981,7 @@ export function BatchAutoDialog({
                       <span className="text-faint">
                         <JobTitleLink row={s.row} /> · #{s.row.num}
                       </span>{" "}
-                      <span className="text-amber-700 dark:text-amber-300">{skipReasonText(s)}</span>
+                      <span className="text-amber-700 dark:text-amber-300">{skipReasonNode(s)}</span>
                     </span>
                     <span className="ml-auto">
                       <PlatformTag platform={s.row.platform} />

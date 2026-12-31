@@ -162,3 +162,17 @@ test("接线守卫：HR 探测把猎聘放最后、给预算上限，并回传�
   assert.match(bg, /if \(hitBudget\) platformErrors\[key\] = "liepin-timeout";/);
   assert.match(bg, /if \(liepinJobIds\.size > 0 && matched\.size >= liepinJobIds\.size\) break;/);
 });
+
+test("接线守卫：BOSS 会话对不上的行去职位详情补招聘者，按「公司 + 招聘者姓名」区分同一 HR", () => {
+  const bg = readFileSync(join(ROOT, "extension", "background.js"), "utf8");
+  assert.match(bg, /const BOSS_DETAIL_CONCURRENCY = \d+;/);
+  assert.match(bg, /function securityIdFromZhipinUrl\(url\)/);
+  assert.match(bg, /async function fetchBossDetailHr\(tabId, securityId\)/);
+  assert.match(bg, /\/wapi\/zpgeek\/job\/detail\.json\?securityId=/);
+  assert.match(bg, /boss:hr:\$\{probeTxt\(company\)\}:\$\{name\}/, "BOSS 同一 HR 统一按公司 + 招聘者姓名成 key");
+  assert.match(bg, /if \(!s && !rejected && !off\) \{\s*if \(String\(r\.platform \|\| ""\)\.toLowerCase\(\) === "boss" && securityIdFromZhipinUrl\(r\.url\)\) unmatchedBoss\.push\(r\);/);
+  assert.match(bg, /const tabId = await findOrOpenScanTab\("boss", createdTabs\)/);
+  assert.match(bg, /const hit = await fetchBossDetailHr\(tabId, sid\)/);
+  const dlg = readFileSync(join(ROOT, "web/src/components/followups/batch-auto-dialog.tsx"), "utf8");
+  assert.match(dlg, /company: r\.company,/);
+});

@@ -2080,6 +2080,58 @@ async function waitForBossScanData(tabId, timeoutMs) {
 // 选中行的职位，给猎聘匹配阶段设个预算上限，超时先返回已拿到的结果并记下原因。
 const PROBE_LIEPIN_BUDGET_MS = 90000;
 
+// BOSS 同一个 HR 的会话只挂一个职位编号：同公司/同 HR 重复发的其他岗位（以及 HR 换过沟通职位的老会话）
+// 在消息列表里对不上号。这类行改成去职位详情接口补招聘者姓名，按「公司 + 招聘者姓名」认同一 HR，
+// 免得同公司不同 HR 被误当成同一人只发一条。详情接口一次一个 securityId（取自 tracker 里的职位链接）。
+const BOSS_DETAIL_CONCURRENCY = 4;
+function securityIdFromZhipinUrl(url) {
+  try {
+    const u = new URL(String(url || ""));
+    if (!/(^|\.)zhipin\.com$/i.test(u.hostname)) return "";
+    return String(u.searchParams.get("securityId") || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+async function fetchBossDetailHr(tabId, securityId) {
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      args: [securityId],
+      func: async (sid) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const r = await fetch("/wapi/zpgeek/job/detail.json?securityId=" + encodeURIComponent(sid), {
+            credentials: "include",
+            signal: controller.signal,
+          });
+          if (!r || !r.ok) return { ok: false, status: r && r.status };
+          const j = await r.json().catch(() => null);
+          if (!j || j.code !== 0 || !j.zpData) return { ok: false, code: j && j.code };
+          const zp = j.zpData;
+          const boss = zp.bossInfo || {};
+          return {
+            ok: true,
+            name: String(boss.name || "").trim(),
+            bossId: String(boss.encryptBossId || boss.bossId || zp.encryptBossId || "").trim(),
+          };
+        } catch (e) {
+          return { ok: false, error: String((e && e.message) || e) };
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    });
+    const r = res && res[0] && res[0].result;
+    return r && r.ok ? r : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---- 三站 MAIN-world 提取器（executeScript 序列化执行：函数内不能引用外部变量） ----
 
 function extScanBoss() {
@@ -3131,7 +3183,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             if (!byKey.has(k)) byKey.set(k, []);
             byKey.get(k).push(s);
           }
+          const probeTxt = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+          // BOSS 统一按「公司 + 招聘者姓名」做同一 HR 判定：会话匹配到的和详情接口补到的能对齐
+          const bossHrKey = (company, hrName, fallback) => {
+            const name = probeTxt(hrName);
+            if (name) return `boss:hr:${probeTxt(company)}:${name}`;
+            return fallback || "";
+          };
           const probe = [];
+          const unmatchedBoss = [];
           for (const r of rows) {
             if (!r || typeof r.num !== "number") continue;
             const k = `${String(r.platform || "").toLowerCase()}:${String(r.jobId || "").toLowerCase()}`;
@@ -3139,18 +3199,72 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const s = hits.find((x) => x.hrKey) || hits[0] || null;
             const rejected = hits.some((x) => x.rejected === true);
             const off = offline[r.num] === true || hits.some((x) => x.offline === true);
-            if (!s && !rejected && !off) continue;
+            if (!s && !rejected && !off) {
+              if (String(r.platform || "").toLowerCase() === "boss" && securityIdFromZhipinUrl(r.url)) unmatchedBoss.push(r);
+              continue;
+            }
+            const platform = String(r.platform || "").toLowerCase();
+            const company = probeTxt(r.company || (s && s.company) || "");
+            const hrKey = platform === "boss" ? bossHrKey(company, s && s.hrName, s && s.hrKey) : (s && s.hrKey) || "";
             probe.push({
               num: r.num,
               hrId: (s && s.hrId) || "",
               hrName: (s && s.hrName) || "",
-              hrKey: (s && s.hrKey) || "",
+              hrKey,
               lastText: (s && s.lastText) || "",
               lastFrom: (s && s.lastFrom) || "",
               lastDate: (s && s.lastDate) || "",
               rejected,
               offline: off,
             });
+          }
+          // 会话里对不上号（同 HR 会话挂在别的职位编号上 / 没聊过）的 BOSS 行：去职位详情补招聘者姓名
+          if (unmatchedBoss.length) {
+            const createdTabs = [];
+            try {
+              const tabId = await findOrOpenScanTab("boss", createdTabs);
+              const queue = unmatchedBoss.slice();
+              const details = new Map();
+              const worker = async () => {
+                while (queue.length) {
+                  const r = queue.shift();
+                  const sid = securityIdFromZhipinUrl(r.url);
+                  if (!sid) continue;
+                  const hit = await fetchBossDetailHr(tabId, sid);
+                  if (hit && hit.name) details.set(r.num, hit);
+                  await scanSleep(120);
+                }
+              };
+              await Promise.all(
+                Array.from({ length: Math.min(BOSS_DETAIL_CONCURRENCY, queue.length) }, () => worker()),
+              );
+              for (const r of unmatchedBoss) {
+                const hit = details.get(r.num);
+                if (!hit) continue;
+                const company = probeTxt(r.company || "");
+                probe.push({
+                  num: r.num,
+                  hrId: hit.bossId || "",
+                  hrName: hit.name,
+                  hrKey: bossHrKey(company, hit.name, hit.bossId ? `boss:${hit.bossId}` : ""),
+                  lastText: "",
+                  lastFrom: "",
+                  lastDate: "",
+                  rejected: false,
+                  offline: false,
+                });
+              }
+            } catch {
+              /* 补不到招聘者姓名就照旧：这些行没有 hrKey，回落到同公司只发一条 */
+            } finally {
+              for (const id of createdTabs) {
+                try {
+                  await chrome.tabs.remove(id);
+                } catch {
+                  /* 已关闭就算了 */
+                }
+              }
+            }
           }
           sendResponse({
             ok: true,

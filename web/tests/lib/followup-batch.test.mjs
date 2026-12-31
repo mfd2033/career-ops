@@ -1165,6 +1165,10 @@ test("批量自动跟进预演：探测失败/某站没扫到才提示原因并�
   assert.match(dlg, /sameCompanyProbeFailed/);
   assert.match(dlg, /sameCompanyKept/);
   assert.match(dlg, /const keeper = company \? plan\.sendable\.find/);
+  // 跳过原因里的保留编号 #N 可点击打开那条职位页
+  assert.match(dlg, /const skipReasonNode = \(s: PlanSkip\) => \{/);
+  assert.match(dlg, /\{skipReasonNode\(s\)\}/);
+  assert.match(dlg, /href=\{keeper\.url\}/);
 
   const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
   assert.ok(cluster.includes("同公司已有 #{num} 会发，先只发一条"), "缺同公司保留行的跳过文案");
