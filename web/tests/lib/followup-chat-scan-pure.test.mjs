@@ -116,3 +116,22 @@ test("接线守卫：智联 / 猎聘懒加载列表扫描前先滚到底加载�
   assert.ok(zi > 0 && zr > zi, "智联必须先 loadAllScanRows 再 extScanZhaopin");
   assert.ok(li > 0 && lr > li, "猎聘必须先 loadAllScanRows 再 extScanLiepin");
 });
+
+test("接线守卫：智联 / 猎聘扫描前先轮询等会话列表渲染出来，等不到才按读不到处理", () => {
+  const bg = readFileSync(join(ROOT, "extension", "background.js"), "utf8");
+  // 会话列表是页面加载后再异步渲染的：实测智联页面 complete 后约 1~2 秒才出现会话行
+  assert.match(bg, /const SCAN_WAIT_ROWS_TIMEOUT_MS = \d+;/);
+  assert.match(bg, /const SCAN_WAIT_ROWS_POLL_MS = \d+;/);
+  assert.match(bg, /async function waitForScanRows\(tabId, key, timeoutMs\)/);
+  assert.match(bg, /document\.querySelectorAll\(itemSel\)\.length/);
+  // 智联：等列表出现 → 滚到底加载全部 → 提取
+  const wz = bg.indexOf('await waitForScanRows(tabId, "zhaopin")');
+  const lz = bg.indexOf('await loadAllScanRows(tabId, "zhaopin")');
+  const sz = bg.indexOf("res = await runScanScript(tabId, extScanZhaopin)");
+  assert.ok(wz > 0 && lz > wz && sz > lz, "智联必须先等会话列表出现，再滚到底，再提取");
+  // 猎聘：抽屉打开后同样先等列表出现
+  const wl = bg.indexOf('await waitForScanRows(tabId, "liepin")');
+  const ll = bg.indexOf('await loadAllScanRows(tabId, "liepin")');
+  const sl = bg.indexOf("res = await runScanScript(tabId, extScanLiepin)");
+  assert.ok(wl > 0 && ll > wl && sl > ll, "猎聘必须先等会话列表出现，再滚到底，再提取");
+});

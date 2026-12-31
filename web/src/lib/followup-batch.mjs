@@ -432,6 +432,19 @@ export function buildSameHrDiscardNote(keepNum) {
 export const CHAT_REPLIED_STATUS_NOTE = "聊天记录检测到对方回复";
 
 /**
+ * 扩展扫描失败原因码 → 检查结果里那行提示的 i18n 键。
+ * 原因码来自 extension/background.js 写进 platformErrors 的值：no-sessions 是消息页上读不到会话列表
+ * （页面还没渲染完或登录已失效），drawer-unavailable 是猎聘「我的沟通」抽屉打不开；其它错误回落通用句。
+ * 只影响提示文字；手动确认标记的「同一失败原因」身份仍用通用的 extensionReason，旧确认不失效。
+ */
+export function platformErrorTextKey(code) {
+  const c = String(code == null ? "" : code).trim().toLowerCase();
+  if (c === "no-sessions") return "followups.batch.check.extensionNoSessions";
+  if (c === "drawer-unavailable") return "followups.batch.check.extensionDrawerUnavailable";
+  return "followups.batch.check.extensionReason";
+}
+
+/**
  * 批量自动跟进时职位页被站点弹回别处（岗位已下线/停招，扩展报 job-unavailable）：
  * 自动把该行状态改为 Expired（界面显示「职位已失效」），备注写明来源便于事后核对。
  */

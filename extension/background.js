@@ -1962,6 +1962,31 @@ async function loadAllScanRows(tabId, key) {
     .catch(() => null);
 }
 
+// 智联 / 猎聘的会话列表是页面加载完后再异步渲染的（智联实测页面 complete 后约 1~2 秒才出现会话行）。
+// 复用的已有标签页可能还在加载，新建标签页也只按页面 complete 粗等；列表还没渲染出来就扫会读到 0 条，
+// 被误判成「没有会话」。所以扫描前先轮询等列表出现，超时再按读不到处理。
+const SCAN_WAIT_ROWS_TIMEOUT_MS = 15000;
+const SCAN_WAIT_ROWS_POLL_MS = 400;
+async function waitForScanRows(tabId, key, timeoutMs) {
+  const cfg = SCAN_LOAD_ALL[key];
+  if (!cfg) return true;
+  const waitMs = typeof timeoutMs === "number" ? timeoutMs : SCAN_WAIT_ROWS_TIMEOUT_MS;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const count = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        args: [cfg.item],
+        func: (itemSel) => document.querySelectorAll(itemSel).length,
+      })
+      .then((r) => (r && r[0] && typeof r[0].result === "number" ? r[0].result : 0))
+      .catch(() => 0);
+    if (count > 0) return true;
+    if (Date.now() >= deadline) return false;
+    await scanSleep(SCAN_WAIT_ROWS_POLL_MS);
+  }
+}
+
 // ---- 三站 MAIN-world 提取器（executeScript 序列化执行：函数内不能引用外部变量） ----
 
 function extScanBoss() {
@@ -2478,12 +2503,14 @@ async function scanFollowupPlatforms(platforms, opts) {
           // 以 chatStore 全量会话为准，DOM 行只兜底；先整理再走下面的统一归一
           if (res && res.ok === true) res = { ok: true, sessions: CHAT_SCAN.buildBossSessions(res) };
         } else if (key === "zhaopin") {
+          await waitForScanRows(tabId, "zhaopin");
           await loadAllScanRows(tabId, "zhaopin");
           res = await runScanScript(tabId, extScanZhaopin);
         } else if (key === "liepin") {
           const opened = await ensureLiepinDrawerOpen(tabId);
           if (!opened) scanError = "drawer-unavailable";
           else {
+            await waitForScanRows(tabId, "liepin");
             await loadAllScanRows(tabId, "liepin");
             res = await runScanScript(tabId, extScanLiepin);
           }

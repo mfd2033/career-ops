@@ -31,6 +31,7 @@ import {
   jobIdFromPostingUrl,
   keepStillTracked,
   normalizeBatchConfig,
+  platformErrorTextKey,
   splitIntoBatches,
   summarizeCheckProgress,
   validateBatchConfig,
@@ -840,6 +841,29 @@ test("文案：followups.batch.* 键在 en 与 zh 两块一一对应", () => {
   const missingEn = [...zhKeys].filter((k) => !enKeys.has(k));
   assert.deepEqual(missingZh, [], `zh 缺键: ${missingZh.join(", ")}`);
   assert.deepEqual(missingEn, [], `en 缺键: ${missingEn.join(", ")}`);
+});
+
+test("扩展失败原因：按原因码给具体提示，未知码回落通用句；手动标记身份仍用通用键", () => {
+  assert.equal(platformErrorTextKey("no-sessions"), "followups.batch.check.extensionNoSessions");
+  assert.equal(platformErrorTextKey("drawer-unavailable"), "followups.batch.check.extensionDrawerUnavailable");
+  assert.equal(platformErrorTextKey("scan-failed"), "followups.batch.check.extensionReason");
+  assert.equal(platformErrorTextKey("Cannot access contents of the page"), "followups.batch.check.extensionReason");
+  assert.equal(platformErrorTextKey(null), "followups.batch.check.extensionReason");
+  assert.equal(platformErrorTextKey(undefined), "followups.batch.check.extensionReason");
+
+  const dlg = webSrc("components/followups/batch-check-dialog.tsx");
+  assert.match(dlg, /platformErrorTextKey\(platformErrors\[platform\]\)/);
+  assert.match(dlg, /t\(x\.reasonTextKey \?\? x\.reasonKey\)/);
+  // 之前按 extensionReason 确认过的行（本机标记）不因提示细化而重新冒出来
+  assert.match(dlg, /reasonKey: "followups\.batch\.check\.extensionReason",\s*reasonTextKey:/);
+
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  const zhAt = cluster.indexOf("export const zh: Dict = {");
+  assert.ok(zhAt > 0, "找不到 zh 块");
+  for (const key of ["extensionNoSessions", "extensionDrawerUnavailable"]) {
+    assert.ok(cluster.slice(0, zhAt).includes(`"followups.batch.check.${key}"`), `en 缺 ${key}`);
+    assert.ok(cluster.slice(zhAt).includes(`"followups.batch.check.${key}"`), `zh 缺 ${key}`);
+  }
 });
 
 test("预计剩余时间：每条平均发送耗时 + 剩余条目之间的平均间隔，最后一条后不算等待", () => {

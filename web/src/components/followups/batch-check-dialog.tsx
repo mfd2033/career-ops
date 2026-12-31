@@ -19,6 +19,7 @@ import {
   isAlreadyRepliedStatus,
   jobIdFromPostingUrl,
   keepStillTracked,
+  platformErrorTextKey,
   summarizeCheckProgress,
 } from "@/lib/followup-batch.mjs";
 import {
@@ -71,6 +72,8 @@ type IssueItem = {
   platform: string;
   kind: "unsupported" | "failed";
   reasonKey: string;
+  /** 显示用的细分原因（可选）：缺省时直接用 reasonKey；手动标记的身份仍按 reasonKey 记 */
+  reasonTextKey?: string;
   /** 扩展扫回来的最后一条消息原文（没扫到时为空串） */
   text: string;
 };
@@ -315,6 +318,7 @@ export function BatchCheckDialog({
           platform,
           kind: "failed",
           reasonKey: "followups.batch.check.extensionReason",
+          reasonTextKey: platformErrorTextKey(platformErrors[platform]),
           text: c.text ?? "",
         });
       } else if (c.kind === "unknown") {
@@ -1021,7 +1025,7 @@ export function BatchCheckDialog({
                                   : t("followups.batch.check.failedTitle")}
                               </Badge>
                             </div>
-                            <div className="mt-0.5 text-[11px] text-faint">{t(x.reasonKey)}</div>
+                            <div className="mt-0.5 text-[11px] text-faint">{t(x.reasonTextKey ?? x.reasonKey)}</div>
                             {/* 有网页聊天窗口的平台：未跟进 / 已回复挪到聊天窗口里直接点（状态胶囊改「已回复」+ 未跟进按钮），
                                 「系统消息」留在这里：聊天看过后有点开对话的是平台通知，直接划掉并把原文收进系统消息库；
                                 前程无忧网页端没有聊天，仍在这里手动标。 */}
