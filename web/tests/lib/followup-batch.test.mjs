@@ -400,6 +400,28 @@ test("检查进度接线：扩展逐站推送 → web-bridge 转发 → 弹窗�
   assert.doesNotMatch(dlg, /animate-pulse rounded-full bg-brand/);
 });
 
+test("自动跟进失败诊断：首页 tab 不复用、下线岗位单独报 job-unavailable、no-input 带页面详情", () => {
+  const bg = repoFile("extension/background.js");
+  // 根路径 tab（站点首页，path=""）不能当同职位页复用："" 是任何路径的前缀
+  assert.match(bg, /const key = urlMatchKey\(raw\);\s*if \(!key \|\| !key\.path\) return null;/);
+  assert.match(bg, /if \(!k \|\| !k\.path \|\| k\.origin !== key\.origin\) return false;/);
+  // 原始 URL 一起交给内容脚本，用来判断职位页有没有被重定向走
+  assert.match(bg, /type: "followup-send", text, entryClicked, jobContact, url/);
+
+  const send = repoFile("extension/followup-send.js");
+  assert.match(send, /reason: "job-unavailable"/);
+  assert.match(send, /function describePageState\(\)/);
+  assert.match(send, /detail: `\$\{entryClicked \? "after-entry" : "job-page"\} \| \$\{describePageState\(\)\}`/);
+
+  for (const rel of ["components/followups/batch-auto-dialog.tsx", "components/followups/auto-followup-dialog.tsx"]) {
+    assert.match(webSrc(rel), /"job-unavailable"/, `${rel} 的原因码表缺 job-unavailable`);
+  }
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  const zhAt = cluster.indexOf("export const zh: Dict = {");
+  assert.ok(cluster.slice(0, zhAt).includes('"followups.autoReason.job-unavailable"'), "en 缺 job-unavailable 文案");
+  assert.ok(cluster.slice(zhAt).includes('"followups.autoReason.job-unavailable"'), "zh 缺 job-unavailable 文案");
+});
+
 test("文案：followups.batch.* 键在 en 与 zh 两块一一对应", () => {
   const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
   const zhAt = cluster.indexOf("export const zh: Dict = {");

@@ -89,6 +89,37 @@
     return best ? candidates[best.index].el : null;
   }
 
+  /** 页面上所有可见的「立即沟通 / 继续沟通」类入口文字（给失败详情用）。 */
+  function chatEntryTexts() {
+    const out = [];
+    for (const el of document.querySelectorAll("button, a, [role='button']")) {
+      const text = (el.innerText || "").replace(/\s+/g, "");
+      if (!text || text.length > 8) continue;
+      if (!/立即沟通|继续沟通|继续聊|聊一聊|发消息|在线沟通|打招呼/.test(text)) continue;
+      if (!isVisible(el)) continue;
+      if (!out.includes(text)) out.push(text);
+    }
+    return out;
+  }
+
+  /** 找不到聊天框时写进失败详情：页面停在哪、有没有沟通入口、像不像登录/验证/下线页。 */
+  function describePageState() {
+    const path = `${location.origin}${location.pathname}`;
+    let body = "";
+    try {
+      body = String((document.body && document.body.innerText) || "").replace(/\s+/g, " ").slice(0, 800);
+    } catch {
+      body = "";
+    }
+    const flags = [];
+    if (/安全验证|请完成验证|滑块验证|验证码|captcha/i.test(body)) flags.push("verify");
+    if (/登录|扫码登录|密码登录/.test(body)) flags.push("login");
+    if (/已下线|停止招聘|职位已关闭|职位不存在|已关闭|已结束/.test(body)) flags.push("closed");
+    const entries = chatEntryTexts();
+    const inputs = inputCandidates().filter((c) => c.desc.visible === true).length;
+    return `page=${path} | entry=${entries.join("/") || "none"} | inputs=${inputs}${flags.length ? ` | flags=${flags.join(",")}` : ""}`;
+  }
+
   /** 等聊天框出现（只等，不点任何按钮：点入口在 runSend 里单独处理）。 */
   async function findInput(timeoutMs) {
     const deadline = Date.now() + timeoutMs;
@@ -475,6 +506,15 @@
     // 该岗位的「继续沟通」进来的（点完必然跳页，本脚本往往等不到那之后）。
     const entryClicked = Boolean(msg && msg.entryClicked === true);
     clickedChatEntry = entryClicked;
+    // 目标职位页的路径（SW 把原始 URL 一起带下来）：没点过入口却停在别的路径上
+    // 说明职位页被站点重定向走了（岗位已下线/停招 → 弹回首页或列表页）。
+    const targetPath = (() => {
+      try {
+        return new URL(String((msg && msg.url) || "")).pathname.replace(/\/+$/, "");
+      } catch {
+        return "";
+      }
+    })();
 
     let input = currentInput();
     if (!input && !entryClicked) {
@@ -492,7 +532,25 @@
       }
     }
     if (!input) input = await findInput(6000);
-    if (!input) return { ok: false, status: "failed", reason: "no-input", site: site ? site.id : null };
+    if (!input) {
+      const curPath = location.pathname.replace(/\/+$/, "");
+      if (!entryClicked && targetPath && curPath !== targetPath) {
+        return {
+          ok: false,
+          status: "failed",
+          reason: "job-unavailable",
+          site: site ? site.id : null,
+          detail: `目标岗位页跳到了 ${location.origin}${location.pathname}（岗位已下线或已停止招聘）`,
+        };
+      }
+      return {
+        ok: false,
+        status: "failed",
+        reason: "no-input",
+        site: site ? site.id : null,
+        detail: `${entryClicked ? "after-entry" : "job-page"} | ${describePageState()}`,
+      };
+    }
 
     // BOSS 的会话列表页默认打开上一条会话。只有「本次从该岗位详情页点了继续沟通
     // 才落到这个聊天页」时，右侧才是这条岗位的招聘者；否则无从判断发给谁，

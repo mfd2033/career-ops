@@ -30,6 +30,7 @@ const REASON_CODES = [
   "no-url",
   "no-tab",
   "no-input",
+  "job-unavailable",
   "no-send",
   "unknown-target",
   "input-not-registered",

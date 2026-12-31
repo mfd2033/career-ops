@@ -1329,12 +1329,16 @@ function urlMatchKey(raw) {
 /** 找已开的同职位页（同 origin，路径相同或互为前缀）。 */
 async function findFollowupTab(raw) {
   const key = urlMatchKey(raw);
-  if (!key) return null;
+  if (!key || !key.path) return null;
   const tabs = await chrome.tabs.query({}).catch(() => []);
   const hits = tabs.filter((tab) => {
     if (!tab.url) return false;
     const k = urlMatchKey(tab.url);
-    if (!k || k.origin !== key.origin) return false;
+    // 根路径 tab（站点首页，path=""）不能当同职位页复用："" 是任何路径的前缀，
+    // 一旦站点有首页 tab（含上一个岗位已下线被弹回首页的情况），后续每个职位都会
+    // 被塞进这个首页 tab 里找不到聊天框 → no-input（2026-12-31 实证：#1900 弹回首页后
+    // #1899 紧接着复用该 tab 失败）。
+    if (!k || !k.path || k.origin !== key.origin) return false;
     return k.path === key.path || k.path.startsWith(`${key.path}/`) || key.path.startsWith(`${k.path}/`);
   });
   if (!hits.length) return null;
@@ -1424,7 +1428,7 @@ async function sendFollowup(msg, sender) {
   let jobContact = "";
   for (let attempt = 0; attempt < FOLLOWUP_CONTENT_RETRY; attempt += 1) {
     try {
-      const res = await chrome.tabs.sendMessage(tab.id, { type: "followup-send", text, entryClicked, jobContact });
+      const res = await chrome.tabs.sendMessage(tab.id, { type: "followup-send", text, entryClicked, jobContact, url });
       if (res && res.status === "navigating") {
         // 上一次一个字都没写，只是点了入口：等聊天页加载完再来一次，不算发送重试。
         // 岗位页上读到的招聘者姓名一起带过去，聊天窗读不到名字时用它兜。
