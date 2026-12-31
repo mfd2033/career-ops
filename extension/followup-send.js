@@ -120,6 +120,41 @@
     return `page=${path} | entry=${entries.join("/") || "none"} | inputs=${inputs}${flags.length ? ` | flags=${flags.join(",")}` : ""}`;
   }
 
+  // 与 web/src/lib/followup-batch.mjs 的 HR_REJECTION_RE 同口径：HR 已经说不合适/招满/关闭。
+  const CHAT_REJECTION_RE =
+    /不合适|不太合适|不适合|不符合|不太符合|不匹配|不太匹配|不吻合|未通过|没通过|没有通过|不通过|不满足|暂不考虑|不予考虑|不考虑|暂不安排|暂不合适|暂不需要|不需要了|已经招满|已招满|招满了|名额已满|招到人|找到合适|已有人选|有人选了|不太感兴趣|职位已关闭|岗位已关闭|职位已下线|岗位已下线|已停止招聘|停止招聘|暂停招聘|不再招聘/;
+
+  /** 聊天窗/聊天头部（而非整页推荐位）里是否已经出现明确的拒绝或不合适状态。 */
+  function chatRejectionHit(inputEl) {
+    const scope = chatScopeOf(inputEl);
+    if (!scope || scope === document.body) return "";
+    const readings = [];
+    const header = chatHeaderOf(scope);
+    if (header) readings.push(String(header.innerText || ""));
+    readings.push(...readMessages(inputEl));
+    for (const raw of readings) {
+      const text = String(raw || "").replace(/\s+/g, " ").trim();
+      if (text && CHAT_REJECTION_RE.test(text)) return text.slice(0, 160);
+    }
+    return "";
+  }
+
+  /** 通过 SW 抓详情页 HTML 判职位是否已下线（只读，不发消息）。 */
+  function checkJobOfflineViaSw(url) {
+    if (!url || typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.sendMessage !== "function") {
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: "check-job-offline", url }, (res) => {
+          resolve(!!(res && res.ok === true && res.offline === true));
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
   /** 等聊天框出现（只等，不点任何按钮：点入口在 runSend 里单独处理）。 */
   async function findInput(timeoutMs) {
     const deadline = Date.now() + timeoutMs;
@@ -543,6 +578,20 @@
           detail: `目标岗位页跳到了 ${location.origin}${location.pathname}（岗位已下线或已停止招聘）`,
         };
       }
+      // 没跳走但页面本身已关闭/失效（或详情页 HTML 明确判下线）：报 job-unavailable，
+      // 让自动跟进把该行标成绩效已失效，而不是模糊的 no-input/no-entry。
+      const pageState = describePageState();
+      const closedByPage = /flags=[^|]*closed/.test(pageState);
+      const offline = closedByPage || (await checkJobOfflineViaSw(location.href));
+      if (offline) {
+        return {
+          ok: false,
+          status: "failed",
+          reason: "job-unavailable",
+          site: site ? site.id : null,
+          detail: `职位页已关闭/失效 | ${pageState}`,
+        };
+      }
       return {
         ok: false,
         status: "failed",
@@ -562,6 +611,20 @@
         reason: "unknown-target",
         site: "boss",
         detail: `entry | 页面停在会话列表，本次没有经过岗位页的继续沟通 ; ${describeInput(input)} ; ${describeSendArea(input)}`,
+      };
+    }
+
+    // 发之前再看一眼当前聊天：HR 已经回了「不合适/不符合/已招满」或平台标了「已拒绝」，
+    // 或者职位在聊天里显示已下线 —— 一律停手，绝不再补一条跟进。
+    const rejectionHit = chatRejectionHit(input);
+    if (rejectionHit) {
+      return {
+        ok: false,
+        status: "failed",
+        reason: "chat-rejected",
+        contact: readContact(input) || String((msg && msg.jobContact) || ""),
+        site: site ? site.id : null,
+        detail: `聊天里已有拒绝/不合适信息：${rejectionHit}`,
       };
     }
 

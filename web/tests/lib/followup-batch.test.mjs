@@ -18,6 +18,11 @@ import {
   groupByHr,
   initCheckProgress,
   isAlreadyRepliedStatus,
+  isHrRejectionText,
+  HR_REJECTION_RE,
+  HR_REJECTED_STATUS,
+  HR_REJECTED_STATUS_NOTE,
+  CHAT_OFFLINE_STATUS_NOTE,
   isSystemNoticeText,
   SYSTEM_NOTICE_RE,
   isOpaqueSystemNotice,
@@ -130,6 +135,21 @@ test("buildBatchPlan：手填占位符跳过、认不出 HR 的同公司只发�
   assert.deepEqual(plan.sendable.map((r) => r.num), [2, 4]);
   assert.deepEqual(plan.skipped[0].tokens, ["{城市}"]);
 
+  // 预检拦下的行（HR 已拒绝/不合适、职位已失效）不进发送队列，按原因跳过
+  const blockedPlan = buildBatchPlan(rows, {
+    manualMissing: { 1: ["{城市}"] },
+    blocked: { 2: "hr-rejected", 4: "job-offline" },
+  });
+  assert.deepEqual(
+    blockedPlan.skipped.map((s) => [s.row.num, s.reason]),
+    [
+      [1, "manual-placeholder"],
+      [2, "hr-rejected"],
+      [4, "job-offline"],
+    ],
+  );
+  assert.deepEqual(blockedPlan.sendable.map((r) => r.num), [3]);
+
   // 超过单批上限的行不再进跳过，全部进 sendable，由分批函数切开逐批自动执行
   const many = Array.from({ length: 5 }, (_, i) => makeRow(10 + i, `公司${i}`, { hrKey: `k${i}` }));
   const all = buildBatchPlan(many);
@@ -185,6 +205,44 @@ test("classifyChatCheck：未记录 / 已记录不再报 / 对方回复 / 认不
   assert.equal(out[0].contact, "张女士");
   assert.equal(out[0].date, "2026-12-26");
   assert.equal(out[0].text, "您好，想问下进度");
+});
+
+test("HR 拒绝 / 不合适 / 平台已拒绝：归 rejected，不再当普通回复或要求继续跟进", () => {
+  const rows = [
+    { num: 1, platform: "boss", jobId: "j1", lastFollowupDate: null },
+    { num: 2, platform: "boss", jobId: "j2", lastFollowupDate: null, status: "responded" },
+    { num: 3, platform: "zhaopin", jobId: "j3", lastFollowupDate: null },
+    { num: 4, platform: "boss", jobId: "j4", lastFollowupDate: "2026-12-20" },
+    { num: 5, platform: "boss", jobId: "j5", lastFollowupDate: null },
+  ];
+  const sessions = [
+    { platform: "boss", jobId: "j1", lastText: "不好意思，您的情况不太符合我们的要求", lastDate: "2026-12-31", lastFrom: "hr" },
+    { platform: "boss", jobId: "j2", lastText: "岗位已经招满了，感谢关注", lastDate: "2026-12-30", lastFrom: "hr" },
+    { platform: "zhaopin", jobId: "j3", lastText: "好的", lastDate: "2026-12-31", lastFrom: "me", rejected: true },
+    { platform: "boss", jobId: "j4", lastText: "您好，我想跟进一下这个岗位的进度", lastDate: "2026-12-31", lastFrom: "me" },
+    { platform: "boss", jobId: "j5", lastText: "方便发一份简历吗？", lastDate: "2026-12-31", lastFrom: "hr" },
+  ];
+  const out = classifyChatCheck(rows, sessions);
+  assert.deepEqual(
+    out.map((x) => [x.num, x.kind]),
+    [
+      [1, "rejected"],
+      [2, "rejected"],
+      [3, "rejected"],
+      [4, "unrecorded"],
+      [5, "replied"],
+    ],
+  );
+  assert.equal(isHrRejectionText("不太合适，祝您找到好工作"), true);
+  assert.equal(isHrRejectionText("方便发一份简历吗？"), false);
+  // 与扩展侧判定同口径：同一组句子两边都判一致
+  const bg = readFileSync(join(here, "../../../extension/background.js"), "utf8");
+  const m = bg.match(/const SCAN_REJECTION_RE =\s*(\/[\s\S]*?\/);/);
+  assert.ok(m, "background.js 缺 SCAN_REJECTION_RE");
+  assert.equal(m[1], HR_REJECTION_RE.toString());
+  assert.equal(HR_REJECTED_STATUS, "Rejected");
+  assert.match(HR_REJECTED_STATUS_NOTE, /拒绝|不合适/);
+  assert.match(CHAT_OFFLINE_STATUS_NOTE, /失效/);
 });
 
 test("系统提示语不算「对方已回复」：看不到内容/分不清谁发的（App 查看提示、附件、撤回）归 unknown，能看明白的（简历已发送/同意）归 none", () => {
@@ -385,19 +443,20 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   assert.match(dlg, /CHAT_REPLIED_STATUS_NOTE/);
   // 处理完一批（补录 / 改已回复）不关窗：成功的行移出列表，窗口留给用户自己关；
   // 当前页签清空了就切到还有待处理项的页签（另一类结果 → 不支持 / 失败）
-  assert.match(dlg, /const finishApplied = \(kind: "unrec" \| "replied", doneNums: number\[\], failed: boolean\) => \{/);
+  assert.match(dlg, /const finishApplied = \(kind: "unrec" \| "replied" \| "rejected", doneNums: number\[\], failed: boolean\) => \{/);
   const faStart = dlg.indexOf("const finishApplied");
   const faEnd = dlg.indexOf("const applyBackfill", faStart);
   const faBody = dlg.slice(faStart, faEnd);
   assert.doesNotMatch(faBody, /onClose\(\)/, "补录 / 改为已回复后不得自动关窗");
-  assert.match(faBody, /if \(kind === "unrec" && remainingUnrec === 0\) \{/);
-  assert.match(faBody, /else if \(remainingIssues > 0\) setActiveTab\("issues"\);/);
+  assert.match(faBody, /if \(remainingSelf === 0\) \{/);
+  assert.match(faBody, /: remainingIssues > 0\s*\? "issues"/);
+  assert.match(faBody, /const nextTab = \(\): typeof activeTab \| null =>/);
   assert.match(dlg, /setHandled\(nextHandled\)/);
   assert.match(dlg, /followups\.batch\.check\.allHandled/);
   // 检查结果每条可跳转到对应聊天窗口核对（复用既有 ChatJumpButton）
   assert.match(dlg, /import \{ ChatJumpButton \} from "@\/components\/followups\/chat-jump-button"/);
   assert.match(dlg, /<ChatJumpButton entry=\{x\.entry\} variant="row" onNotify=\{onToast\} \/>/);
-  assert.equal((dlg.match(/<ChatJumpButton[\s>]/g) || []).length, 3, "未记录 / 对方已回复 / 失败 三类条目都应有聊天跳转入口");
+  assert.equal((dlg.match(/<ChatJumpButton[\s>]/g) || []).length, 5, "未记录 / 对方已回复 / 已拒绝 / 职位已失效 / 失败 条目都应有聊天跳转入口");
   // 弹窗不超过视口、滚动条隐藏
   assert.match(dlg, /max-h-\[calc\(100dvh-2rem\)\]/);
   assert.match(dlg, /hide-scrollbar/);
@@ -440,8 +499,8 @@ test("已放弃 / 跳过的行不再出现在检查结果里：弹窗按最新�
   // 弹窗开着期间别处改了状态（如改成跳过）：订阅数据变更事件重取名单，行随名单消失
   assert.match(dlg, /window\.addEventListener\("co-data-changed", onDataChanged\)/);
   assert.match(dlg, /window\.removeEventListener\("co-data-changed", onDataChanged\)/);
-  // 补录 / 改为已回复 / 标记已回复三个写入口都先重取最新名单，只动仍在跟进列表里的行
-  assert.equal((dlg.match(/const live = await loadLiveNums\(\);/g) || []).length, 3, "三个写回入口都要先核对最新名单");
+  // 补录 / 改为已回复 / 改为已拒绝 / 标记已回复四个写入口都先重取最新名单，只动仍在跟进列表里的行
+  assert.equal((dlg.match(/const live = await loadLiveNums\(\);/g) || []).length, 4, "四个写回入口都要先核对最新名单");
   assert.match(dlg, /const targets = live \? picked\.filter\(\(x\) => live\.has\(x\.entry\.num\)\) : picked;/);
   assert.match(dlg, /if \(live && \(!live\.has\(num\) \|\| isAlreadyRepliedStatus\(live\.get\(num\)\)\)\) return;/);
   // 跟进页也订阅全局数据变更事件并重取，别处改了状态列表跟着更新
@@ -644,6 +703,48 @@ test("检查进度：没有职位编号的行先算完成，逐站事件累计�
   assert.equal(same, st);
 });
 
+test("检查进度：逐行验活每核完一行推一次，单站计数逐格上涨、不出现 0 直接跳到满格", () => {
+  const checkable = [
+    { num: 1, platform: "boss" },
+    { num: 2, platform: "boss" },
+    { num: 3, platform: "boss" },
+    { num: 4, platform: "zhaopin" },
+    { num: 5, platform: "zhaopin" },
+  ];
+  const payload = checkable.map((r) => ({ num: r.num }));
+  let st = initCheckProgress(checkable, payload);
+
+  // 扩展侧：BOSS 逐行验活核完 3 行，每行推一条 verifying，done 依次 1、2、3
+  const bossDone = [];
+  for (let done = 1; done <= 3; done++) {
+    st = applyCheckProgress(st, { platform: "boss", step: "verifying", done });
+    const sum = summarizeCheckProgress(st);
+    bossDone.push(sum.platforms.find((p) => p.platform === "boss").done);
+    assert.equal(sum.last.step, "verifying");
+  }
+  assert.deepEqual(bossDone, [1, 2, 3], "BOSS 计数应逐行上涨，不能停在 0 直到整站 done");
+  assert.equal(summarizeCheckProgress(st).percent, 60);
+
+  // 智联开扫：读列表阶段计数不动；逐行验活时同样逐格涨到满格，最后 done 事件收尾
+  st = applyCheckProgress(st, { platform: "zhaopin", step: "reading", done: 0 });
+  assert.deepEqual(summarizeCheckProgress(st).platforms.find((p) => p.platform === "zhaopin"), {
+    platform: "zhaopin",
+    done: 0,
+    total: 2,
+  });
+  const zhDone = [];
+  for (let done = 1; done <= 2; done++) {
+    st = applyCheckProgress(st, { platform: "zhaopin", step: "verifying", done });
+    zhDone.push(summarizeCheckProgress(st).platforms.find((p) => p.platform === "zhaopin").done);
+  }
+  assert.deepEqual(zhDone, [1, 2]);
+  st = applyCheckProgress(st, { platform: "zhaopin", step: "done", done: 2 });
+  const fin = summarizeCheckProgress(st);
+  assert.equal(fin.done, 5);
+  assert.equal(fin.percent, 100);
+  assert.equal(fin.last.step, "done");
+});
+
 test("检查进度接线：扩展逐站推送 → web-bridge 转发 → 弹窗订阅并渲染进度条/三站计数", () => {
   const bg = repoFile("extension/background.js");
   assert.match(bg, /function scanFollowupPlatforms\(platforms, opts\)/);
@@ -653,6 +754,12 @@ test("检查进度接线：扩展逐站推送 → web-bridge 转发 → 弹窗�
   assert.match(bg, /report\(key, "matching"/);
   assert.match(bg, /type: "followup-chat-progress"/);
   assert.match(bg, /scanFollowupPlatforms\(scanPlatformsOf\(rows\), \{ rows, onProgress \}\)/);
+  // 逐行验活：每核完一行推一次 verifying，done 取已核行数；扫描成功的站最后才推 done 收尾
+  assert.match(bg, /report\(key, "verifying", \{ done: Math\.min\(total, countedNums\.size\) \}\)/);
+  assert.match(bg, /onVerified/);
+  assert.match(bg, /if \(scanned\) report\(key, "done", \{ done: total \}\);/);
+  // 验活已并进逐站扫描，两个入口不再各扫一遍
+  assert.doesNotMatch(bg, /const offline = await checkRowsOffline\(rows\)/);
 
   const bridge = repoFile("extension/web-bridge.js");
   assert.match(bridge, /msg\.type === "followup-chat-progress"/);
@@ -667,6 +774,7 @@ test("检查进度接线：扩展逐站推送 → web-bridge 转发 → 弹窗�
   assert.match(dlg, /applyCheckProgress\(/);
   assert.match(dlg, /summarizeCheckProgress\(/);
   assert.match(dlg, /initCheckProgress\(/);
+  assert.match(dlg, /last\.step === "verifying"/);
   assert.match(dlg, /style=\{\{ width: `\$\{prog\.percent\}%` \}\}/);
   assert.match(dlg, /prog\.done\} \/ \{prog\.total\}/);
   assert.doesNotMatch(dlg, /animate-pulse rounded-full bg-brand/);

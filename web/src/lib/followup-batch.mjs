@@ -145,6 +145,9 @@ export function buildBatchPlan(rows, opts = {}) {
   const keepByHr = opts.keepByHr && typeof opts.keepByHr === "object" ? opts.keepByHr : {};
   const discardRestByHr = opts.discardRestByHr && typeof opts.discardRestByHr === "object" ? opts.discardRestByHr : {};
   const manualMissing = opts.manualMissing && typeof opts.manualMissing === "object" ? opts.manualMissing : {};
+  // 预检拦下的行（HR 已拒绝/不合适、职位已失效）：{ [num]: "hr-rejected" | "job-offline" }
+  // 不再进入发送队列；调用方按原因把状态改成已拒绝 / 职位已失效。
+  const blocked = opts.blocked && typeof opts.blocked === "object" ? opts.blocked : {};
 
   const sendable = [];
   const discarded = [];
@@ -152,6 +155,11 @@ export function buildBatchPlan(rows, opts = {}) {
   const companySeen = new Set();
 
   const trySend = (row, { noHr = false } = {}) => {
+    const blockedReason = blocked[row.num];
+    if (blockedReason) {
+      skipped.push({ row, reason: blockedReason });
+      return;
+    }
     const tokens = Array.isArray(manualMissing[row.num]) ? manualMissing[row.num] : [];
     if (tokens.length) {
       skipped.push({ row, reason: "manual-placeholder", tokens });
@@ -247,6 +255,23 @@ export function isOpaqueSystemNotice(text) {
   return SYSTEM_OPAQUE_RE.test(s);
 }
 
+// HR 明确表示不合适 / 已招满 / 岗位关闭的话术。命中即视为「已拒绝」：自动跟进不再触达，
+// 批量检查单列为「已拒绝」让用户改状态。与 extension/background.js 的 SCAN_REJECTION_RE
+// 同口径（单测比对）。
+export const HR_REJECTION_RE =
+  /不合适|不太合适|不适合|不符合|不太符合|不匹配|不太匹配|不吻合|未通过|没通过|没有通过|不通过|不满足|暂不考虑|不予考虑|不考虑|暂不安排|暂不合适|暂不需要|不需要了|已经招满|已招满|招满了|名额已满|招到人|找到合适|已有人选|有人选了|不太感兴趣|职位已关闭|岗位已关闭|职位已下线|岗位已下线|已停止招聘|停止招聘|暂停招聘|不再招聘/;
+
+export function isHrRejectionText(text) {
+  const s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  return !!s && HR_REJECTION_RE.test(s);
+}
+
+/** 聊天里 HR 已拒绝 / 平台标记不合适时，自动跟进预检拦下并把状态改为 Rejected。 */
+export const HR_REJECTED_STATUS = "Rejected";
+export const HR_REJECTED_STATUS_NOTE = "聊天记录显示 HR 已拒绝/不合适";
+/** 批量检查聊天记录时按详情页判为职位已失效的状态备注。 */
+export const CHAT_OFFLINE_STATUS_NOTE = "聊天记录检查：职位已失效";
+
 /**
  * 已经走到「已回复 / 面试中」的行：对方再发消息是意料之中，不用再把状态改成已回复；
  * 对面试中的行写回「已回复」还会把状态回退。
@@ -261,6 +286,7 @@ export function isAlreadyRepliedStatus(status) {
  * 把扩展扫回的会话列表（按平台 + 职位编号）对回待跟进行，得出每行结论：
  *   unrecorded — 最后一条是我方发的，且日期晚于已记录的最后跟进日（或从未记录）
  *   replied    — 最后一条是对方（HR）发的，且该行当前状态还不是已回复 / 面试中
+ *   rejected   — 平台标了已拒绝/不合适，或 HR 最后一句明确表示不合适/已招满/岗位关闭
  *   none       — 没有该职位的会话，或最后一条我方消息不晚于已记录日期，
  *                或对方回了消息但该行已经是已回复 / 面试中（不用再改状态），
  *                或最后一条是能看明白内容的平台系统消息（投递流水、简历通知、交换联系方式等，不是 HR 回复）
@@ -268,7 +294,7 @@ export function isAlreadyRepliedStatus(status) {
  *   unsupported— 平台不支持（前程无忧）或缺职位编号
  *
  * @param rows [{ num, platform, jobId, lastFollowupDate, status? }]  status 取当前跟进列表里的状态
- * @param sessions [{ platform, jobId, hrId?, hrName?, lastText?, lastDate?, lastFrom? }]
+ * @param sessions [{ platform, jobId, hrId?, hrName?, lastText?, lastDate?, lastFrom?, rejected? }]
  * @param options { systemTexts?: Iterable<string> }  用户手动标记积累的系统消息文案库（整句精确匹配）
  */
 export function classifyChatCheck(rows, sessions, options) {
@@ -318,6 +344,9 @@ export function classifyChatCheck(rows, sessions, options) {
     };
     const normalizedText = String(base.text || "").replace(/\s+/g, " ").trim();
     if (normalizedText && learned.has(normalizedText)) return { ...base, kind: "none" };
+    // 平台/扩展已明确标出「已拒绝 / 不合适」（智联会话状态字段、会话列表标签）：
+    // 不管最后一条是谁发的、哪天发的，都直接归「已拒绝」。
+    if (session.rejected === true) return { ...base, kind: "rejected" };
     // 平台系统提示/附件卡片/撤回提示（如「不支持此消息查看…」「你撤回了一条消息」）不分方向，
     // 也不是一句人发的跟进或回复：扩展对系统通知本来就不标发送方，所以必须在「缺发送方 /
     // 缺日期」之前判，否则能看明白的系统消息（投递流水、简历已查看等）会被误报成检查失败。
@@ -327,6 +356,9 @@ export function classifyChatCheck(rows, sessions, options) {
     }
     if (!date || !from) return { ...base, kind: "unknown" };
     if (from === "hr") {
+      // HR 明确说不合适 / 已招满 / 岗位关闭：这是拒绝，不是普通「已回复」；
+      // 即使当前状态已是已回复/面试中也要单列出来，让用户改成已拒绝并停止跟进。
+      if (isHrRejectionText(base.text)) return { ...base, kind: "rejected" };
       // 已回复 / 面试中：不用再改状态，归入「无新情况」，免得重复报或把面试中回退成已回复
       if (isAlreadyRepliedStatus(row.status)) return { ...base, kind: "none" };
       return { ...base, kind: "replied" };
@@ -409,6 +441,7 @@ export const JOB_UNAVAILABLE_STATUS_NOTE = "批量自动跟进：岗位已下线
 // ---- 批量检查聊天记录：进度聚合（扩展逐站推送 → 进度条 / 逐平台计数） ----
 // 扩展扫每一站时推 { platform, step, done, sessionsDone?, sessionsTotal? }：
 //   step: "opening"（打开消息列表页）| "reading"（读会话列表）| "matching"（猎聘逐条核对职位）
+//         | "verifying"（逐行验活职位是否失效，每核完一行推一次，done 逐格涨）
 //         | "done" | "failed"；done = 该站已完成核对的「带职位编号」行数。
 // 没有职位编号的行扩展不会去扫，打开弹窗时就已算完成（baseDone），这样进度条和
 // 「全部可检查的 N 条」口径一致，不会卡在 99%。

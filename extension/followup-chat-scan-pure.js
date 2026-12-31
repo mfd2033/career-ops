@@ -74,6 +74,8 @@
         lastText,
         lastDate,
         dir: lastText ? dir : "",
+        rejected: s.rejected === true || (dom && dom.rejected === true),
+        offline: s.offline === true || (dom && dom.offline === true),
       });
     }
 

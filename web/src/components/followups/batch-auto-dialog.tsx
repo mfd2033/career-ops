@@ -14,6 +14,9 @@ import {
   estimateBatchRemainingSeconds,
   formatEtaClock,
   groupByHr,
+  HR_REJECTED_STATUS,
+  HR_REJECTED_STATUS_NOTE,
+  isHrRejectionText,
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
@@ -50,6 +53,7 @@ const REASON_CODES = [
   "input-not-cleared",
   "no-echo",
   "input-rejected",
+  "chat-rejected",
   "no-content-script",
   "empty-text",
   "exception",
@@ -71,6 +75,10 @@ type UiRow = {
   hrName: string;
   message: string;
   missing: string[];
+  /** 预检拦下的原因：hr-rejected（HR 已拒绝/不合适）或 job-offline（职位已失效）。 */
+  blockedReason?: "hr-rejected" | "job-offline";
+  /** 聊天最后一条消息（HR 拒绝时用来给用户看依据）。 */
+  lastText?: string;
 };
 
 type PlanSkip = { row: UiRow; reason: string; tokens?: string[]; keptNum?: number };
@@ -104,6 +112,20 @@ type RunState = {
 };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** 把该行 tracker 状态改成指定状态；失败不重试，进度窗提示手动处理。 */
+async function markRowStatus(num: number, status: string, note: string): Promise<boolean> {
+  try {
+    const res = await fetch("/api/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ n: String(num), status, note }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 /** job-unavailable → 把这行 tracker 状态改成 Expired（职位已失效）；失败不重试，进度窗提示手动处理。 */
 async function markJobExpired(num: number): Promise<boolean> {
@@ -198,7 +220,15 @@ export function BatchAutoDialog({
         }),
       );
 
-      const probeMap = new Map<number, { hrKey: string; hrName: string }>();
+      type ProbeHit = {
+        hrKey: string;
+        hrName: string;
+        lastText: string;
+        lastFrom: string;
+        rejected: boolean;
+        offline: boolean;
+      };
+      const probeMap = new Map<number, ProbeHit>();
       const probeRows = prepped
         .filter((r) => SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url))
         .map((r) => ({ num: r.num, platform: r.platform, jobId: jobIdFromPostingUrl(r.url) as string, url: r.url }));
@@ -206,10 +236,26 @@ export function BatchAutoDialog({
         try {
           const res = await extRequest({ type: "followup-hr-probe", rows: probeRows }, PROBE_TIMEOUT_MS);
           if (res.ok === true && Array.isArray(res.probe)) {
-            for (const p of res.probe as { num?: number; hrKey?: string; hrName?: string }[]) {
-              if (typeof p?.num === "number" && typeof p?.hrKey === "string" && p.hrKey) {
-                probeMap.set(p.num, { hrKey: p.hrKey, hrName: typeof p.hrName === "string" ? p.hrName : "" });
-              }
+            for (const p of res.probe as {
+              num?: number;
+              hrKey?: string;
+              hrName?: string;
+              lastText?: string;
+              lastFrom?: string;
+              rejected?: boolean;
+              offline?: boolean;
+            }[]) {
+              if (typeof p?.num !== "number") continue;
+              const lastText = typeof p.lastText === "string" ? p.lastText : "";
+              const lastFrom = typeof p.lastFrom === "string" ? p.lastFrom : "";
+              probeMap.set(p.num, {
+                hrKey: typeof p.hrKey === "string" ? p.hrKey : "",
+                hrName: typeof p.hrName === "string" ? p.hrName : "",
+                lastText,
+                lastFrom,
+                rejected: p.rejected === true || (lastFrom === "hr" && isHrRejectionText(lastText)),
+                offline: p.offline === true,
+              });
             }
           }
         } catch {
@@ -219,7 +265,15 @@ export function BatchAutoDialog({
       if (cancelled) return;
       const withHr = prepped.map((r) => {
         const hit = probeMap.get(r.num);
-        return hit ? { ...r, hrKey: hit.hrKey, hrName: hit.hrName } : r;
+        if (!hit) return r;
+        const blockedReason = hit.rejected ? "hr-rejected" : hit.offline ? "job-offline" : undefined;
+        return {
+          ...r,
+          hrKey: hit.hrKey,
+          hrName: hit.hrName,
+          lastText: hit.lastText,
+          blockedReason,
+        } as UiRow;
       });
       const grouped = groupByHr(withHr);
       const keep: Record<string, number> = {};
@@ -251,11 +305,16 @@ export function BatchAutoDialog({
       .filter((r) => !(SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url)))
       .map((row) => ({ row, reason: "unsupported" }));
     const manualMissing: Record<number, string[]> = {};
-    for (const r of rows) if (r.missing.length) manualMissing[r.num] = r.missing;
+    const blocked: Record<number, string> = {};
+    for (const r of rows) {
+      if (r.missing.length) manualMissing[r.num] = r.missing;
+      if (r.blockedReason) blocked[r.num] = r.blockedReason;
+    }
     const base = buildBatchPlan(capable, {
       keepByHr,
       discardRestByHr: discardByHr,
       manualMissing,
+      blocked,
     });
     return {
       sendable: base.sendable as UiRow[],
@@ -279,6 +338,10 @@ export function BatchAutoDialog({
         return t("followups.batch.auto.skip.hrKeptOther");
       case "same-company-unknown-hr":
         return t("followups.batch.auto.skip.sameCompanyUnknownHr");
+      case "hr-rejected":
+        return t("followups.batch.auto.skip.hrRejected");
+      case "job-offline":
+        return t("followups.batch.auto.skip.jobOffline");
       case "unsupported":
         return t("followups.batch.auto.skip.unsupported");
       default:
@@ -307,6 +370,20 @@ export function BatchAutoDialog({
     runRef.current = run;
     setPhase("sending");
     force();
+
+    // 0) 预检拦下的行：HR 已拒绝/不合适 → 已拒绝；职位已失效 → 职位已失效。
+    //    状态写回失败也不发送（计划里已经排除），进度窗里保留跳过原因。
+    for (const s of plan.skipped) {
+      if (!aliveRef.current) {
+        run.stopped = true;
+        break;
+      }
+      if (s.reason === "hr-rejected") {
+        await markRowStatus(s.row.num, HR_REJECTED_STATUS, HR_REJECTED_STATUS_NOTE);
+      } else if (s.reason === "job-offline") {
+        await markRowStatus(s.row.num, JOB_UNAVAILABLE_STATUS, JOB_UNAVAILABLE_STATUS_NOTE);
+      }
+    }
 
     // 1) 同一 HR 其余行标「已放弃」（真实写 /api/status，status-log 留痕）
     for (const d of plan.discarded) {
@@ -385,6 +462,11 @@ export function BatchAutoDialog({
         if (code === "job-unavailable") {
           item.expiredMark = await markJobExpired(item.row.num) ? "marked" : "failed";
           if (item.expiredMark === "marked") onChanged();
+        } else if (code === "chat-rejected") {
+          // 聊天窗口里已经明确出现 HR 拒绝/不合适（预检没扫到，例如会话不在列表首屏）：
+          // 直接改「已拒绝」，避免下一批再被选进来。
+          await markRowStatus(item.row.num, HR_REJECTED_STATUS, HR_REJECTED_STATUS_NOTE);
+          onChanged();
         }
       }
       force();

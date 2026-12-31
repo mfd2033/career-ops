@@ -1831,6 +1831,13 @@ const SCAN_SYSTEM_CARD_RE =
 // 带问号或疑问词（你投递了哪个岗位？）当人话
 const SCAN_APPLIED_LOG_RE = /^(?:你|您)(?:已|成功|已成功)?投递(?:了|成功|该|此|本|完|的?职位)/;
 const SCAN_SENT_LOG_RE = /^(?:你|您)(?:已|成功|已成功)?(?:向对方|和对方)?(?:发送|交换|互换)[^。？！?!]{0,16}(?:简历|电话|手机|微信|联系方式)/;
+// HR 明确拒绝/不合适的话术；与 web/src/lib/followup-batch.mjs 的 HR_REJECTION_RE 同口径。
+const SCAN_REJECTION_RE =
+  /不合适|不太合适|不适合|不符合|不太符合|不匹配|不太匹配|不吻合|未通过|没通过|没有通过|不通过|不满足|暂不考虑|不予考虑|不考虑|暂不安排|暂不合适|暂不需要|不需要了|已经招满|已招满|招满了|名额已满|招到人|找到合适|已有人选|有人选了|不太感兴趣|职位已关闭|岗位已关闭|职位已下线|岗位已下线|已停止招聘|停止招聘|暂停招聘|不再招聘/;
+function isScanRejection(text) {
+  const s = normScanText(text);
+  return !!s && SCAN_REJECTION_RE.test(s);
+}
 function isScanSystemNotice(text) {
   const s = normScanText(text);
   if (!s) return false;
@@ -1860,6 +1867,11 @@ function normalizeScanSession(platform, raw) {
   const hrId = normScanText(raw && raw.hrId);
   const hrKey = hrId ? `${platform}:${hrId}` : hrName ? `${platform}:name:${company}:${hrName}` : "";
   const lastDate = raw && typeof raw.lastDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.lastDate) ? raw.lastDate : "";
+  // 平台/会话明确标出的已拒绝（智联会话状态字段或会话行标签），或者 HR 最后一句明确拒绝。
+  // 系统通知/我方消息不参与关键词判定，避免把「你更换了…」之类误当拒绝。
+  const explicitRejected = !!(raw && raw.rejected === true);
+  const rejected =
+    explicitRejected || (dirRaw === "other" && !!lastText && !isScanSystemNotice(lastText) && isScanRejection(lastText));
   return {
     platform,
     jobId: normScanText(raw && raw.jobId),
@@ -1870,6 +1882,8 @@ function normalizeScanSession(platform, raw) {
     lastText,
     lastDate,
     lastFrom,
+    rejected,
+    offline: !!(raw && raw.offline === true),
     toImId: platform === "liepin" ? normScanText(raw && raw.toImId) : "",
   };
 }
@@ -2035,6 +2049,19 @@ function extScanBoss() {
     const storeRows = [];
     for (const e of list) {
       if (!e || typeof e !== "object" || !e.encryptJobId) continue;
+      const descText = [e.jobStatusDesc, e.jobStateDesc, e.jobStatusName, e.statusDesc].filter((v) => v != null && v !== "").join(" ");
+      const ownText = Object.keys(e)
+        .map((k) => e[k])
+        .filter((v) => typeof v === "string" && v && v.length <= 200)
+        .join(" ");
+      const rejected = /已拒绝|不合适|不符合|不匹配|未通过|暂不考虑/.test(ownText);
+      const offline =
+        Number(e.jobLimit) === 1 ||
+        Number(e.jobValidStatus) === 2 ||
+        e.offline === true ||
+        e.isOffline === true ||
+        e.jobOffline === true ||
+        /下线|关闭|暂停|停止招聘|失效|过期|不存在/.test(descText);
       storeRows.push({
         jobId: String(e.encryptJobId),
         hrId: String(e.encryptBossId || e.bossId || e.encryptUserId || ""),
@@ -2043,6 +2070,8 @@ function extScanBoss() {
         lastText: norm(e.lastText),
         lastTS: typeof e.lastTS === "number" ? e.lastTS : Number(e.lastTS) || 0,
         lastIsSelf: typeof e.lastIsSelf === "boolean" ? e.lastIsSelf : null,
+        rejected,
+        offline,
       });
     }
     const rows = Array.from(document.querySelectorAll(".friend-content"));
@@ -2236,6 +2265,34 @@ function extScanZhaopin() {
       }
       const fromMe = /^\[(送达|已读|未读)\]/.test(preview);
       const lastText = preview.replace(/^\[(送达|已读|未读)\]\s*/, "");
+      // 智联会话对象/会话行上的投递结果与职位状态：已拒绝/不合适 → 不再跟进；
+      // 职位下线 → 标职位已失效。
+      const itemText = norm((item.innerText || item.textContent || "").slice(0, 300));
+      const sessionStrings = Object.keys(s)
+        .map((k) => s[k])
+        .filter((v) => typeof v === "string" && v && v.length <= 120);
+      const statusText = [
+        s.resumeStatusDesc,
+        s.resumeStatus,
+        s.deliverStatusDesc,
+        s.deliverStatus,
+        s.applyStatusDesc,
+        s.applyStatus,
+        s.statusDesc,
+        s.interviewStatusDesc,
+        ...sessionStrings,
+      ]
+        .filter((v) => v != null && v !== "")
+        .join(" ");
+      const rejected =
+        /已拒绝|拒绝|不合适|未通过|不通过|暂不考虑|淘汰|不符合/.test(statusText) ||
+        /已拒绝|不合适|未通过|不符合/.test(itemText);
+      const jobStatusText = [s.jobStatusDesc, s.positionStatusDesc, s.jobStateDesc]
+        .filter((v) => v != null && v !== "")
+        .join(" ");
+      const statusNum = Number(s.jobStatus != null ? s.jobStatus : s.positionStatus);
+      const offline =
+        /下线|关闭|暂停|停止招聘|失效|过期/.test(jobStatusText) || statusNum === 4 || s.offline === true || s.isOffline === true;
       out.push({
         platform: "zhaopin",
         jobId,
@@ -2245,6 +2302,8 @@ function extScanZhaopin() {
         lastText,
         lastDate: parseDate(timeText),
         dir: lastText ? (fromMe ? "me" : "other") : "",
+        rejected,
+        offline,
       });
     }
     return { ok: true, sessions: out, empty: items.length === 0 };
@@ -2363,6 +2422,7 @@ async function ensureLiepinDrawerOpen(tabId) {
 async function scanFollowupPlatforms(platforms, opts) {
   const sessions = [];
   const platformErrors = {};
+  const offline = {};
   const created = [];
   const rows = opts && Array.isArray(opts.rows) ? opts.rows : [];
   const onProgress = opts && typeof opts.onProgress === "function" ? opts.onProgress : null;
@@ -2383,14 +2443,36 @@ async function scanFollowupPlatforms(platforms, opts) {
       /* 进度只是提示，推失败不影响检查本身 */
     }
   };
+  // 逐行抓职位详情页验活（判是否已失效）。每核完一行就推一次该站 done，
+  // 让进度随每行核对结果逐格上涨，而不是扫完一站从 0 直接跳到满格。
+  // countedNums：本站已经计入 done 的行（猎聘匹配阶段按对上的职位先计入的那部分）。
+  const verifyRowsOfPlatform = async (key, total, countedNums, silent) => {
+    const list = rows.filter((r) => r && typeof r.num === "number" && String(r.platform || "").toLowerCase() === key);
+    if (!list.length) return;
+    const local = await checkRowsOffline(list, {
+      onVerified: (nums) => {
+        let added = 0;
+        for (const n of nums) {
+          if (countedNums.has(n)) continue;
+          countedNums.add(n);
+          added += 1;
+        }
+        if (added > 0 && !silent) report(key, "verifying", { done: Math.min(total, countedNums.size) });
+      },
+    });
+    Object.assign(offline, local);
+  };
   try {
     for (const key of platforms) {
       const total = rowsPerPlatform[key] || 0;
+      const countedNums = new Set();
+      let scanned = false;
       try {
         report(key, "opening");
         const tabId = await findOrOpenScanTab(key, created);
         report(key, "reading");
-        let res;
+        let res = null;
+        let scanError = "";
         if (key === "boss") {
           res = await runScanScript(tabId, extScanBoss);
           // 以 chatStore 全量会话为准，DOM 行只兜底；先整理再走下面的统一归一
@@ -2400,28 +2482,24 @@ async function scanFollowupPlatforms(platforms, opts) {
           res = await runScanScript(tabId, extScanZhaopin);
         } else if (key === "liepin") {
           const opened = await ensureLiepinDrawerOpen(tabId);
-          if (!opened) {
-            platformErrors.liepin = "drawer-unavailable";
-            report(key, "failed", { done: total });
-            continue;
+          if (!opened) scanError = "drawer-unavailable";
+          else {
+            await loadAllScanRows(tabId, "liepin");
+            res = await runScanScript(tabId, extScanLiepin);
           }
-          await loadAllScanRows(tabId, "liepin");
-          res = await runScanScript(tabId, extScanLiepin);
         } else continue;
-        if (!res || res.ok !== true) {
-          platformErrors[key] = (res && res.error) || "scan-failed";
+        if (!scanError && (!res || res.ok !== true)) scanError = (res && res.error) || "scan-failed";
+        const rawList = !scanError && Array.isArray(res.sessions) ? res.sessions : [];
+        if (!scanError && (res.empty || rawList.length === 0)) scanError = "no-sessions";
+        if (scanError) {
+          platformErrors[key] = scanError;
           report(key, "failed", { done: total });
-          continue;
-        }
-        const rawList = Array.isArray(res.sessions) ? res.sessions : [];
-        if (res.empty || rawList.length === 0) {
-          platformErrors[key] = "no-sessions";
-          report(key, "failed", { done: total });
-          continue;
-        }
-        if (key === "liepin") {
+        } else if (key === "liepin") {
           // 猎聘：一条会话要问一次 job-preview 才能认出职位，逐条报已核对会话数
           const matched = new Set();
+          const liepinRows = rows.filter(
+            (r) => r && typeof r.num === "number" && String(r.platform || "").toLowerCase() === "liepin",
+          );
           for (let i = 0; i < rawList.length; i++) {
             const s = normalizeScanSession(key, rawList[i]);
             if (s.toImId) {
@@ -2433,22 +2511,34 @@ async function scanFollowupPlatforms(platforms, opts) {
                 delete s.toImId;
                 sessions.push(s);
                 const jid = String(s.jobId).toLowerCase();
-                if (liepinJobIds.has(jid)) matched.add(jid);
+                if (liepinJobIds.has(jid) && !matched.has(jid)) {
+                  matched.add(jid);
+                  for (const r of liepinRows) {
+                    if (r.jobId != null && String(r.jobId).toLowerCase() === jid) countedNums.add(r.num);
+                  }
+                }
               }
             }
-            report(key, "matching", { done: matched.size, sessionsDone: i + 1, sessionsTotal: rawList.length });
+            report(key, "matching", {
+              done: countedNums.size,
+              sessionsDone: i + 1,
+              sessionsTotal: rawList.length,
+            });
           }
-          report(key, "done", { done: total });
-          continue;
+          scanned = true;
+        } else {
+          for (const raw of rawList) {
+            sessions.push(normalizeScanSession(key, raw));
+          }
+          scanned = true;
         }
-        for (const raw of rawList) {
-          sessions.push(normalizeScanSession(key, raw));
-        }
-        report(key, "done", { done: total });
       } catch (e) {
         platformErrors[key] = String((e && e.message) || e || "scan-failed");
         report(key, "failed", { done: total });
       }
+      // 不管本站扫描成败都要验活（结果供「职位已失效」判定）；扫描失败的站进度停在失败态
+      await verifyRowsOfPlatform(key, total, countedNums, !scanned);
+      if (scanned) report(key, "done", { done: total });
     }
   } finally {
     for (const id of created) {
@@ -2459,7 +2549,7 @@ async function scanFollowupPlatforms(platforms, opts) {
       }
     }
   }
-  return { ok: true, sessions, platformErrors };
+  return { ok: true, sessions, platformErrors, offline };
 }
 
 function scanPlatformsOf(rows) {
@@ -2467,6 +2557,75 @@ function scanPlatformsOf(rows) {
   for (const r of Array.isArray(rows) ? rows : []) {
     const p = String((r && r.platform) || "").toLowerCase();
     if ((p === "boss" || p === "zhaopin" || p === "liepin") && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+/**
+ * 按职位链接逐条验活（只读抓详情页 HTML，判下线）。只用于「聊天记录检查 / 自动跟进预检」
+ * 里的行：会话列表里看不到职位是否已关闭，必须看详情页。并发 4、失败/无法判断不计下线，
+ * 返回 { [num]: true|false }（拉取失败的行不写入）。
+ * opts.onVerified(nums)：每行（或共用同一 URL 的一组行）核对完时回调，用于逐行推进进度。
+ */
+async function checkRowsOffline(rows, opts) {
+  const onVerified = opts && typeof opts.onVerified === "function" ? opts.onVerified : null;
+  const list = Array.isArray(rows) ? rows : [];
+  const urls = [];
+  const byUrl = new Map();
+  // 每行核对完（含地址无效、不用抓取的行）就通知一次，供逐行推进进度
+  const notify = (nums) => {
+    if (!onVerified) return;
+    try {
+      onVerified(nums);
+    } catch {
+      /* 进度回调失败不影响验活结果 */
+    }
+  };
+  for (const r of list) {
+    if (!r || typeof r.num !== "number") continue;
+    let u = "";
+    try {
+      u = new URL(String(r.url || "")).toString();
+    } catch {
+      notify([r.num]);
+      continue;
+    }
+    const hostOk = FETCH_HTML_HOSTS.some((re) => re.test(new URL(u).hostname));
+    if (!hostOk) {
+      notify([r.num]);
+      continue;
+    }
+    if (!byUrl.has(u)) {
+      byUrl.set(u, { url: u, offline: null, nums: [r.num] });
+      urls.push(u);
+    } else {
+      // 去重后的 URL 可能对应多个行号：查一次结果共用，核完一起计入进度
+      byUrl.get(u).nums.push(r.num);
+    }
+  }
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < urls.length) {
+      const u = urls[cursor++];
+      const rec = byUrl.get(u);
+      try {
+        const raw = await fetchRawHtml(u);
+        if (raw.ok) {
+          rec.offline = detectJobOfflineFromHtml(u, raw.html);
+        } else if (raw.status === 404 || raw.status === 410) {
+          rec.offline = true;
+        }
+      } catch {
+        rec.offline = null;
+      }
+      notify(rec.nums);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, urls.length) }, worker));
+  const out = {};
+  for (const rec of byUrl.values()) {
+    if (rec.offline === null || rec.offline === undefined) continue;
+    for (const n of rec.nums) out[n] = rec.offline;
   }
   return out;
 }
@@ -2727,7 +2886,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                   }
                 };
           const out = await scanFollowupPlatforms(scanPlatformsOf(rows), { rows, onProgress });
-          sendResponse(out);
+          const offline = Object.assign({}, out.offline);
+          // 会话对象自带职位下线提示的（智联 jobStatus/状态文案、BOSS jobLimit 等）一并算进去
+          for (const r of rows) {
+            if (!r || typeof r.num !== "number" || offline[r.num] === true) continue;
+            const hit = out.sessions.find(
+              (s) =>
+                s &&
+                s.offline === true &&
+                String(s.platform || "").toLowerCase() === String(r.platform || "").toLowerCase() &&
+                String(s.jobId || "").toLowerCase() === String(r.jobId || "").toLowerCase(),
+            );
+            if (hit) offline[r.num] = true;
+          }
+          sendResponse({ ...out, offline });
         } catch (err) {
           sendResponse({
             ok: false,
@@ -2744,6 +2916,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           const rows = Array.isArray(msg && msg.rows) ? msg.rows : [];
           const out = await scanFollowupPlatforms(scanPlatformsOf(rows));
+          const offline = out.offline || {};
           const byKey = new Map();
           for (const s of out.sessions) {
             if (!s || !s.platform || !s.jobId) continue;
@@ -2755,10 +2928,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           for (const r of rows) {
             if (!r || typeof r.num !== "number") continue;
             const k = `${String(r.platform || "").toLowerCase()}:${String(r.jobId || "").toLowerCase()}`;
-            for (const s of byKey.get(k) || []) {
-              if (!s.hrKey) continue;
-              probe.push({ num: r.num, hrId: s.hrId || "", hrName: s.hrName || "", hrKey: s.hrKey });
-            }
+            const hits = (byKey.get(k) || []).slice().sort((a, b) => String(b.lastDate || "").localeCompare(String(a.lastDate || "")));
+            const s = hits.find((x) => x.hrKey) || hits[0] || null;
+            const rejected = hits.some((x) => x.rejected === true);
+            const off = offline[r.num] === true || hits.some((x) => x.offline === true);
+            if (!s && !rejected && !off) continue;
+            probe.push({
+              num: r.num,
+              hrId: (s && s.hrId) || "",
+              hrName: (s && s.hrName) || "",
+              hrKey: (s && s.hrKey) || "",
+              lastText: (s && s.lastText) || "",
+              lastFrom: (s && s.lastFrom) || "",
+              lastDate: (s && s.lastDate) || "",
+              rejected,
+              offline: off,
+            });
           }
           sendResponse({ ok: true, probe, platformErrors: out.platformErrors || {} });
         } catch (err) {

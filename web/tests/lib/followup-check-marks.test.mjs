@@ -145,7 +145,7 @@ test("弹窗接线：「对方已回复」行加「系统消息」按钮，标�
   assert.match(dlg, /t\("followups\.batch\.check\.markSystem"\)/);
   // 分类时把用户系统消息库传进去
   assert.match(dlg, /\{ systemTexts: learnedSystemTexts\(issueMarks\) \}/);
-  assert.match(dlg, /\[checkRows, sessions, liveStatus, issueMarks\]/);
+  assert.match(dlg, /\[checkRows, sessions, liveStatus, issueMarks, offlineNums\]/);
 });
 
 test("「不支持 / 失败」行也能标系统消息：划掉该行（记住失败原因），原文收进系统消息库；聊天窗口同样可标", () => {

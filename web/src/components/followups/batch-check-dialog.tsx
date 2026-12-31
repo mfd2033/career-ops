@@ -10,8 +10,11 @@ import { platformKeyFor, platformLabelFor } from "@/lib/followup-platform.mjs";
 import {
   applyCheckProgress,
   buildBackfillNotes,
+  CHAT_OFFLINE_STATUS_NOTE,
   CHAT_REPLIED_STATUS_NOTE,
   classifyChatCheck,
+  HR_REJECTED_STATUS,
+  HR_REJECTED_STATUS_NOTE,
   initCheckProgress,
   isAlreadyRepliedStatus,
   jobIdFromPostingUrl,
@@ -57,6 +60,8 @@ type Session = {
   lastText?: string;
   lastDate?: string | null;
   lastFrom?: string | null;
+  rejected?: boolean;
+  offline?: boolean;
 };
 
 type UnrecItem = { entry: CadenceEntry; date: string; text: string; contact: string };
@@ -91,10 +96,15 @@ export function BatchCheckDialog({
   const [phase, setPhase] = useState<"checking" | "results">("checking");
   const [sessions, setSessions] = useState<Session[]>([]);
   const [platformErrors, setPlatformErrors] = useState<Record<string, string>>({});
+  // 扩展按职位详情页判出的下线行：{ [num]: true }（只记确认为已下线的）
+  const [offline, setOffline] = useState<Record<number, boolean>>({});
   const [extFailed, setExtFailed] = useState(false);
-  const [activeTab, setActiveTab] = useState<"unrecorded" | "replied" | "none" | "issues">("unrecorded");
+  const [activeTab, setActiveTab] = useState<"unrecorded" | "replied" | "rejected" | "expired" | "none" | "issues">(
+    "unrecorded",
+  );
   const [selUnrec, setSelUnrec] = useState<Set<number>>(new Set());
   const [selReplied, setSelReplied] = useState<Set<number>>(new Set());
+  const [selRejected, setSelRejected] = useState<Set<number>>(new Set());
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   // 已处理完的行（补录 / 改已回复成功）：从列表里移除，但窗口留着继续处理其它结果
@@ -216,6 +226,12 @@ export function BatchCheckDialog({
         setSessions(Array.isArray(res.sessions) ? (res.sessions as Session[]) : []);
         const pe = res.platformErrors;
         setPlatformErrors(pe && typeof pe === "object" ? (pe as Record<string, string>) : {});
+        const off = res.offline && typeof res.offline === "object" ? (res.offline as Record<string, unknown>) : {};
+        const offMap: Record<number, boolean> = {};
+        for (const [k, v] of Object.entries(off)) {
+          if (v === true) offMap[Number(k)] = true;
+        }
+        setOffline(offMap);
       } else {
         // 扩展未装 / 未重载 / 超时：整批按「检查失败」呈现，绝不伪装成「没有沟通」
         setExtFailed(true);
@@ -237,28 +253,37 @@ export function BatchCheckDialog({
   }, []);
 
   type Classified = { num: number; kind: string; date?: string; text?: string; contact?: string };
-  const classified = useMemo(
-    () =>
-      classifyChatCheck(
-        checkRows.map((r) => ({
-          num: r.entry.num,
-          platform: r.platform,
-          jobId: r.jobId,
-          lastFollowupDate: r.lastFollowupDate,
-          // 当前状态以最新跟进列表为准，取不到时才退回快照里的
-          status: liveStatus?.get(r.entry.num) ?? r.entry.status ?? "",
-        })),
-        sessions,
-        // 用户手动标记过的系统消息文案库：命中同一句即按系统消息归「无新情况」
-        { systemTexts: learnedSystemTexts(issueMarks) },
-      ) as Classified[],
-    [checkRows, sessions, liveStatus, issueMarks],
+  const offlineNums = useMemo(
+    () => new Set(Object.entries(offline).filter(([, v]) => v === true).map(([k]) => Number(k))),
+    [offline],
   );
+  const classified = useMemo(() => {
+    const offlineRows = checkRows.filter((r) => offlineNums.has(r.entry.num));
+    const onlineRows = checkRows.filter((r) => !offlineNums.has(r.entry.num));
+    const res = classifyChatCheck(
+      onlineRows.map((r) => ({
+        num: r.entry.num,
+        platform: r.platform,
+        jobId: r.jobId,
+        lastFollowupDate: r.lastFollowupDate,
+        // 当前状态以最新跟进列表为准，取不到时才退回快照里的
+        status: liveStatus?.get(r.entry.num) ?? r.entry.status ?? "",
+      })),
+      sessions,
+      // 用户手动标记过的系统消息文案库：命中同一句即按系统消息归「无新情况」
+      { systemTexts: learnedSystemTexts(issueMarks) },
+    ) as Classified[];
+    const out = res.slice();
+    for (const r of offlineRows) out.push({ num: r.entry.num, kind: "expired" });
+    return out;
+  }, [checkRows, sessions, liveStatus, issueMarks, offlineNums]);
 
   const buckets = useMemo(() => {
     const byNum = new Map(checkRows.map((r) => [r.entry.num, r]));
     const unrec: UnrecItem[] = [];
     const replied: RepliedItem[] = [];
+    const rejected: RepliedItem[] = [];
+    const expired: CadenceEntry[] = [];
     const none: CadenceEntry[] = [];
     const issues: IssueItem[] = [];
     for (const c of classified) {
@@ -271,6 +296,10 @@ export function BatchCheckDialog({
         unrec.push({ entry: row.entry, date: c.date ?? "", text: c.text ?? "", contact: c.contact ?? "" });
       } else if (c.kind === "replied") {
         replied.push({ entry: row.entry, date: c.date ?? "", text: c.text ?? "", contact: c.contact ?? "" });
+      } else if (c.kind === "rejected") {
+        rejected.push({ entry: row.entry, date: c.date ?? "", text: c.text ?? "", contact: c.contact ?? "" });
+      } else if (c.kind === "expired") {
+        expired.push(row.entry);
       } else if (c.kind === "unsupported") {
         // 51job 行不再只按平台汇总：和检查失败的行一样逐条列出，给聊天入口 + 手动标记
         issues.push({
@@ -300,17 +329,53 @@ export function BatchCheckDialog({
         none.push(row.entry);
       }
     }
-    return { unrec, replied, none, issues };
+    return { unrec, replied, rejected, expired, none, issues };
   }, [classified, checkRows, platformErrors, handled]);
 
-  // 结果出来时默认全选（与原型一致：未记录 / 已回复 的发现默认都勾上）
+  // 结果出来时默认全选（与原型一致：未记录 / 已回复 / 已拒绝 的发现默认都勾上）
   useEffect(() => {
     if (phase !== "results") return;
     setSelUnrec(new Set(buckets.unrec.map((x) => x.entry.num)));
     setSelReplied(new Set(buckets.replied.map((x) => x.entry.num)));
-    setActiveTab(buckets.unrec.length ? "unrecorded" : buckets.replied.length ? "replied" : "none");
+    setSelRejected(new Set(buckets.rejected.map((x) => x.entry.num)));
+    setActiveTab(
+      buckets.unrec.length
+        ? "unrecorded"
+        : buckets.rejected.length
+          ? "rejected"
+          : buckets.replied.length
+            ? "replied"
+            : buckets.expired.length
+              ? "expired"
+              : "none",
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
+
+  // 检查发现已失效的职位：自动把状态改成「职位已失效」（只做一次，失败保留在列表里等下次检查）
+  const expiredMarkedRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    if (phase !== "results" || !buckets.expired.length) return;
+    const pending = buckets.expired.filter((e) => !expiredMarkedRef.current.has(e.num));
+    if (!pending.length) return;
+    void (async () => {
+      let changed = false;
+      for (const e of pending) {
+        expiredMarkedRef.current.add(e.num);
+        try {
+          const res = await fetch("/api/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ n: String(e.num), status: "Expired", note: CHAT_OFFLINE_STATUS_NOTE }),
+          });
+          if (res.ok) changed = true;
+        } catch {
+          /* 失败不拦，留在「职位已失效」页签里 */
+        }
+      }
+      if (changed) onChanged();
+    })();
+  }, [phase, buckets.expired, onChanged]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -327,7 +392,7 @@ export function BatchCheckDialog({
   };
 
   // 处理完一批后：窗口不关；成功的行移出列表、提示条报数；只剩没有待处理项时才自动关闭
-  const finishApplied = (kind: "unrec" | "replied", doneNums: number[], failed: boolean) => {
+  const finishApplied = (kind: "unrec" | "replied" | "rejected", doneNums: number[], failed: boolean) => {
     if (doneNums.length) {
       const nextHandled = new Set(handled);
       for (const n of doneNums) nextHandled.add(n);
@@ -338,8 +403,14 @@ export function BatchCheckDialog({
           for (const n of doneNums) next.delete(n);
           return next;
         });
-      } else {
+      } else if (kind === "replied") {
         setSelReplied((prev) => {
+          const next = new Set(prev);
+          for (const n of doneNums) next.delete(n);
+          return next;
+        });
+      } else {
+        setSelRejected((prev) => {
           const next = new Set(prev);
           for (const n of doneNums) next.delete(n);
           return next;
@@ -348,22 +419,33 @@ export function BatchCheckDialog({
       onToast(
         kind === "unrec"
           ? t("followups.batch.check.backfilledToast", { n: doneNums.length })
-          : t("followups.batch.check.respondedToast", { n: doneNums.length }),
+          : kind === "rejected"
+            ? t("followups.batch.check.rejectedToast", { n: doneNums.length })
+            : t("followups.batch.check.respondedToast", { n: doneNums.length }),
       );
       const remainingUnrec = buckets.unrec.filter((x) => !nextHandled.has(x.entry.num)).length;
       const remainingReplied = buckets.replied.filter((x) => !nextHandled.has(x.entry.num)).length;
+      const remainingRejected = buckets.rejected.filter((x) => !nextHandled.has(x.entry.num)).length;
       const remainingIssues = buckets.issues.filter(
         (x) => !isIssueMarked(issueMarks[x.entry.num], x.reasonKey),
       ).length;
+      const nextTab = (): typeof activeTab | null =>
+        remainingUnrec > 0
+          ? "unrecorded"
+          : remainingRejected > 0
+            ? "rejected"
+            : remainingReplied > 0
+              ? "replied"
+              : remainingIssues > 0
+                ? "issues"
+                : null;
       // 窗口不自动关：处理完这一批仍留在结果里，由用户自己关。
       // 当前页签清空了就切到还有待处理项的页签（另一类结果 → 不支持 / 失败）。
-      if (kind === "unrec" && remainingUnrec === 0) {
-        if (remainingReplied > 0) setActiveTab("replied");
-        else if (remainingIssues > 0) setActiveTab("issues");
-      }
-      if (kind === "replied" && remainingReplied === 0) {
-        if (remainingUnrec > 0) setActiveTab("unrecorded");
-        else if (remainingIssues > 0) setActiveTab("issues");
+      const remainingSelf =
+        kind === "unrec" ? remainingUnrec : kind === "rejected" ? remainingRejected : remainingReplied;
+      if (remainingSelf === 0) {
+        const next = nextTab();
+        if (next) setActiveTab(next);
       }
     }
     if (failed) setApplyError(t("followups.batch.check.applyError"));
@@ -434,6 +516,34 @@ export function BatchCheckDialog({
     setApplying(false);
     onChanged();
     finishApplied("replied", doneNums, failed);
+  };
+
+  // HR 已拒绝 / 平台标了不合适：勾选后把状态改为「已拒绝」，以后不再自动跟进。
+  const applyRejected = async () => {
+    const picked = buckets.rejected.filter((x) => selRejected.has(x.entry.num));
+    if (!picked.length || applying) return;
+    setApplying(true);
+    setApplyError(null);
+    const live = await loadLiveNums();
+    const targets = live ? picked.filter((x) => live.has(x.entry.num)) : picked;
+    const doneNums: number[] = [];
+    let failed = false;
+    for (const item of targets) {
+      try {
+        const res = await fetch("/api/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ n: String(item.entry.num), status: HR_REJECTED_STATUS, note: HR_REJECTED_STATUS_NOTE }),
+        });
+        if (res.ok) doneNums.push(item.entry.num);
+        else failed = true;
+      } catch {
+        failed = true;
+      }
+    }
+    setApplying(false);
+    onChanged();
+    finishApplied("rejected", doneNums, failed);
   };
 
   // 还没手动确认的「不支持 / 失败」行 + 本轮里已确认的汇总（含上次检查确认过的，不关窗，逐条划掉）
@@ -548,12 +658,13 @@ export function BatchCheckDialog({
   const isSettledRow = (entry: CadenceEntry) =>
     isAlreadyRepliedStatus(liveStatus?.get(entry.num) ?? entry.status ?? "");
 
-  // 检查中那一行文案：按扩展最近一条进度事件显示阶段（打开 → 读取 → 猎聘逐条核对 → 本站完成）
+  // 检查中那一行文案：按扩展最近一条进度事件显示阶段（打开 → 读取 → 猎聘逐条核对 → 逐行验活 → 本站完成）
   const progressLine = (() => {
     const last = prog.last as { platform?: string; step?: string; sessionsDone?: number; sessionsTotal?: number } | null;
     if (!last || !last.platform) return t("followups.batch.check.opening");
     const label = platformLabelFor(String(last.platform), t("followups.platform.other"));
     if (last.step === "reading") return t("followups.batch.check.reading", { platform: label });
+    if (last.step === "verifying") return t("followups.batch.check.verifying", { platform: label });
     if (last.step === "matching") {
       return t("followups.batch.check.matching", {
         platform: label,
@@ -684,6 +795,14 @@ export function BatchCheckDialog({
               <Badge tone={buckets.replied.length ? "info" : "muted"}>
                 {t("followups.batch.check.tab.replied")} {buckets.replied.length}
               </Badge>
+              <Badge tone={buckets.rejected.length ? "bad" : "muted"}>
+                {t("followups.batch.check.tab.rejected")} {buckets.rejected.length}
+              </Badge>
+              {buckets.expired.length > 0 && (
+                <Badge tone="warn">
+                  {t("followups.batch.check.tab.expired")} {buckets.expired.length}
+                </Badge>
+              )}
               <Badge tone="muted">
                 {t("followups.batch.check.tab.none")} {buckets.none.length}
               </Badge>
@@ -696,6 +815,9 @@ export function BatchCheckDialog({
             <div className="mt-3 flex flex-wrap gap-1 border-b border-border">
               {tabBtn("unrecorded", t("followups.batch.check.tab.unrecorded"), buckets.unrec.length)}
               {tabBtn("replied", t("followups.batch.check.tab.replied"), buckets.replied.length)}
+              {tabBtn("rejected", t("followups.batch.check.tab.rejected"), buckets.rejected.length)}
+              {buckets.expired.length > 0 &&
+                tabBtn("expired", t("followups.batch.check.tab.expired"), buckets.expired.length)}
               {tabBtn("none", t("followups.batch.check.tab.none"), buckets.none.length)}
               {tabBtn("issues", t("followups.batch.check.tab.issues"), openIssues.length)}
             </div>
@@ -805,6 +927,73 @@ export function BatchCheckDialog({
                     </div>
                   </>
                 ))}
+
+              {activeTab === "rejected" &&
+                (buckets.rejected.length === 0 ? (
+                  <Empty>
+                    {handled.size
+                      ? t("followups.batch.check.allHandled")
+                      : t("followups.batch.check.rejectedEmpty")}
+                  </Empty>
+                ) : (
+                  <>
+                    <p className="text-[11px] leading-relaxed text-faint">{t("followups.batch.check.rejectedHint")}</p>
+                    <div className="mt-2 flex flex-col gap-2">
+                      {buckets.rejected.map((x) => (
+                        <div key={x.entry.num} className="flex items-start gap-2.5 rounded-lg border border-border bg-surface p-2.5">
+                          <input
+                            id={`batch-chk-rejected-${x.entry.num}`}
+                            type="checkbox"
+                            checked={selRejected.has(x.entry.num)}
+                            onChange={(e) => {
+                              setSelRejected((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(x.entry.num);
+                                else next.delete(x.entry.num);
+                                return next;
+                              });
+                            }}
+                            className="mt-1 size-3.5 shrink-0 cursor-pointer accent-brand"
+                          />
+                          <label htmlFor={`batch-chk-rejected-${x.entry.num}`} className="min-w-0 flex-1 cursor-pointer">
+                            <span className="flex flex-wrap items-center gap-1.5 text-sm">
+                              <b>{x.entry.company}</b>
+                              <span className="text-faint">
+                                {x.entry.role} · #{x.entry.num}
+                              </span>
+                              {platformBadge(platformKeyFor(x.entry.postingUrl ?? null))}
+                              <span className="ml-auto whitespace-nowrap text-[11px] text-faint tabular-nums">
+                                {t("followups.batch.check.replyMeta", { date: x.date || "—", contact: x.contact || "—" })}
+                              </span>
+                            </span>
+                            <span className="mt-1.5 block rounded-lg bg-surface-hover px-2.5 py-1.5 text-xs leading-relaxed text-muted">
+                              <span className="mr-1 text-[11px] text-faint">{t("followups.batch.check.excerptHr")}</span>「{x.text || "—"}」
+                            </span>
+                          </label>
+                          <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ))}
+
+              {activeTab === "expired" && (
+                <div className="flex flex-col gap-2">
+                  <p className="text-[11px] leading-relaxed text-faint">{t("followups.batch.check.expiredHint")}</p>
+                  {buckets.expired.map((e) => (
+                    <div key={e.num} className="flex items-start justify-between gap-2 rounded-lg border border-border bg-surface p-2.5 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <b>{e.company}</b>{" "}
+                        <span className="text-faint">
+                          {e.role} · #{e.num}
+                        </span>{" "}
+                        {platformBadge(platformKeyFor(e.postingUrl ?? null))}
+                      </div>
+                      <ChatJumpButton entry={e} variant="row" onNotify={onToast} />
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {activeTab === "none" && <Empty>{t("followups.batch.check.noneText", { n: buckets.none.length })}</Empty>}
 
@@ -929,6 +1118,26 @@ export function BatchCheckDialog({
                   >
                     {applying ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
                     {t("followups.batch.check.backfill", { n: selUnrec.size })}
+                  </button>
+                </>
+              ) : activeTab === "rejected" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    disabled={applying}
+                    className="cursor-pointer rounded-md px-3 py-2 text-sm text-muted transition hover:text-foreground disabled:opacity-40"
+                  >
+                    {t("followups.batch.check.notNow")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void applyRejected()}
+                    disabled={applying || selRejected.size === 0}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-brand px-3 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:pointer-events-none disabled:opacity-45"
+                  >
+                    {applying ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+                    {t("followups.batch.check.toRejected", { n: selRejected.size })}
                   </button>
                 </>
               ) : activeTab === "replied" ? (
