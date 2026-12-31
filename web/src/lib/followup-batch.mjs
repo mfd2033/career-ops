@@ -220,6 +220,20 @@ export function isSystemNoticeText(text) {
   return PLATFORM_APPLIED_RE.test(s) && !/[?？]|哪|什么|怎么|如何|吗|呢/.test(s);
 }
 
+// 平台自己记的流水/催促（智联「你投递了 XX」「你更换了与招聘者沟通的职位」
+// 「HR还未回复，再主动沟通一下吧~」「简历已被查看」「已成功投递」）：内容能看明白、
+// 确定不是 HR 发来的话，直接按「无新情况」处理，不丢进「不支持/失败」让人核对。
+// 其余系统提示（猎聘「请登录 App 查看」这类看不到内容的）仍归「认不出」。
+const PLATFORM_LOG_RE =
+  /更换了与招聘者沟通的职位|(?:HR|hr|招聘者|对方)还未?回复[，,\s]*再主动沟通|再主动沟通一下吧|简历已被?查看|已成功投递|投递成功/i;
+
+export function isPlatformLogText(text) {
+  const s = String(text == null ? "" : text).trim();
+  if (!s) return false;
+  if (SYSTEM_NOTICE_RE.test(s)) return PLATFORM_LOG_RE.test(s);
+  return PLATFORM_APPLIED_RE.test(s) && !/[?？]|哪|什么|怎么|如何|吗|呢/.test(s);
+}
+
 /**
  * 已经走到「已回复 / 面试中」的行：对方再发消息是意料之中，不用再把状态改成已回复；
  * 对面试中的行写回「已回复」还会把状态回退。
@@ -235,7 +249,8 @@ export function isAlreadyRepliedStatus(status) {
  *   unrecorded — 最后一条是我方发的，且日期晚于已记录的最后跟进日（或从未记录）
  *   replied    — 最后一条是对方（HR）发的，且该行当前状态还不是已回复 / 面试中
  *   none       — 没有该职位的会话，或最后一条我方消息不晚于已记录日期，
- *                或对方回了消息但该行已经是已回复 / 面试中（不用再改状态）
+ *                或对方回了消息但该行已经是已回复 / 面试中（不用再改状态），
+ *                或最后一条是平台投递流水/催促提示（系统消息，不是 HR 回复）
  *   unknown    — 对不上编号 / 会话缺时间或分不清谁发的（不猜）
  *   unsupported— 平台不支持（前程无忧）或缺职位编号
  *
@@ -281,6 +296,7 @@ export function classifyChatCheck(rows, sessions) {
     if (!date || !from) return { ...base, kind: "unknown" };
     // 平台系统提示/附件卡片/撤回提示（如「不支持此消息查看…」「你撤回了一条消息」）不分方向，
     // 都不是一句人发的跟进或回复，交给用户核对
+    if (isPlatformLogText(base.text)) return { ...base, kind: "none" };
     if (isSystemNoticeText(base.text)) return { ...base, kind: "unknown" };
     if (from === "hr") {
       // 已回复 / 面试中：不用再改状态，归入「无新情况」，免得重复报或把面试中回退成已回复

@@ -20,6 +20,7 @@ import {
   isAlreadyRepliedStatus,
   isSystemNoticeText,
   SYSTEM_NOTICE_RE,
+  isPlatformLogText,
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
@@ -214,7 +215,7 @@ test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附
   assert.equal(isSystemNoticeText(null), false);
 });
 
-test("智联平台系统消息不算「对方已回复」：投递流水 / 更换沟通职位 / 催促提示归 unknown，HR 问句照常算回复", () => {
+test("智联平台系统消息不算「对方已回复」也不进「不支持/失败」：投递流水 / 更换沟通职位 / 催促提示归 none，HR 问句照常算回复", () => {
   const systemTexts = [
     "你投递了 研发部经理",
     "你投递了 高级产品经理",
@@ -243,10 +244,14 @@ test("智联平台系统消息不算「对方已回复」：投递流水 / 更�
   ];
   const out = classifyChatCheck(rows, sessions);
   assert.deepEqual(out.map((x) => [x.num, x.kind]), [
-    [1, "unknown"],
-    [2, "unknown"],
+    [1, "none"],
+    [2, "none"],
     [3, "replied"],
   ]);
+  // 系统消息能看明白内容 → 不进人工核对清单；看不到内容的猎聘 App 提示仍归 unknown
+  for (const text of systemTexts) assert.equal(isPlatformLogText(text), true, `应直接按无新情况处理：${text}`);
+  assert.equal(isPlatformLogText("你投递了哪个岗位？"), false);
+  assert.equal(isPlatformLogText('不支持此消息查看，请登录"猎聘APP"查看消息内容！'), false);
 
   // 扩展侧 SCAN_SYSTEM_CARD_RE 与 web 侧 SYSTEM_NOTICE_RE 必须同口径
   const bg = repoFile("extension/background.js");
