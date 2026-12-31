@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { ExternalLink, Loader2, Pause, Play, Square, X, Zap, Check } from "lucide-react";
+import { Circle, ExternalLink, Loader2, Pause, Play, Square, X, Zap, Check } from "lucide-react";
 import { PlatformTag } from "@/components/followups/platform-tag";
 import { AUTO_SEND_SITES, placeholderTokens, toSingleLine } from "@/lib/followup-auto.mjs";
 import { suggestScriptIndex } from "@/lib/followup-scripts.mjs";
-import { extRequest } from "@/lib/ext-bridge";
+import { extRequest, onExtEvent } from "@/lib/ext-bridge";
 import { platformKeyFor, platformLabelFor } from "@/lib/followup-platform.mjs";
 import {
+  applyAutoProbeProgress,
+  AUTO_PROBE_ORDER,
   BATCH_FOLLOWUP_DEFAULTS,
   buildBatchPlan,
   buildSameHrDiscardNote,
@@ -16,12 +18,15 @@ import {
   groupByHr,
   HR_REJECTED_STATUS,
   HR_REJECTED_STATUS_NOTE,
+  initAutoProbeProgress,
   isHrRejectionText,
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
   normalizeBatchConfig,
+  setAutoProbePrep,
   splitIntoBatches,
+  summarizeAutoProbeProgress,
 } from "@/lib/followup-batch.mjs";
 import { type CadenceEntry, localISODate } from "@/lib/followups";
 import { cn } from "@/lib/cn";
@@ -103,6 +108,23 @@ type ProbeDiag = {
 };
 
 const EMPTY_PROBE_DIAG: ProbeDiag = { failed: false, error: "", platformErrors: {}, platformCounts: {} };
+
+/** 识别进度聚合结果（summarizeAutoProbeProgress 的返回结构）：逐站动作清单与当前进行中的站。 */
+type ProbePlatformView = {
+  platform: string;
+  status: "wait" | "active" | "done" | "failed";
+  step: string;
+  extra: Record<string, unknown>;
+  steps: { code: string; status: "done" | "active" | "wait" | "fail" | "skip"; extra: Record<string, unknown> }[];
+};
+type ProbeSummary = {
+  percent: number;
+  completed: number;
+  total: number;
+  prep: { total: number; done: number; status: "done" | "active" };
+  platforms: ProbePlatformView[];
+  current: ProbePlatformView | null;
+};
 
 const stringRecord = (v: unknown): Record<string, string> => {
   const out: Record<string, string> = {};
@@ -280,6 +302,88 @@ export function BatchAutoDialog({
   // 话术/行信息准备好、但还没并探测结果的基础行：点「重新识别」时只重跑探测，不用重新取话术
   const baseRowsRef = useRef<UiRow[]>([]);
 
+  // 识别招聘者身份的逐步进度：准备话术 + 三站各动作（打开页面 → 等待列表 → 展开全部 → 读取 → 猎聘逐条核对）
+  const probePlatforms = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of entries) {
+      const url = entry.postingUrl ?? "";
+      const platform = platformKeyFor(url || null);
+      if (SITE_IDS.has(platform) && jobIdFromPostingUrl(url)) set.add(platform);
+    }
+    return AUTO_PROBE_ORDER.filter((p: string) => set.has(p));
+  }, [entries]);
+  const [probeProg, setProbeProg] = useState(() =>
+    initAutoProbeProgress(probePlatforms, { prepTotal: entries.length }),
+  );
+  const probeSum = summarizeAutoProbeProgress(probeProg) as ProbeSummary;
+  const probingRef = useRef(false);
+
+  // 扩展扫描时逐动作推 followup-progress（background.js → web-bridge.js → 这里）
+  useEffect(() => {
+    return onExtEvent((event, data) => {
+      if (event !== "followup-progress" || !probingRef.current) return;
+      if (!data || typeof data !== "object") return;
+      setProbeProg((prev) => applyAutoProbeProgress(prev, data));
+    });
+  }, []);
+
+  // ---- 进度区文案助手（准备屏动作清单 / 预演页重新识别的紧凑进度共用） ----
+  const probeStepLabel = (platform: string, code: string) => t(`followups.batch.auto.probeStep.${platform}.${code}`);
+  const probeFailReason = (reason?: string) => {
+    if (reason === "no-sessions") return t("followups.batch.auto.probeFailReason.noSessions");
+    if (reason === "drawer-unavailable") return t("followups.batch.auto.probeFailReason.drawer");
+    if (reason === "liepin-timeout") return t("followups.batch.auto.probeFailReason.liepinTimeout");
+    return t("followups.batch.auto.probeFailReason.other");
+  };
+  /** 动作右侧的小字：打开方式（复用/新建）、等到的条数、已加载条数、逐条核对进度、失败原因。 */
+  const probeStepExtra = (
+    platform: string,
+    code: string,
+    status: string,
+    extra: Record<string, unknown> | undefined,
+  ) => {
+    if (!extra) return "";
+    if (status === "fail") return probeFailReason(typeof extra.reason === "string" ? extra.reason : "");
+    if (code === "opening" && typeof extra.detail === "string" && extra.detail) {
+      return t(extra.detail === "reuse" ? "followups.batch.auto.probeExtra.reuse" : "followups.batch.auto.probeExtra.newTab");
+    }
+    if (code === "matching" && typeof extra.sessionsTotal === "number") {
+      return t("followups.batch.auto.probeExtra.ratio", {
+        done: Number(extra.sessionsDone) || 0,
+        total: extra.sessionsTotal,
+      });
+    }
+    if (code === "expanding" && typeof extra.count === "number") {
+      return t("followups.batch.auto.probeExtra.loaded", { n: extra.count });
+    }
+    if ((code === "waiting" || code === "reading") && typeof extra.count === "number") {
+      return t("followups.batch.auto.probeExtra.items", { n: extra.count });
+    }
+    return "";
+  };
+  /** 当前正在做的那句话：准备话术 → 某站 · 某动作（带上这个动作自己的进度）。 */
+  const probeCurrentText = (sum: ProbeSummary) => {
+    if (!sum) return t("followups.batch.auto.probing");
+    if (sum.prep && sum.prep.status === "active") return t("followups.batch.auto.probePrepping");
+    const cur = sum.current;
+    if (!cur) return t("followups.batch.auto.probing");
+    const label = platformLabelFor(cur.platform, cur.platform);
+    const stepText = probeStepLabel(cur.platform, cur.step);
+    const extra = probeStepExtra(cur.platform, cur.step, cur.status, cur.extra);
+    return `${label} · ${stepText}${extra ? `（${extra}）` : ""}…`;
+  };
+  /** 重新识别时提示条里的每站一句话：已完成 / 进行中+当前动作进度 / 没扫到 / 等待中。 */
+  const probeCompactState = (p: ProbePlatformView) => {
+    if (p.status === "done") return t("followups.batch.auto.probeStatus.done");
+    if (p.status === "failed") return t("followups.batch.auto.probeStatus.failed");
+    if (p.status === "active") {
+      const stepText = probeStepLabel(p.platform, p.step);
+      const extra = probeStepExtra(p.platform, p.step, p.status, p.extra);
+      return extra ? `${stepText} ${extra}` : stepText;
+    }
+    return t("followups.batch.auto.probeStatus.wait");
+  };
+
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -303,6 +407,7 @@ export function BatchAutoDialog({
         /* 配置读不到用默认 */
       }
 
+      let scriptsDone = 0;
       const prepped = await Promise.all(
         entries.map(async (entry) => {
           let message = "";
@@ -323,7 +428,7 @@ export function BatchAutoDialog({
           if (!message) missing = ["{话术}"];
           const url = entry.postingUrl ?? "";
           const platform = platformKeyFor(url || null);
-          return {
+          const row = {
             entry,
             num: entry.num,
             company: entry.company,
@@ -337,12 +442,24 @@ export function BatchAutoDialog({
             message,
             missing,
           } as UiRow;
+          // 每取到一条话术，进度区的「准备回复话术」计数 +1
+          scriptsDone += 1;
+          if (!cancelled) setProbeProg((prev) => setAutoProbePrep(prev, scriptsDone));
+          return row;
         }),
       );
 
       if (cancelled) return;
       baseRowsRef.current = prepped;
-      const { map: probeMap, diag } = await probeRecruiters(prepped);
+      // 只有探测期间才接收扩展进度事件，避免把检查聊天记录等其它扫描的进度混进来
+      probingRef.current = true;
+      let probeResult: { map: Map<number, ProbeHit>; diag: ProbeDiag };
+      try {
+        probeResult = await probeRecruiters(prepped);
+      } finally {
+        probingRef.current = false;
+      }
+      const { map: probeMap, diag } = probeResult;
       if (cancelled) return;
       const withHr = applyProbeResult(prepped, probeMap);
       const grouped = groupByHr(withHr);
@@ -407,6 +524,9 @@ export function BatchAutoDialog({
     const base = baseRowsRef.current;
     if (!base.length) return;
     setProbeRetrying(true);
+    // 重试不再经历准备话术：从 0 重新显示三站动作的进度
+    setProbeProg(initAutoProbeProgress(probePlatforms, { prepTotal: 0 }));
+    probingRef.current = true;
     try {
       const { map, diag } = await probeRecruiters(base);
       if (!aliveRef.current) return;
@@ -423,6 +543,7 @@ export function BatchAutoDialog({
       setKeepByHr(keep);
       setDiscardByHr(disc);
     } finally {
+      probingRef.current = false;
       if (aliveRef.current) setProbeRetrying(false);
     }
   };
@@ -659,9 +780,7 @@ export function BatchAutoDialog({
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="font-display text-lg">{t("followups.batch.auto.title")}</h2>
-              <p className="mt-0.5 flex items-center gap-2 text-sm text-muted">
-                <Loader2 className="size-3.5 animate-spin" /> {t("followups.batch.auto.probing")}
-              </p>
+              <p className="mt-0.5 text-sm text-muted">{t("followups.batch.selected", { n: entries.length })}</p>
             </div>
             <button
               type="button"
@@ -672,6 +791,124 @@ export function BatchAutoDialog({
               <X className="size-4" />
             </button>
           </div>
+
+          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
+            <div
+              className="h-full rounded-full bg-brand transition-[width] duration-200"
+              style={{ width: `${probeSum.percent}%` }}
+            />
+          </div>
+          <div className="mt-2 flex items-center gap-2 text-xs text-muted">
+            <Loader2 className="size-3.5 shrink-0 animate-spin" />
+            <span>{probeCurrentText(probeSum)}</span>
+            <span className="ml-auto whitespace-nowrap tabular-nums text-faint">
+              {probeSum.completed} / {probeSum.total}
+            </span>
+          </div>
+
+          {probeSum.prep.total > 0 && (
+            <div className="mt-3 flex items-center gap-1.5 px-0.5 text-xs">
+              {probeSum.prep.status === "done" ? (
+                <Check className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Loader2 className="size-3.5 shrink-0 animate-spin text-brand-text" />
+              )}
+              <span className={probeSum.prep.status === "done" ? "text-muted" : "font-medium text-foreground"}>
+                {t("followups.batch.auto.probeStep.prep")}
+              </span>
+              <span className="ml-auto text-[11px] tabular-nums text-faint">
+                {probeSum.prep.done} / {probeSum.prep.total}
+              </span>
+            </div>
+          )}
+
+          {probeSum.platforms.map(
+            (p: ProbePlatformView) => {
+              const skippedCount = p.steps.filter((s) => s.status === "skip").length;
+              return (
+                <div
+                  key={p.platform}
+                  className={cn(
+                    "mt-2 rounded-[10px] border px-3 py-2",
+                    p.status === "active"
+                      ? "border-brand bg-brand-soft"
+                      : p.status === "failed"
+                        ? "border-amber-500/35 bg-surface"
+                        : "border-border bg-surface",
+                  )}
+                >
+                  <div className="flex items-center gap-2 text-[13px] font-semibold leading-tight">
+                    <span>{platformLabelFor(p.platform, p.platform)}</span>
+                    <span
+                      className={cn(
+                        "ml-auto whitespace-nowrap rounded-full px-2 py-px text-[11px] font-medium",
+                        p.status === "done" && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+                        p.status === "active" && "bg-surface font-semibold text-brand-text",
+                        p.status === "wait" && "border border-border bg-surface text-faint",
+                        p.status === "failed" && "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+                      )}
+                    >
+                      {t(
+                        p.status === "active"
+                          ? "followups.batch.auto.probeStatus.now"
+                          : p.status === "done"
+                            ? "followups.batch.auto.probeStatus.done"
+                            : p.status === "failed"
+                              ? "followups.batch.auto.probeStatus.failed"
+                              : "followups.batch.auto.probeStatus.wait",
+                      )}
+                    </span>
+                  </div>
+                  {p.steps.map((step) => {
+                    if (step.status === "skip") return null;
+                    const extraText = probeStepExtra(p.platform, step.code, step.status, step.extra);
+                    return (
+                      <div
+                        key={step.code}
+                        className={cn(
+                          "flex items-start gap-1.5 pt-0.5 text-xs leading-[1.5]",
+                          step.status === "done" && "text-muted",
+                          step.status === "active" && "font-medium text-foreground",
+                          step.status === "wait" && "text-faint",
+                          step.status === "fail" && "font-medium text-amber-700 dark:text-amber-300",
+                        )}
+                      >
+                        {step.status === "done" && (
+                          <Check className="mt-[3px] size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        )}
+                        {step.status === "active" && (
+                          <Loader2 className="mt-[3px] size-3.5 shrink-0 animate-spin text-brand-text" />
+                        )}
+                        {step.status === "wait" && <Circle className="mt-[3px] size-3.5 shrink-0 text-faint" />}
+                        {step.status === "fail" && <X className="mt-[3px] size-3.5 shrink-0" />}
+                        <span className="min-w-0">{probeStepLabel(p.platform, step.code)}</span>
+                        {extraText && (
+                          <span
+                            className={cn(
+                              "ml-auto whitespace-nowrap pl-2 text-[11px] tabular-nums",
+                              step.status === "active"
+                                ? "font-medium text-brand-text"
+                                : step.status === "fail"
+                                  ? "text-amber-700 dark:text-amber-300"
+                                  : "text-faint",
+                            )}
+                          >
+                            {extraText}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {p.status === "failed" && skippedCount > 0 && (
+                    <div className="pl-[19px] pt-0.5 text-[11px] text-faint">
+                      {t("followups.batch.auto.probeSkipNote", { n: skippedCount })}
+                    </div>
+                  )}
+                </div>
+              );
+            },
+          )}
+
           <p className="mt-3 rounded-md border-l-2 border-faint bg-surface-hover px-2.5 py-1.5 text-[11px] leading-relaxed text-muted">
             {t("followups.batch.auto.probeHint")}
           </p>
@@ -717,7 +954,7 @@ export function BatchAutoDialog({
           {showProbeNotice && (
             <div
               className={cn(
-                "mt-3 flex items-center gap-2.5 rounded-lg border border-l-[3px] px-3 py-2 text-xs leading-relaxed",
+                "mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-2 rounded-lg border border-l-[3px] px-3 py-2 text-xs leading-relaxed",
                 probeDiag.failed
                   ? "border-red-500/35 border-l-red-500 bg-red-500/10"
                   : "border-amber-500/35 border-l-amber-500 bg-amber-500/10",
@@ -756,6 +993,40 @@ export function BatchAutoDialog({
                   t("followups.batch.auto.probeRetry")
                 )}
               </button>
+              {probeRetrying && (
+                <div className="basis-full">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
+                    <div
+                      className="h-full rounded-full bg-brand transition-[width] duration-200"
+                      style={{ width: `${probeSum.percent}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-2 text-muted">
+                    <span className="min-w-0 truncate">{probeCurrentText(probeSum)}</span>
+                    <span className="ml-auto whitespace-nowrap tabular-nums text-faint">
+                      {probeSum.completed} / {probeSum.total}
+                    </span>
+                  </div>
+                  {probeSum.platforms.length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-faint">
+                      {probeSum.platforms.map(
+                        (p: ProbePlatformView) => (
+                          <span
+                            key={p.platform}
+                            className={cn(
+                              p.status === "done" && "text-emerald-700 dark:text-emerald-400",
+                              p.status === "active" && "font-medium text-brand-text",
+                              p.status === "failed" && "text-amber-700 dark:text-amber-300",
+                            )}
+                          >
+                            {platformLabelFor(p.platform, p.platform)} {probeCompactState(p)}
+                          </span>
+                        ),
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

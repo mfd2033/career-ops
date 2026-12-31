@@ -509,3 +509,164 @@ export function summarizeCheckProgress(state) {
   const total = Number(src.total) || 0;
   return { done: Math.min(done, total), total, percent: total > 0 ? Math.round((Math.min(done, total) / total) * 100) : 0, platforms, last: src.last || null };
 }
+
+// ---- 批量自动跟进：识别招聘者身份的逐步进度 ----
+// 「识别同一 HR」这一步里三站各自有多个动作（打开页面 → 等待列表出现 → 展开全部会话 → 读取列表 →
+// 猎聘逐条核对职位），每完成/进入一个动作扩展就推一条进度事件，界面按站列出每个动作的状态，
+// 不让整步只停留在一句「正在识别」上。总进度 = 已完成的动作数（逐条核对按会话比例计入）/ 动作总数。
+// 准备回复话术也算一个动作（取完每行话术 +1）。
+export const AUTO_PROBE_ORDER = Object.freeze(["boss", "zhaopin", "liepin"]);
+
+/** 各站在探测阶段依次执行的动（步）骤码；顺序即界面上的动作顺序。 */
+export const AUTO_PROBE_ACTIONS = Object.freeze({
+  boss: Object.freeze(["opening", "waiting", "reading"]),
+  zhaopin: Object.freeze(["opening", "waiting", "expanding", "reading"]),
+  liepin: Object.freeze(["opening", "drawer", "waiting", "expanding", "reading", "matching"]),
+});
+
+/**
+ * @param platforms 选中的行里需要探测的站（boss / zhaopin / liepin，顺序无所谓）
+ * @param opts.prepTotal 准备话术的行数（重试识别时传 0，表示不再经历准备话术）
+ */
+export function initAutoProbeProgress(platforms, opts) {
+  const requested = new Set((Array.isArray(platforms) ? platforms : []).map((p) => String(p || "").toLowerCase()));
+  const order = AUTO_PROBE_ORDER.filter((p) => requested.has(p));
+  const steps = {};
+  for (const platform of order) steps[platform] = AUTO_PROBE_ACTIONS[platform].slice();
+  const prepTotalRaw = Number(opts && opts.prepTotal);
+  const prepTotal = Number.isFinite(prepTotalRaw) && prepTotalRaw > 0 ? Math.floor(prepTotalRaw) : 0;
+  const actionTotal = 1 + order.reduce((sum, p) => sum + steps[p].length, 0);
+  return { order, steps, prep: { total: prepTotal, done: 0 }, byPlatform: {}, actionTotal, last: null };
+}
+
+/** 准备话术进展：已取到话术的行数。 */
+export function setAutoProbePrep(state, done) {
+  if (!state) return state;
+  const total = Number(state.prep && state.prep.total) || 0;
+  if (total <= 0) return state;
+  const doneRaw = Math.floor(Number(done));
+  const clamped = Number.isFinite(doneRaw) ? Math.max(0, Math.min(total, doneRaw)) : 0;
+  if (clamped === state.prep.done) return state;
+  return { ...state, prep: { ...state.prep, done: clamped } };
+}
+
+/**
+ * 并入一条扩展进度事件：{ platform, step, count?, sessionsDone?, sessionsTotal?, detail?, failedStep?, reason? }。
+ * 同一站最近一次事件决定它当前在哪一步；每一步最后一次带的附加信息（会话数 / 已加载条数 / 复用或新建标签页）
+ * 留在 stepExtras 里，界面给已完成的那一行显示「42 条会话」「已加载 40 条」这类结果。脏事件原样返回旧状态。
+ */
+export function applyAutoProbeProgress(state, evt) {
+  if (!state || !evt || typeof evt !== "object") return state;
+  const platform = String(evt.platform || "").toLowerCase();
+  if (!platform || !state.steps || !Array.isArray(state.steps[platform])) return state;
+  const step = String(evt.step || "");
+  if (!step) return state;
+  const extra = {};
+  const count = Number(evt.count);
+  if (Number.isFinite(count) && count >= 0) extra.count = Math.floor(count);
+  const sessionsDone = Number(evt.sessionsDone);
+  const sessionsTotal = Number(evt.sessionsTotal);
+  if (Number.isFinite(sessionsDone) && sessionsDone >= 0) extra.sessionsDone = Math.floor(sessionsDone);
+  if (Number.isFinite(sessionsTotal) && sessionsTotal >= 0) extra.sessionsTotal = Math.floor(sessionsTotal);
+  if (typeof evt.detail === "string" && evt.detail) extra.detail = evt.detail;
+  if (typeof evt.failedStep === "string" && evt.failedStep) extra.failedStep = evt.failedStep;
+  if (typeof evt.reason === "string" && evt.reason) extra.reason = evt.reason;
+  if (evt.failed === true) extra.failed = true;
+  const prev = state.byPlatform[platform] || {};
+  const stepExtras = { ...(prev.stepExtras || {}) };
+  stepExtras[step] = { ...(stepExtras[step] || {}), ...extra };
+  const rec = { platform, step, extra, stepExtras };
+  return { ...state, byPlatform: { ...state.byPlatform, [platform]: rec }, last: rec };
+}
+
+/**
+ * 聚合给界面：percent / completed / total、准备话术进度、逐站动作清单（每步 done|active|wait|fail|skip）、当前进行中的站。
+ * - 某站收到 failed 事件：failedStep 指定的那一步标 fail，其余标 skip，该站剩余动作不再等待；
+ * - 猎聘逐条核对按 sessionsDone / sessionsTotal 折算进度计入总进度，进度条随会话逐格推进。
+ */
+export function summarizeAutoProbeProgress(state) {
+  const order = state && Array.isArray(state.order) ? state.order : [];
+  const stepsByPlatform = state && state.steps && typeof state.steps === "object" ? state.steps : {};
+  const byPlatform = state && state.byPlatform && typeof state.byPlatform === "object" ? state.byPlatform : {};
+  const prepTotal = Number(state && state.prep && state.prep.total) || 0;
+  const prepDone = Math.max(0, Math.min(prepTotal, Number(state && state.prep && state.prep.done) || 0));
+  const prepStatus = prepTotal > 0 ? (prepDone >= prepTotal ? "done" : "active") : "done";
+  let units = prepTotal > 0 ? prepDone / prepTotal : 1;
+  let completed = prepTotal > 0 ? (prepStatus === "done" ? 1 : 0) : 1;
+  const platforms = [];
+  let current = null;
+  for (const platform of order) {
+    const steps = Array.isArray(stepsByPlatform[platform]) ? stepsByPlatform[platform] : [];
+    const rec = byPlatform[platform] || null;
+    const stepExtras = (rec && rec.stepExtras) || {};
+    const out = { platform, status: "wait", step: "", extra: {}, steps: [] };
+    if (!rec) {
+      out.steps = steps.map((code) => ({ code, status: "wait", extra: {} }));
+      platforms.push(out);
+      continue;
+    }
+    if (rec.step === "done") {
+      out.status = "done";
+      out.steps = steps.map((code) => ({ code, status: "done", extra: stepExtras[code] || {} }));
+      units += steps.length;
+      completed += steps.length;
+    } else if (rec.step === "failed") {
+      const failedStep = rec.extra && typeof rec.extra.failedStep === "string" ? rec.extra.failedStep : "";
+      const failedIndex = steps.indexOf(failedStep);
+      out.status = "failed";
+      out.step = failedIndex >= 0 ? failedStep : "";
+      out.extra = rec.extra || {};
+      out.steps = steps.map((code, index) => ({
+        code,
+        status: failedIndex < 0 ? "done" : index < failedIndex ? "done" : index === failedIndex ? "fail" : "skip",
+        extra: index === failedIndex ? out.extra : stepExtras[code] || {},
+      }));
+      // 失败的站已结束：整站动作都算「已了结」，总进度才不会被卡在半路
+      units += steps.length;
+      completed += steps.length;
+    } else {
+      const index = steps.indexOf(rec.step);
+      const extra = rec.extra || {};
+      const failedNow = extra.failed === true;
+      if (index < 0) {
+        // 未知步骤码（旧扩展或兼容其它步骤）：整站算进行中，不虚增完成数
+        out.status = failedNow ? "failed" : "active";
+        out.step = rec.step;
+        out.extra = extra;
+        out.steps = steps.map((code) => ({ code, status: "wait", extra: stepExtras[code] || {} }));
+      } else {
+        let fraction = 0;
+        if (!failedNow && rec.step === "matching") {
+          const doneN = Number(extra.sessionsDone);
+          const totalN = Number(extra.sessionsTotal);
+          if (Number.isFinite(doneN) && Number.isFinite(totalN) && totalN > 0) {
+            fraction = Math.max(0, Math.min(1, doneN / totalN));
+          }
+        }
+        out.status = failedNow ? "failed" : "active";
+        out.step = rec.step;
+        out.extra = extra;
+        out.steps = steps.map((code, i) => ({
+          code,
+          status: i < index ? "done" : i === index ? (failedNow ? "fail" : "active") : "wait",
+          extra: i === index ? extra : stepExtras[code] || {},
+        }));
+        units += index + fraction;
+        completed += index;
+      }
+    }
+    if (out.status === "active" && !current) current = out;
+    platforms.push(out);
+  }
+  const total = Number(state && state.actionTotal) || 0;
+  const percent = total > 0 ? Math.max(0, Math.min(100, Math.round((Math.min(units, total) / total) * 100))) : 0;
+  return {
+    total,
+    completed: Math.min(completed, total),
+    percent,
+    prep: { total: prepTotal, done: prepDone, status: prepStatus },
+    platforms,
+    current,
+    last: (state && state.last) || null,
+  };
+}

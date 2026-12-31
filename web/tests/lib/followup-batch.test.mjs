@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  applyAutoProbeProgress,
   applyCheckProgress,
   BATCH_FOLLOWUP_DEFAULTS,
   BATCH_INTERVAL_OPTIONS,
@@ -16,6 +17,7 @@ import {
   estimateBatchRemainingSeconds,
   formatEtaClock,
   groupByHr,
+  initAutoProbeProgress,
   initCheckProgress,
   isAlreadyRepliedStatus,
   isHrRejectionText,
@@ -32,7 +34,9 @@ import {
   keepStillTracked,
   normalizeBatchConfig,
   platformErrorTextKey,
+  setAutoProbePrep,
   splitIntoBatches,
+  summarizeAutoProbeProgress,
   summarizeCheckProgress,
   validateBatchConfig,
 } from "../../src/lib/followup-batch.mjs";
@@ -779,6 +783,183 @@ test("检查进度接线：扩展逐站推送 → web-bridge 转发 → 弹窗�
   assert.match(dlg, /style=\{\{ width: `\$\{prog\.percent\}%` \}\}/);
   assert.match(dlg, /prog\.done\} \/ \{prog\.total\}/);
   assert.doesNotMatch(dlg, /animate-pulse rounded-full bg-brand/);
+});
+
+test("识别招聘者进度：三站动作逐个打勾，展开会话计数随轮次涨，猎聘按会话比例推进", () => {
+  let st = initAutoProbeProgress(["boss", "zhaopin", "liepin"], { prepTotal: 8 });
+  let sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.total, 14, "准备话术 1 + BOSS 3 + 智联 4 + 猎聘 6");
+  assert.equal(sum.completed, 0);
+  assert.equal(sum.prep.status, "active");
+  assert.deepEqual(
+    sum.platforms.map((p) => [p.platform, p.status, p.steps.length]),
+    [
+      ["boss", "wait", 3],
+      ["zhaopin", "wait", 4],
+      ["liepin", "wait", 6],
+    ],
+  );
+
+  // 准备话术：取到 4 / 8 条时总进度已开始动
+  st = setAutoProbePrep(st, 4);
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.prep.done, 4);
+  assert.equal(sum.percent, 4);
+  st = setAutoProbePrep(st, 8);
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.prep.status, "done");
+  assert.equal(sum.completed, 1);
+
+  // BOSS：打开（复用已开标签页）→ 等待会话数据（42 条）→ 读取列表
+  st = applyAutoProbeProgress(st, { platform: "boss", step: "opening", detail: "reuse" });
+  st = applyAutoProbeProgress(st, { platform: "boss", step: "waiting", count: 42 });
+  st = applyAutoProbeProgress(st, { platform: "boss", step: "reading" });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.current.platform, "boss");
+  assert.equal(sum.current.step, "reading");
+  assert.equal(sum.completed, 3, "准备 1 + BOSS 前 2 步");
+  assert.deepEqual(
+    sum.platforms[0].steps.map((s) => [s.code, s.status]),
+    [
+      ["opening", "done"],
+      ["waiting", "done"],
+      ["reading", "active"],
+    ],
+  );
+  assert.equal(sum.platforms[0].steps[0].extra.detail, "reuse");
+  assert.equal(sum.platforms[0].steps[1].extra.count, 42);
+  st = applyAutoProbeProgress(st, { platform: "boss", step: "reading", count: 42 });
+  st = applyAutoProbeProgress(st, { platform: "boss", step: "done" });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.platforms[0].status, "done");
+  assert.equal(sum.platforms[0].steps[2].extra.count, 42);
+  assert.equal(sum.completed, 4);
+
+  // 智联：展开全部会话时「已加载 N 条」每轮更新，计数不能停着不动
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "opening", detail: "reuse" });
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "waiting", count: 20 });
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "expanding", count: 20 });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.current.platform, "zhaopin");
+  assert.equal(sum.current.step, "expanding");
+  assert.equal(sum.platforms[1].steps[2].extra.count, 20);
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "expanding", count: 40 });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.platforms[1].steps[2].extra.count, 40);
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "expanding", count: 60 });
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "reading", count: 60 });
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "done" });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.platforms[1].status, "done");
+  assert.equal(sum.platforms[1].steps[3].extra.count, 60);
+
+  // 猎聘：打开 → 展开抽屉 → 等待 → 展开联系人 → 读取 → 逐条核对（按会话比例计入总进度）
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "opening", detail: "new" });
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "drawer" });
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "waiting", count: 30 });
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "expanding", count: 48 });
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "reading", count: 48 });
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "matching", sessionsDone: 0, sessionsTotal: 30 });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.completed, 13);
+  assert.equal(sum.current.platform, "liepin");
+  assert.equal(sum.current.step, "matching");
+  assert.equal(sum.platforms[2].steps[0].extra.detail, "new");
+
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "matching", sessionsDone: 12, sessionsTotal: 30 });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.completed, 13);
+  assert.equal(sum.percent, 96, "13 个动作 + 12/30 会话 = 13.4 / 14");
+  assert.equal(sum.platforms[2].steps[5].extra.sessionsDone, 12);
+  assert.equal(sum.platforms[2].steps[5].extra.sessionsTotal, 30);
+
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "matching", sessionsDone: 30, sessionsTotal: 30 });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.percent, 100);
+  st = applyAutoProbeProgress(st, { platform: "liepin", step: "done" });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.completed, 14);
+  assert.equal(sum.percent, 100);
+
+  // 脏事件不动状态
+  assert.equal(applyAutoProbeProgress(st, { platform: "unknown", step: "opening" }), st);
+  assert.equal(applyAutoProbeProgress(st, { step: "opening" }), st);
+  assert.equal(applyAutoProbeProgress(null, { platform: "boss", step: "opening" }), null);
+  assert.equal(summarizeAutoProbeProgress(null).percent, 0);
+});
+
+test("识别招聘者进度：某站失败时标出失败在哪一步，该站剩余动作跳过、继续下一站", () => {
+  let st = initAutoProbeProgress(["boss", "zhaopin"], { prepTotal: 2 });
+  st = setAutoProbePrep(st, 2);
+  let sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.total, 8, "准备 1 + BOSS 3 + 智联 4");
+  assert.equal(sum.completed, 1);
+
+  st = applyAutoProbeProgress(st, { platform: "boss", step: "opening", detail: "new" });
+  st = applyAutoProbeProgress(st, { platform: "boss", step: "waiting" });
+  st = applyAutoProbeProgress(st, { platform: "boss", step: "failed", failedStep: "waiting", reason: "no-sessions" });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.platforms[0].status, "failed");
+  assert.equal(sum.platforms[0].step, "waiting");
+  assert.deepEqual(
+    sum.platforms[0].steps.map((s) => [s.code, s.status]),
+    [
+      ["opening", "done"],
+      ["waiting", "fail"],
+      ["reading", "skip"],
+    ],
+  );
+  assert.equal(sum.platforms[0].steps[1].extra.reason, "no-sessions");
+  assert.equal(sum.completed, 4, "失败站已了结：准备 1 + BOSS 3");
+  assert.equal(sum.percent, 50);
+
+  // 下一站照常推进，最终 100%
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "opening", detail: "reuse" });
+  st = applyAutoProbeProgress(st, { platform: "zhaopin", step: "done" });
+  sum = summarizeAutoProbeProgress(st);
+  assert.equal(sum.platforms[1].status, "done");
+  assert.equal(sum.completed, 8);
+  assert.equal(sum.percent, 100);
+
+  // 重试识别（prepTotal=0）：准备话术动作视为已完成，不占待办
+  let retry = initAutoProbeProgress(["boss"], { prepTotal: 0 });
+  retry = applyAutoProbeProgress(retry, { platform: "boss", step: "opening" });
+  const rsum = summarizeAutoProbeProgress(retry);
+  assert.equal(rsum.total, 4);
+  assert.equal(rsum.prep.status, "done");
+  assert.equal(rsum.completed, 1);
+});
+
+test("识别进度接线：扩展 hr-probe 逐步上报（打开/等待/展开/读取/核对/失败步骤），弹窗订阅并渲染动作清单", () => {
+  const bg = repoFile("extension/background.js");
+  // 探测入口同样接进度回调（和检查聊天记录同一条通道）
+  const probeAt = bg.indexOf('case "followup-hr-probe":');
+  const probeBody = bg.slice(probeAt, bg.indexOf('case "followup-chat-open":', probeAt));
+  assert.match(probeBody, /type: "followup-chat-progress"/);
+  assert.match(probeBody, /onProgress/);
+  assert.match(probeBody, /liepinBudgetMs: PROBE_LIEPIN_BUDGET_MS,\s*\n\s*onProgress/);
+  // 每个动作都推一条：打开（复用/新建标签页）、等待列表、展开全部（已加载条数）、读取、猎聘抽屉
+  assert.match(bg, /report\(key, "opening", \{ detail \}\)/);
+  assert.match(bg, /note\("reuse"\)/);
+  assert.match(bg, /note\("new"\)/);
+  assert.match(bg, /report\(key, "drawer"\)/);
+  assert.match(bg, /report\(key, "waiting"\)/);
+  assert.match(bg, /report\(key, "waiting", \{ count: \w+ \}\)/);
+  assert.match(bg, /report\(key, "expanding"\)/);
+  assert.match(bg, /startScanRowCountTicker\(/);
+  assert.match(bg, /report\(key, "expanding", \{ count \}\)/);
+  // 失败事件带上是哪一步失败的（等待列表超时归到 waiting，其余归到当前动作）
+  assert.match(bg, /const failedStep = scanError === "no-sessions" && waitTimedOut \? "waiting" : currentStep;/);
+  assert.match(bg, /report\(key, "failed", \{ done: total, failedStep, reason: scanError \}\)/);
+
+  const dlg = webSrc("components/followups/batch-auto-dialog.tsx");
+  assert.match(dlg, /initAutoProbeProgress\(/);
+  assert.match(dlg, /applyAutoProbeProgress\(/);
+  assert.match(dlg, /summarizeAutoProbeProgress\(/);
+  assert.match(dlg, /setAutoProbePrep\(/);
+  assert.match(dlg, /onExtEvent\(/);
+  assert.match(dlg, /"followup-progress"/);
+  assert.match(dlg, /style=\{\{ width: `\$\{probeSum\.percent\}%` \}\}/);
 });
 
 test("自动跟进失败诊断：首页 tab 不复用、下线岗位单独报 job-unavailable、no-input 带页面详情", () => {

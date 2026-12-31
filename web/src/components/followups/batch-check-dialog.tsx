@@ -667,6 +667,9 @@ export function BatchCheckDialog({
     const last = prog.last as { platform?: string; step?: string; sessionsDone?: number; sessionsTotal?: number } | null;
     if (!last || !last.platform) return t("followups.batch.check.opening");
     const label = platformLabelFor(String(last.platform), t("followups.platform.other"));
+    if (last.step === "drawer") return t("followups.batch.check.drawer");
+    if (last.step === "waiting") return t("followups.batch.check.waiting", { platform: label });
+    if (last.step === "expanding") return t("followups.batch.check.expanding", { platform: label });
     if (last.step === "reading") return t("followups.batch.check.reading", { platform: label });
     if (last.step === "verifying") return t("followups.batch.check.verifying", { platform: label });
     if (last.step === "matching") {

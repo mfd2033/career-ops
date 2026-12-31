@@ -1888,13 +1888,25 @@ function normalizeScanSession(platform, raw) {
   };
 }
 
-async function findOrOpenScanTab(key, created) {
+async function findOrOpenScanTab(key, created, onNote) {
+  const note = (detail) => {
+    if (typeof onNote !== "function") return;
+    try {
+      onNote(detail);
+    } catch {
+      /* 进度备注失败不影响扫描 */
+    }
+  };
   const cfg = FOLLOWUP_SCAN_TABS[key];
   const tabs = await chrome.tabs.query({});
   const hit = (tabs || []).find((t) => t && t.url && cfg.match(t.url));
-  if (hit && typeof hit.id === "number") return hit.id;
+  if (hit && typeof hit.id === "number") {
+    note("reuse");
+    return hit.id;
+  }
   const tab = await chrome.tabs.create({ url: cfg.open, active: false });
   created.push(tab.id);
+  note("new");
   const deadline = Date.now() + 25000;
   while (Date.now() < deadline) {
     await scanSleep(500);
@@ -1903,6 +1915,41 @@ async function findOrOpenScanTab(key, created) {
   }
   await scanSleep(1800); // SPA 首屏渲染
   return tab.id;
+}
+
+// 滚动展开会话列表期间定时数一次已渲染行数（loadAllScanRows 每轮滚动也是 900ms），
+// 供进度界面显示「已加载 N 条」；返回停止函数。
+async function countScanRows(tabId, key) {
+  const cfg = SCAN_LOAD_ALL[key];
+  if (!cfg) return 0;
+  return chrome.scripting
+    .executeScript({
+      target: { tabId },
+      args: [cfg.item],
+      func: (itemSel) => document.querySelectorAll(itemSel).length,
+    })
+    .then((r) => (r && r[0] && typeof r[0].result === "number" ? r[0].result : 0))
+    .catch(() => 0);
+}
+
+function startScanRowCountTicker(tabId, key, onTick) {
+  let stopped = false;
+  (async () => {
+    while (!stopped) {
+      const n = await countScanRows(tabId, key);
+      if (!stopped) {
+        try {
+          onTick(n);
+        } catch {
+          /* 进度失败不影响扫描 */
+        }
+      }
+      await scanSleep(900);
+    }
+  })();
+  return () => {
+    stopped = true;
+  };
 }
 
 async function runScanScript(tabId, func) {
@@ -1981,8 +2028,8 @@ async function waitForScanRows(tabId, key, timeoutMs) {
       })
       .then((r) => (r && r[0] && typeof r[0].result === "number" ? r[0].result : 0))
       .catch(() => 0);
-    if (count > 0) return true;
-    if (Date.now() >= deadline) return false;
+    if (count > 0) return count; // 返回等到时已渲染的行数（进度界面显示「N 条」），等不到返回 0
+    if (Date.now() >= deadline) return 0;
     await scanSleep(SCAN_WAIT_ROWS_POLL_MS);
   }
 }
@@ -2022,8 +2069,8 @@ async function waitForBossScanData(tabId, timeoutMs) {
       })
       .then((r) => (r && r[0] && typeof r[0].result === "number" ? r[0].result : 0))
       .catch(() => 0);
-    if (count > 0) return true;
-    if (Date.now() >= deadline) return false;
+    if (count > 0) return count; // 返回等到时已就绪的会话数，等不到返回 0
+    if (Date.now() >= deadline) return 0;
     await scanSleep(BOSS_SCAN_WAIT_POLL_MS);
   }
 }
@@ -2547,36 +2594,76 @@ async function scanFollowupPlatforms(platforms, opts) {
       const total = rowsPerPlatform[key] || 0;
       const countedNums = new Set();
       let scanned = false;
+      // 当前动作（步骤码）：失败事件带上它，进度界面据此把对应那一步标红；等待列表超时单独记为 waiting
+      let currentStep = "opening";
+      let waitTimedOut = false;
       try {
         report(key, "opening");
-        const tabId = await findOrOpenScanTab(key, created);
-        report(key, "reading");
+        const tabId = await findOrOpenScanTab(key, created, (detail) => report(key, "opening", { detail }));
         let res = null;
         let scanError = "";
         if (key === "boss") {
-          await waitForBossScanData(tabId);
+          currentStep = "waiting";
+          report(key, "waiting");
+          const bossCount = await waitForBossScanData(tabId);
+          if (bossCount > 0) report(key, "waiting", { count: bossCount });
+          else waitTimedOut = true;
+          currentStep = "reading";
+          report(key, "reading");
           res = await runScanScript(tabId, extScanBoss);
           // 以 chatStore 全量会话为准，DOM 行只兜底；先整理再走下面的统一归一
           if (res && res.ok === true) res = { ok: true, sessions: CHAT_SCAN.buildBossSessions(res) };
         } else if (key === "zhaopin") {
-          await waitForScanRows(tabId, "zhaopin");
-          await loadAllScanRows(tabId, "zhaopin");
+          currentStep = "waiting";
+          report(key, "waiting");
+          const zhCount = await waitForScanRows(tabId, "zhaopin");
+          if (zhCount > 0) report(key, "waiting", { count: zhCount });
+          else waitTimedOut = true;
+          currentStep = "expanding";
+          report(key, "expanding");
+          const stopTicker = startScanRowCountTicker(tabId, key, (count) => report(key, "expanding", { count }));
+          try {
+            await loadAllScanRows(tabId, "zhaopin");
+          } finally {
+            stopTicker();
+          }
+          report(key, "expanding", { count: await countScanRows(tabId, key) });
+          currentStep = "reading";
+          report(key, "reading");
           res = await runScanScript(tabId, extScanZhaopin);
         } else if (key === "liepin") {
+          currentStep = "drawer";
+          report(key, "drawer");
           const opened = await ensureLiepinDrawerOpen(tabId);
           if (!opened) scanError = "drawer-unavailable";
           else {
-            await waitForScanRows(tabId, "liepin");
-            await loadAllScanRows(tabId, "liepin");
+            currentStep = "waiting";
+            report(key, "waiting");
+            const lpCount = await waitForScanRows(tabId, "liepin");
+            if (lpCount > 0) report(key, "waiting", { count: lpCount });
+            else waitTimedOut = true;
+            currentStep = "expanding";
+            report(key, "expanding");
+            const stopTicker = startScanRowCountTicker(tabId, key, (count) => report(key, "expanding", { count }));
+            try {
+              await loadAllScanRows(tabId, "liepin");
+            } finally {
+              stopTicker();
+            }
+            report(key, "expanding", { count: await countScanRows(tabId, key) });
+            currentStep = "reading";
+            report(key, "reading");
             res = await runScanScript(tabId, extScanLiepin);
           }
         } else continue;
         if (!scanError && (!res || res.ok !== true)) scanError = (res && res.error) || "scan-failed";
         const rawList = !scanError && Array.isArray(res.sessions) ? res.sessions : [];
         if (!scanError && (res.empty || rawList.length === 0)) scanError = "no-sessions";
+        if (!scanError) report(key, "reading", { count: rawList.length });
         if (scanError) {
           platformErrors[key] = scanError;
-          report(key, "failed", { done: total });
+          const failedStep = scanError === "no-sessions" && waitTimedOut ? "waiting" : currentStep;
+          report(key, "failed", { done: total, failedStep, reason: scanError });
         } else if (key === "liepin") {
           // 猎聘：一条会话要问一次 job-preview 才能认出职位，逐条报已核对会话数
           const matched = new Set();
@@ -2585,6 +2672,8 @@ async function scanFollowupPlatforms(platforms, opts) {
           );
           const liepinDeadline = liepinBudgetMs > 0 ? Date.now() + liepinBudgetMs : 0;
           let hitBudget = false;
+          currentStep = "matching";
+          report(key, "matching", { done: countedNums.size, sessionsDone: 0, sessionsTotal: rawList.length });
           for (let i = 0; i < rawList.length; i++) {
             // 预算到点就带着已对上的会话先返回，不让猎聘把整批探测拖过网页端等待；还差目标职位时记原因
             if (liepinDeadline && Date.now() > liepinDeadline) {
@@ -2628,7 +2717,7 @@ async function scanFollowupPlatforms(platforms, opts) {
         platformCounts[key] = sessions.filter((s) => s && s.platform === key).length;
       } catch (e) {
         platformErrors[key] = String((e && e.message) || e || "scan-failed");
-        report(key, "failed", { done: total });
+        report(key, "failed", { done: total, failedStep: currentStep, reason: platformErrors[key] });
       }
       // 不管本站扫描成败都要验活（结果供「职位已失效」判定）；扫描失败的站进度停在失败态
       await verifyRowsOfPlatform(key, total, countedNums, !scanned);
@@ -3017,9 +3106,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const liepinJobIds = rows
             .filter((r) => r && String(r.platform || "").toLowerCase() === "liepin" && r.jobId != null)
             .map((r) => String(r.jobId));
+          // 探测逐动作推进度给 web 弹窗（和检查聊天记录同一条通道）：打开页面 → 等待列表 → 展开全部 → 读取 → 猎聘逐条核对
+          const webTabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+          const onProgress =
+            webTabId == null
+              ? null
+              : (progress) => {
+                  try {
+                    chrome.tabs.sendMessage(webTabId, { type: "followup-chat-progress", progress }).catch(() => {});
+                  } catch {
+                    /* 网页已关就丢掉这条进度 */
+                  }
+                };
           const out = await scanFollowupPlatforms(platforms, {
             liepinJobIds,
             liepinBudgetMs: PROBE_LIEPIN_BUDGET_MS,
+            onProgress,
           });
           const offline = out.offline || {};
           const byKey = new Map();
