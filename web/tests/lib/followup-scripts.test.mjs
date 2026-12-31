@@ -36,8 +36,8 @@ const SHIPPED = readFileSync(new URL("../../../templates/followup-scripts.md", i
 
 // ---- 随包文件的结构（内容由用户改写，结构不许漂移）---------------------------
 
-test("随包模板文件解析出 8 条话术（career-ops-50 的 7 条 + 修订 1 的「对方已回」）", () => {
-  assert.equal(parseScripts(SHIPPED).length, 8);
+test("随包模板文件解析出 10 条话术（career-ops-50 的 7 条 + 修订 1 的「对方已回」+ 修订 3 的 2 条 AI 岗版）", () => {
+  assert.equal(parseScripts(SHIPPED).length, 10);
 });
 
 test("四个场景桶齐备且顺序稳定（分组顺序即 UI 一级 chips 顺序）", () => {
@@ -270,13 +270,15 @@ test("未知分组沉底而不是消失——用户在文件里新加一个桶�
   assert.deepEqual(groupOrder(scripts), ["首轮跟进", "留档", "新桶"]);
 });
 
-test("scriptsInGroup 保持文件里的顺序", () => {
+test("scriptsInGroup 保持文件里的顺序：AI 岗版排在对应通用版前面", () => {
   const scripts = parseScripts(SHIPPED);
   const first = scriptsInGroup(scripts, "首轮跟进");
-  assert.equal(first.length, 3);
-  assert.match(first[0].name, /投递后无回应/);
-  assert.match(first[1].name, /已读不回/);
-  assert.match(first[2].name, /对方已回/);
+  assert.equal(first.length, 5);
+  assert.match(first[0].name, /投递后无回应（AI 岗）/);
+  assert.match(first[1].name, /投递后无回应$/);
+  assert.match(first[2].name, /已读不回再触达（AI 岗）/);
+  assert.match(first[3].name, /已读不回再触达$/);
+  assert.match(first[4].name, /对方已回/);
 });
 
 // ---- 二级 chips 短名 + 分组显示翻译 ------------------------------------------
@@ -331,6 +333,34 @@ test("applied 且已跟进仍无回应 → 已读不回再触达", () => {
   assert.match(scripts[idx].name, /已读不回/);
 });
 
+test("AI 岗自动挑中「（AI 岗）」版，保留「熟悉 AI 产品落地场景」（修订 3）", () => {
+  const scripts = parseScripts(SHIPPED);
+  for (const role of ["AI 产品经理", "大模型应用工程师", "算法工程师", "智能驾驶项目经理", "模型评测专员"]) {
+    const first = suggestScriptIndex(scripts, ENTRY({ role }));
+    assert.match(scripts[first].name, /投递后无回应（AI 岗）/, `${role} 首轮未命中 AI 岗版`);
+    const again = suggestScriptIndex(scripts, ENTRY({ role, followupCount: 1 }));
+    assert.match(scripts[again].name, /已读不回再触达（AI 岗）/, `${role} 二次触达未命中 AI 岗版`);
+    for (const idx of [first, again]) {
+      const intent = scripts[idx].lines["意向"];
+      assert.ok(intent.includes("熟悉 AI 产品落地"), `${role} 的 AI 岗版丢了原口径`);
+      assert.ok(intent.includes("用大模型做过提效工具"), `${role} 的 AI 岗版缺自证句`);
+    }
+  }
+});
+
+test("通用岗不挑 AI 岗版，口径改成简历有据的「AI 研发提效」（修订 3）", () => {
+  const scripts = parseScripts(SHIPPED);
+  for (const role of ["软件项目经理", "技术/研发经理", "交付项目经理", undefined]) {
+    const first = suggestScriptIndex(scripts, ENTRY({ role }));
+    assert.ok(!scripts[first].name.includes("（AI 岗）"), `${role} 误中 AI 岗版`);
+    assert.ok(!scripts[first].lines["意向"].includes("熟悉 AI 产品落地"), `${role} 通用版仍带原句`);
+    assert.match(scripts[first].lines["意向"], /AI 编码和测试提效/);
+    const again = suggestScriptIndex(scripts, ENTRY({ role, followupCount: 1 }));
+    assert.ok(!scripts[again].name.includes("（AI 岗）"), `${role} 二次触达误中 AI 岗版`);
+    assert.match(scripts[again].lines["意向"], /推过 AI 研发提效/);
+  }
+});
+
 test("applied 且已跟进、引擎判定冻结 → 二轮保岗·岗位或将关闭（冻结优先于常规再触达）", () => {
   const scripts = parseScripts(SHIPPED);
   const idx = suggestScriptIndex(scripts, ENTRY({ followupCount: 2, freezeSuggested: true }));
@@ -380,8 +410,9 @@ test("目标桶整个不存在 → 落第一条，不报错不空手", () => {
 
 test("未知状态 / row 为空 / 空数组的兜底", () => {
   const scripts = parseScripts(SHIPPED);
-  assert.equal(suggestScriptIndex(scripts, ENTRY({ status: "offer" })), 0);
-  assert.equal(suggestScriptIndex(scripts, null), 0);
+  // 兜底落全库第一条「适用」模板；无岗位信息时（row 空）跳过只给 AI 岗的「（AI 岗）」版
+  assert.match(scripts[suggestScriptIndex(scripts, ENTRY({ status: "offer" }))].name, /^首轮跟进 · 投递后无回应$/);
+  assert.match(scripts[suggestScriptIndex(scripts, null)].name, /^首轮跟进 · 投递后无回应$/);
   assert.equal(suggestScriptIndex([], ENTRY()), -1);
   assert.equal(suggestScriptIndex(undefined, ENTRY()), -1);
 });
