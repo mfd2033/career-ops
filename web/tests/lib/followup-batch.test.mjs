@@ -20,7 +20,7 @@ import {
   isAlreadyRepliedStatus,
   isSystemNoticeText,
   SYSTEM_NOTICE_RE,
-  isPlatformLogText,
+  isOpaqueSystemNotice,
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
@@ -171,7 +171,7 @@ test("classifyChatCheck：未记录 / 已记录不再报 / 对方回复 / 认不
   assert.equal(out[0].text, "您好，想问下进度");
 });
 
-test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附件卡片 / 撤回提示归 unknown", () => {
+test("系统提示语不算「对方已回复」：看不到内容/分不清谁发的（App 查看提示、附件、撤回）归 unknown，能看明白的（简历已发送/同意）归 none", () => {
   const rows = [
     { num: 1, platform: "liepin", jobId: "j1", lastFollowupDate: null },
     { num: 2, platform: "boss", jobId: "j2", lastFollowupDate: null },
@@ -200,7 +200,7 @@ test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附
   const out = classifyChatCheck(rows, sessions);
   assert.deepEqual(out.map((x) => [x.num, x.kind]), [
     [1, "unknown"],
-    [2, "unknown"],
+    [2, "none"],
     [3, "replied"],
     [4, "unknown"],
     [5, "unknown"],
@@ -215,21 +215,54 @@ test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附
   assert.equal(isSystemNoticeText(null), false);
 });
 
-test("智联平台系统消息不算「对方已回复」也不进「不支持/失败」：投递流水 / 更换沟通职位 / 催促提示归 none，HR 问句照常算回复", () => {
+test("三站系统消息不算「对方已回复」也不进「不支持/失败」：投递流水 / 简历通知 / 交换联系方式归 none，HR 问句与真话照常算回复", () => {
   const systemTexts = [
+    // 智联：投递流水、更换沟通职位、催促提示
     "你投递了 研发部经理",
     "你投递了 高级产品经理",
     "你更换了与招聘者沟通的职位",
     "HR还未回复，再主动沟通一下吧~",
     "您已成功投递该职位",
-    "你投递的产品设计经理 简历已查看",
+    // BOSS / 猎聘：附件简历发送、查看、接收
+    "对方已同意，您的附件简历已发送给对方",
+    "您的附件简历已发送给对方",
+    "对方已查看你的简历",
+    "对方已查阅您的附件简历",
+    "对方已接收你的附件简历",
+    "对方已收到你的简历",
+    "您已向对方发送了附件简历",
+    "已向对方发送简历",
+    "你已成功发送简历",
+    "已发送附件简历",
+    "优先沟通",
+    // 联系方式交换
+    "已交换电话",
+    "已交换微信",
+    "对方请求交换微信",
+    "对方已同意与您交换电话",
+    "你已成功交换微信",
+    "已互换联系方式",
   ];
   for (const text of systemTexts) {
     assert.equal(isSystemNoticeText(text), true, `应是系统消息：${text}`);
+    assert.equal(isOpaqueSystemNotice(text), false, `看得到内容的系统消息不进人工核对：${text}`);
   }
   // HR 真发的话不能被误伤
-  for (const text of ["你投递了哪个岗位？", "你投递了哪个岗位", "你投递的简历我看到了", "你好，方便聊一下吗"]) {
+  for (const text of [
+    "你投递了哪个岗位？",
+    "你投递了哪个岗位",
+    "你投递的简历我看到了",
+    "你好，方便聊一下吗",
+    "我收到你的简历了，方便聊聊吗",
+    "你的简历已通过初筛，方便约面吗？",
+    "简历已发你邮箱了，请查收",
+    "对方已读不回怎么办",
+  ]) {
     assert.equal(isSystemNoticeText(text), false, `不该当系统消息：${text}`);
+  }
+  // 看不到内容 / 分不清谁发的仍留给人工核对
+  for (const text of ['不支持此消息查看，请登录"猎聘APP"查看消息内容！', "张三.pdf", "你撤回了一条消息"]) {
+    assert.equal(isOpaqueSystemNotice(text), true, `应留给人工核对：${text}`);
   }
 
   const rows = [
@@ -248,17 +281,13 @@ test("智联平台系统消息不算「对方已回复」也不进「不支持/�
     [2, "none"],
     [3, "replied"],
   ]);
-  // 系统消息能看明白内容 → 不进人工核对清单；看不到内容的猎聘 App 提示仍归 unknown
-  for (const text of systemTexts) assert.equal(isPlatformLogText(text), true, `应直接按无新情况处理：${text}`);
-  assert.equal(isPlatformLogText("你投递了哪个岗位？"), false);
-  assert.equal(isPlatformLogText('不支持此消息查看，请登录"猎聘APP"查看消息内容！'), false);
-
   // 扩展侧 SCAN_SYSTEM_CARD_RE 与 web 侧 SYSTEM_NOTICE_RE 必须同口径
   const bg = repoFile("extension/background.js");
   const extMatch = bg.match(/const SCAN_SYSTEM_CARD_RE =\s*\/([^\n]+)\/i;/);
   assert.ok(extMatch, "找不到 SCAN_SYSTEM_CARD_RE");
   assert.equal(extMatch[1], SYSTEM_NOTICE_RE.source, "扩展与 web 侧的系统消息正则已不一致");
   assert.match(bg, /const SCAN_APPLIED_LOG_RE = \/\^\(\?:你\|您\)/);
+  assert.match(bg, /const SCAN_SENT_LOG_RE = \/\^\(\?:你\|您\)/);
   assert.match(bg, /!isScanSystemNotice\(lastText\)/);
 });
 
@@ -320,7 +349,7 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   // 检查结果每条可跳转到对应聊天窗口核对（复用既有 ChatJumpButton）
   assert.match(dlg, /import \{ ChatJumpButton \} from "@\/components\/followups\/chat-jump-button"/);
   assert.match(dlg, /<ChatJumpButton entry=\{x\.entry\} variant="row" onNotify=\{onToast\} \/>/);
-  assert.equal((dlg.match(/<ChatJumpButton /g) || []).length, 3, "未记录 / 对方已回复 / 失败 三类条目都应有聊天跳转入口");
+  assert.equal((dlg.match(/<ChatJumpButton[\s>]/g) || []).length, 3, "未记录 / 对方已回复 / 失败 三类条目都应有聊天跳转入口");
   // 弹窗不超过视口、滚动条隐藏
   assert.match(dlg, /max-h-\[calc\(100dvh-2rem\)\]/);
   assert.match(dlg, /hide-scrollbar/);

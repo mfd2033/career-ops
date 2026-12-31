@@ -201,37 +201,43 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
  *   • 「对方已同意，您的附件简历已发送给对方」「已发送附件简历」「[优先沟通]」等系统通知/卡片；
  *   • 「你撤回了一条消息」这类撤回提示（谁撤的都不能算跟进或回复）；
  *   • 附件文件名（xxx.pdf）；
- *   • 智联等平台的投递流水与催促提示：「你投递了 研发部经理」「你更换了与招聘者沟通的职位」
- *     「HR还未回复，再主动沟通一下吧~」，预览里没有回执标记，会被当成对方发来的。
+ *   • BOSS / 猎聘 / 智联三站的简历通知、联系方式交换、投递流水与催促提示：
+ *     「对方已查看你的简历」「您的附件简历已发送给对方」「您已向对方发送了附件简历」
+ *     「已交换电话」「对方请求交换微信」「你投递了 研发部经理」
+ *     「你更换了与招聘者沟通的职位」「HR还未回复，再主动沟通一下吧~」等，
+ *     预览里没有回执标记，会被当成对方发来的。
  * 这些绝不能被当成「对方已回复」。与 extension/background.js 的 SCAN_SYSTEM_CARD_RE 同口径，
  * 扩展侧漏网的（例如新增提示语）这里再兜一层。
  */
 export const SYSTEM_NOTICE_RE =
-  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|系统消息|撤回了一条消息|\.pdf\b|\.docx?\b|更换了与招聘者沟通的职位|(?:HR|hr|招聘者|对方)还未?回复[，,\s]*再主动沟通|再主动沟通一下吧|简历已被?查看|已成功投递|投递成功/i;
+  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|对方已(?:同意|查看|查阅|收到|接收|下载|打开|拒绝|转发|请求|索要|交换|标记|将(?:您|你))|对方(?:请求|索要)(?:交换|查看|简历|您的|你的|电话|微信|附件)|(?:附件)?简历已(?:被)?(?:对方)?(?:发送|送达|查看|查阅|接收|下载|投递)|已发送附件简历|已向对方(?:发送|投递)|(?:已|成功)(?:交换|互换)(?:了)?(?:电话|手机号?|微信|联系方式)|优先沟通|系统消息|撤回了一条消息|\.pdf\b|\.docx?\b|更换了与招聘者沟通的职位|(?:HR|hr|招聘者|对方)还未?回复[，,\s]*再主动沟通|再主动沟通一下吧|已成功投递|投递成功/i;
 
-// 「你投递了 XX」开头是平台自动记的投递流水；HR 真会问「你投递了哪个岗位？」，
-// 带问号或疑问词（哪/什么/怎么/如何/吗/呢）的当人话，留给人回
+// 以「你/您」开头的平台自动记录，不是 HR 打的字：
+//   • 投递流水「你投递了 XX」「您已成功投递该职位」；HR 真会问「你投递了哪个岗位？」，
+//     带问号或疑问词（哪/什么/怎么/如何/吗/呢）的当人话，留给人回；
+//   • 发送/交换记录「您已向对方发送了附件简历」「你已成功交换微信」。
 const PLATFORM_APPLIED_RE = /^(?:你|您)(?:已|成功|已成功)?投递(?:了|成功|该|此|本|完|的?职位)/;
+const PLATFORM_SENT_RE = /^(?:你|您)(?:已|成功|已成功)?(?:向对方|和对方)?(?:发送|交换|互换)[^。？！?!]{0,16}(?:简历|电话|手机|微信|联系方式)/;
+const QUESTION_RE = /[?？]|哪|什么|怎么|如何|吗|呢/;
 
 export function isSystemNoticeText(text) {
   const s = String(text == null ? "" : text).trim();
   if (!s) return false;
   if (SYSTEM_NOTICE_RE.test(s)) return true;
-  return PLATFORM_APPLIED_RE.test(s) && !/[?？]|哪|什么|怎么|如何|吗|呢/.test(s);
+  if (PLATFORM_SENT_RE.test(s)) return !QUESTION_RE.test(s);
+  return PLATFORM_APPLIED_RE.test(s) && !QUESTION_RE.test(s);
 }
 
-// 平台自己记的流水/催促（智联「你投递了 XX」「你更换了与招聘者沟通的职位」
-// 「HR还未回复，再主动沟通一下吧~」「简历已被查看」「已成功投递」）：内容能看明白、
-// 确定不是 HR 发来的话，直接按「无新情况」处理，不丢进「不支持/失败」让人核对。
-// 其余系统提示（猎聘「请登录 App 查看」这类看不到内容的）仍归「认不出」。
-const PLATFORM_LOG_RE =
-  /更换了与招聘者沟通的职位|(?:HR|hr|招聘者|对方)还未?回复[，,\s]*再主动沟通|再主动沟通一下吧|简历已被?查看|已成功投递|投递成功/i;
+// 看不到内容、分不清谁发的系统提示（猎聘「请登录 App 查看」、附件文件名、撤回提示）
+// 只能留给用户核对；其余能看明白内容的系统消息（投递流水、简历已发送、对方已查看、
+// 交换联系方式等）直接按「无新情况」处理，不丢进「不支持/失败」清单。
+export const SYSTEM_OPAQUE_RE =
+  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|撤回了一条消息|\.pdf\b|\.docx?\b/i;
 
-export function isPlatformLogText(text) {
+export function isOpaqueSystemNotice(text) {
   const s = String(text == null ? "" : text).trim();
-  if (!s) return false;
-  if (SYSTEM_NOTICE_RE.test(s)) return PLATFORM_LOG_RE.test(s);
-  return PLATFORM_APPLIED_RE.test(s) && !/[?？]|哪|什么|怎么|如何|吗|呢/.test(s);
+  if (!s || !isSystemNoticeText(s)) return false;
+  return SYSTEM_OPAQUE_RE.test(s);
 }
 
 /**
@@ -250,8 +256,8 @@ export function isAlreadyRepliedStatus(status) {
  *   replied    — 最后一条是对方（HR）发的，且该行当前状态还不是已回复 / 面试中
  *   none       — 没有该职位的会话，或最后一条我方消息不晚于已记录日期，
  *                或对方回了消息但该行已经是已回复 / 面试中（不用再改状态），
- *                或最后一条是平台投递流水/催促提示（系统消息，不是 HR 回复）
- *   unknown    — 对不上编号 / 会话缺时间或分不清谁发的（不猜）
+ *                或最后一条是能看明白内容的平台系统消息（投递流水、简历通知、交换联系方式等，不是 HR 回复）
+ *   unknown    — 对不上编号 / 会话缺时间 / 看不到内容或分不清谁发的（不猜）
  *   unsupported— 平台不支持（前程无忧）或缺职位编号
  *
  * @param rows [{ num, platform, jobId, lastFollowupDate, status? }]  status 取当前跟进列表里的状态
@@ -296,8 +302,9 @@ export function classifyChatCheck(rows, sessions) {
     if (!date || !from) return { ...base, kind: "unknown" };
     // 平台系统提示/附件卡片/撤回提示（如「不支持此消息查看…」「你撤回了一条消息」）不分方向，
     // 都不是一句人发的跟进或回复，交给用户核对
-    if (isPlatformLogText(base.text)) return { ...base, kind: "none" };
-    if (isSystemNoticeText(base.text)) return { ...base, kind: "unknown" };
+    if (isSystemNoticeText(base.text)) {
+      return { ...base, kind: isOpaqueSystemNotice(base.text) ? "unknown" : "none" };
+    }
     if (from === "hr") {
       // 已回复 / 面试中：不用再改状态，归入「无新情况」，免得重复报或把面试中回退成已回复
       if (isAlreadyRepliedStatus(row.status)) return { ...base, kind: "none" };
