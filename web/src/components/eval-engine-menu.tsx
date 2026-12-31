@@ -9,7 +9,6 @@ import { resolveEngineConfig } from "@/lib/saved-cli";
 import { cliDisplayName } from "@/lib/cli-labels.mjs";
 import {
   buildBatchEnginePicks,
-  effectiveEngineModel,
   evalMenuRows,
   isSelectableTool,
   modelSelectChoices,
@@ -25,7 +24,6 @@ import {
   resolveRememberedModel,
   sanitizeEvalMemory,
 } from "@/lib/eval-memory.mjs";
-import { distributeCounts } from "@/lib/batch-engines.mjs";
 import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
 import { cn } from "@/lib/cn";
 
@@ -249,7 +247,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
     [anchor, batch, close, load],
   );
 
-  // 弹出层按视口定位：右缘对齐按钮，放不下就向上翻；加载态/分配预览高度变化后重新量。
+  // 弹出层按视口定位：右缘对齐按钮，放不下就向上翻；加载态/勾选展开高度变化后重新量。
   useLayoutEffect(() => {
     if (!anchor) return;
     const pop = popRef.current;
@@ -442,17 +440,10 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           effectiveAccounts,
           loadState.toolOrder,
         );
-        const counts = distributeCounts(total, picks);
-        const pickedInfo = picks.map((p, idx) => {
+        // 底部确认按钮只需要工具名与数量；分配计算交给派发方。
+        const pickedNames = picks.map((p) => {
           const row = rows.find((r) => r.cli.id === p.cliId);
-          const cli = row?.cli ?? null;
-          const isCurrent = row?.isCurrent === true;
-          return {
-            pick: p,
-            name: cli?.name || cliDisplayName(p.cliId),
-            model: effectiveEngineModel(cli, isCurrent, loadState.currentModel, effectiveModels[p.cliId]),
-            count: counts[idx] ?? 0,
-          };
+          return row?.cli?.name || cliDisplayName(p.cliId);
         });
         const apply = () => {
           if (picks.length === 0) return;
@@ -593,53 +584,22 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                 );
               })}
             </div>
-            <div className="mt-2.5 border-t border-border pt-2.5" aria-live="polite">
-              <div className="flex items-center justify-between gap-2 text-[10.5px] text-faint">
-                <strong className="font-medium text-muted">{t("jobs.evalMenuDistTitle")}</strong>
-                <span>
-                  {pickedInfo.length === 0
-                    ? t("jobs.evalMenuDistNone")
-                    : pickedInfo.length === 1
-                      ? t("jobs.evalMenuDistAllOne", { total })
-                      : t("jobs.evalMenuDistEven", { total, n: pickedInfo.length })}
-                </span>
-              </div>
-              {pickedInfo.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {pickedInfo.map((p) => (
-                    <span
-                      key={p.pick.cliId}
-                      title={`${p.name}${p.model ? ` · ${p.model}` : ""}`}
-                      className="inline-flex max-w-full items-baseline gap-1 rounded-full bg-surface-hover px-2 py-0.5 text-[11px] whitespace-nowrap text-muted"
-                    >
-                      <b className="font-medium text-foreground">{p.name}</b>
-                      {p.model && <span className="max-w-[120px] truncate font-mono text-[10px] text-faint">{p.model}</span>}
-                      <span className="font-semibold tabular-nums text-brand-text">{p.count}</span>
-                      <span>{t("jobs.evalMenuDistUnit")}</span>
-                    </span>
-                  ))}
-                </div>
-              )}
-              {pickedInfo.length === 0 && (
-                <p className="mt-1.5 text-[11px] text-muted">{t("jobs.evalMenuDistEmpty")}</p>
-              )}
-            </div>
             <div className="mt-3">
               <button
                 type="button"
                 onClick={apply}
-                disabled={pickedInfo.length === 0}
+                disabled={pickedNames.length === 0}
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-brand px-3 py-2 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-200 focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {pickedInfo.length === 0
+                {pickedNames.length === 0
                   ? t("jobs.evalMenuApplyNone")
-                  : pickedInfo.length === 1
+                  : pickedNames.length === 1
                     ? t(kind === "retry" ? "jobs.evalMenuApplyOneRetry" : "jobs.evalMenuApplyOneEvaluate", {
-                        name: pickedInfo[0].name,
+                        name: pickedNames[0],
                         total,
                       })
                     : t(kind === "retry" ? "jobs.evalMenuApplyManyRetry" : "jobs.evalMenuApplyManyEvaluate", {
-                        n: pickedInfo.length,
+                        n: pickedNames.length,
                         total,
                       })}
               </button>

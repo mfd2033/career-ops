@@ -382,41 +382,6 @@ function renderMenu() {
     evalMenuEl.appendChild(list);
 
     const total = selectedUrls.length;
-    const counts = picks.length ? EVAL_MENU.distributeCounts(total, picks) : [];
-    const dist = emEl("div", "em-dist");
-    dist.appendChild(
-      emEl(
-        "p",
-        "em-dist-head",
-        picks.length === 0
-          ? "分配预览：未选择工具"
-          : picks.length === 1
-            ? `分配预览：全部 ${total} 项交给 1 个工具`
-            : `分配预览：${total} 项平均分给 ${picks.length} 个工具`,
-      ),
-    );
-    if (picks.length) {
-      const chips = emEl("div", "em-chips");
-      picks.forEach((p, i) => {
-        const row = rows.find((r) => r.cli.id === p.cliId);
-        const name = (row && row.cli.name) || p.cliId;
-        const model = EVAL_MENU.effectiveEngineModel(
-          row && row.cli,
-          row && row.isCurrent,
-          cur.model,
-          effectiveModels[p.cliId],
-        );
-        const chip = emEl("span", "em-chip");
-        chip.appendChild(emEl("b", null, name));
-        if (model) chip.appendChild(emEl("span", "em-chip-model", model));
-        chip.appendChild(emEl("span", "em-chip-n", String(counts[i] || 0)));
-        chip.appendChild(document.createTextNode(" 项"));
-        chips.appendChild(chip);
-      });
-      dist.appendChild(chips);
-    }
-    evalMenuEl.appendChild(dist);
-
     const apply = emEl(
       "button",
       "primary em-apply",

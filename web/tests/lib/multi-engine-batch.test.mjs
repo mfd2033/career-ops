@@ -301,7 +301,7 @@ test("逐项登记与台账：透传每项实际分到的 cliId/model，多工�
 
 // ── 接线：菜单、派发、展示 ──────────────────────────────────────────────────
 
-test("批量菜单：勾选多工具、逐工具模型下拉、分配预览与确认按钮都接上了纯逻辑", () => {
+test("批量菜单：勾选多工具、逐工具模型下拉与确认按钮都接上了纯逻辑", () => {
   const src = flat(MENU);
   assert.match(src, /useEvalEngineMenu\(kind: "evaluate" \| "retry"\)/, "批量菜单要带任务总数参数");
   assert.match(src, /role="menuitemcheckbox"/, "批量工具项必须可多选");
@@ -312,10 +312,9 @@ test("批量菜单：勾选多工具、逐工具模型下拉、分配预览与�
     /buildBatchEnginePicks\( split, checked, effectiveModels, loadState\.currentModel, effectiveAccounts, loadState\.toolOrder, \)/,
     "批量派发顺序要带上配置页设置的 toolOrder",
   );
-  assert.match(src, /distributeCounts\(total, picks\)/);
-  assert.match(src, /evalMenuDistEmpty/, "未勾选时展示空态提示");
+  assert.ok(!/evalMenuDist/.test(src), "批量菜单不再渲染「分配预览」整块说明");
   assert.match(src, /onClick=\{apply\}/, "底部按钮确认后把所选工具列表交给调用方");
-  assert.match(src, /disabled=\{pickedInfo\.length === 0\}/, "未勾选任何工具时按钮禁用");
+  assert.match(src, /disabled=\{pickedNames\.length === 0\}/, "未勾选任何工具时按钮禁用");
   assert.match(src, /evalMenuApplyOneEvaluate|evalMenuApplyManyEvaluate/, "确认按钮文案随勾选数量变化");
 });
 

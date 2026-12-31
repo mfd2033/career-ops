@@ -232,7 +232,7 @@ test("智联右栏：评估本职位改成主按钮 + ▾ 分段，接入同一�
   assert.match(z, /Object\.assign\(extra, C\.choiceFields\(choice\)\)/);
 });
 
-test("popup：评估选中职位改为批量菜单（多选工具 + 模型 + 账号 + 分配预览）并携带 engines", () => {
+test("popup：评估选中职位改为批量菜单（多选工具 + 模型 + 账号）并携带 engines", () => {
   const html = flat(POPUP_HTML);
   assert.match(html, /id="evaluateMenuBtn"/);
   assert.match(html, /id="evalMenu"/);

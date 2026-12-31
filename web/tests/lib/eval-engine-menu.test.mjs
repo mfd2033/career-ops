@@ -325,12 +325,10 @@ test("菜单文案中英成对", () => {
     "jobs.evalMenuDefaultOpt",
     "jobs.evalMenuAutoModel",
     "jobs.evalMenuNoModels",
-    "jobs.evalMenuDistTitle",
-    "jobs.evalMenuDistNone",
-    "jobs.evalMenuDistAllOne",
-    "jobs.evalMenuDistEven",
-    "jobs.evalMenuDistUnit",
-    "jobs.evalMenuDistEmpty",
+    "jobs.evalMenuDistNote",
+    "jobs.evalMenuDistSlot",
+    "jobs.evalMenuDistSepItems",
+    "jobs.evalMenuDistSepLines",
     "jobs.evalMenuApplyNone",
     "jobs.evalMenuApplyOneEvaluate",
     "jobs.evalMenuApplyManyEvaluate",
@@ -354,8 +352,12 @@ test("菜单文案中英成对", () => {
     "jobs.evalMenuSinglePickHint",
     "jobs.evalMenuBatchPickHint",
     "jobs.evalMenuBatchPickHintRetry",
-    "jobs.evalMenuDistNote",
-    "jobs.evalMenuDistSlot",
+    "jobs.evalMenuDistTitle",
+    "jobs.evalMenuDistNone",
+    "jobs.evalMenuDistAllOne",
+    "jobs.evalMenuDistEven",
+    "jobs.evalMenuDistUnit",
+    "jobs.evalMenuDistEmpty",
     "jobs.evalMenuNote",
     "jobs.evalMenuPickHint",
   ];
@@ -363,5 +365,23 @@ test("菜单文案中英成对", () => {
     assert.ok(!EN_BLOCK.includes(`"${key}":`), `英文词典仍残留 ${key}`);
     assert.ok(!ZH_BLOCK.includes(`"${key}":`), `中文词典仍残留 ${key}`);
     assert.ok(!MENU.includes(key), `菜单仍引用 ${key}`);
+  }
+});
+
+test("确认弹窗的「工具与模型分配」框（EngineSplitBox）所用文案仍在两份词典里", () => {
+  const SPLIT_BOX = read("components/engine-split-box.tsx");
+  const keys = [
+    "jobs.engineDistTitle",
+    "jobs.engineDistTotal",
+    "jobs.engineDistItems",
+    "jobs.evalMenuDistNote",
+    "jobs.evalMenuDistSlot",
+    "jobs.evalMenuDistSepItems",
+    "jobs.evalMenuDistSepLines",
+  ];
+  for (const key of keys) {
+    assert.ok(SPLIT_BOX.includes(`"${key}"`), `EngineSplitBox 未使用 ${key}（测试与实现不同步）`);
+    assert.ok(EN_BLOCK.includes(`"${key}":`), `英文词典缺 ${key}`);
+    assert.ok(ZH_BLOCK.includes(`"${key}":`), `中文词典缺 ${key}`);
   }
 });

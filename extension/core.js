@@ -300,16 +300,6 @@
     ".applybtn{margin-top:10px;width:100%;height:34px;border:0;border-radius:8px;background:hsl(26 73% 51%);",
     "color:hsl(24 30% 12%);font:inherit;font-size:12px;font-weight:600;cursor:pointer}",
     ".applybtn[disabled]{opacity:.5;cursor:not-allowed}",
-    ".dist{margin-top:10px;padding-top:10px;border-top:1px solid hsl(40 9% 86%)}",
-    ".disthead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;color:hsl(35 7% 42%)}",
-    ".disthead strong{font-weight:500;color:hsl(35 9% 34%)}",
-    ".chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}",
-    ".chip{display:inline-flex;max-width:100%;align-items:baseline;gap:4px;padding:2px 8px;border-radius:999px;",
-    "background:#efeeea;font-size:11px;color:hsl(35 9% 34%)}",
-    ".chip b{color:hsl(30 10% 11%);font-weight:500}",
-    ".chip .m{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-    "font-family:ui-monospace,Consolas,monospace;font-size:10px;color:hsl(35 7% 42%)}",
-    ".chip .n{color:hsl(26 80% 36%);font-weight:600}",
     ".note{margin:10px 0 0;padding-top:10px;border-top:1px solid hsl(40 9% 86%);font-size:10.5px;",
     "line-height:1.6;color:hsl(35 7% 42%)}",
     ".foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}",
@@ -774,46 +764,10 @@
     menu.appendChild(list);
 
     const total = evalMenuTotal;
-    const counts = EVAL_MENU.distributeCounts(total, picks);
     const pickedNames = picks.map((p) => {
       const row = rows.find((r) => r.cli.id === p.cliId);
       return { pick: p, row, name: (row && row.cli.name) || p.cliId };
     });
-    const dist = evalMenuEl("div", "dist");
-    const head = evalMenuEl("div", "disthead");
-    head.appendChild(evalMenuEl("strong", null, "分配预览"));
-    head.appendChild(
-      evalMenuEl(
-        "span",
-        null,
-        pickedNames.length === 0
-          ? "未选择工具"
-          : pickedNames.length === 1
-            ? `全部 ${total} 项交给 1 个工具`
-            : `${total} 项平均分给 ${pickedNames.length} 个工具`,
-      ),
-    );
-    dist.appendChild(head);
-    if (pickedNames.length > 0) {
-      const chips = evalMenuEl("div", "chips");
-      pickedNames.forEach((p, i) => {
-        const model = EVAL_MENU.effectiveEngineModel(
-          p.row && p.row.cli,
-          p.row && p.row.isCurrent,
-          cur.model,
-          effectiveModels[p.pick.cliId],
-        );
-        const chip = evalMenuEl("span", "chip");
-        chip.appendChild(evalMenuEl("b", null, p.name));
-        if (model) chip.appendChild(evalMenuEl("span", "m", model));
-        chip.appendChild(evalMenuEl("span", "n", String(counts[i] || 0)));
-        chip.appendChild(evalMenuEl("span", null, "项"));
-        chips.appendChild(chip);
-      });
-      dist.appendChild(chips);
-    }
-    menu.appendChild(dist);
-
     const apply = evalMenuEl(
       "button",
       "applybtn",

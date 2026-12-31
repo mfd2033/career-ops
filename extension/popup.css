@@ -97,19 +97,6 @@ button.primary:disabled { background: #c9d3cf; cursor: not-allowed; }
   background: var(--card); font: inherit; font-size: 11px; padding: 0 6px; color: var(--ink);
 }
 .em-badge.remembered { background: var(--line); color: #4a4f58; }
-.em-dist { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-.em-dist-head { font-size: 10px; color: var(--muted); margin: 0; }
-.em-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
-.em-chip {
-  display: inline-flex; max-width: 100%; align-items: baseline; gap: 3px; padding: 2px 6px;
-  border-radius: 999px; background: var(--bg); font-size: 10px; color: #4a4f58;
-}
-.em-chip b { color: var(--ink); font-weight: 600; }
-.em-chip-model {
-  max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: ui-monospace, Consolas, monospace; font-size: 9px; color: var(--muted);
-}
-.em-chip-n { color: var(--brand-strong); font-weight: 700; }
 .em-apply { margin-top: 8px; }
 .em-item[disabled] { opacity: .55; cursor: not-allowed; }
 .em-item[disabled]:hover { background: none; }
@@ -122,14 +109,9 @@ button.primary:disabled { background: #c9d3cf; cursor: not-allowed; }
 .em-badge { flex: none; border-radius: 5px; padding: 1px 5px; font-size: 9.5px; font-weight: 600; }
 .em-badge.current { background: rgba(0, 198, 141, .14); color: var(--brand-strong); }
 .em-badge.unusable { border: 1px solid var(--line); color: var(--muted); }
-.em-note {
-  margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line);
-  font-size: 10px; line-height: 1.55; color: var(--muted);
-}
 .em-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 .em-link { background: none; border: 0; padding: 0; color: var(--brand-strong); font-size: 10.5px; cursor: pointer; }
 .em-link:hover { text-decoration: underline; }
-.em-hint { font-size: 10px; color: var(--muted); }
 .em-alert {
   margin-top: 8px; padding: 8px; border-radius: 9px; border: 1px solid rgba(245, 166, 35, .5);
   background: rgba(245, 166, 35, .12); font-size: 10.5px; color: #8a5200;
