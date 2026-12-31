@@ -1,15 +1,12 @@
 import { spawn } from "node:child_process";
-import fs from "node:fs";
 import { NextResponse } from "next/server";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { qwenworkExecutablePath } from "@/lib/qwenwork-local.mjs";
 import {
-  QWENWORK_DEFAULT_ACCOUNT_ID,
   addQwenworkAccount,
   getActiveQwenworkAccountId,
   hasQwenworkAccount,
   listQwenworkAccounts,
-  qwenworkAccountUserDataDir,
   removeQwenworkAccount,
   setActiveQwenworkAccount,
 } from "@/lib/qwenwork-accounts.mjs";
@@ -17,8 +14,9 @@ import {
 export const runtime = "nodejs";
 
 // 千问办公多账号：账号登记表只回展示信息（别名 / 昵称 / 用户名 / 是否已登录），
-// 绝不回传会话 token。新增账号 = 建一份隔离 userData 目录；登录在该账号自己的
-// 千问办公窗口里完成（open 动作拉起 `QwenWorkCN.exe --user-data-dir=<目录>`）。
+// 绝不回传会话 token。千问办公 2.9.4 起不再接受 --user-data-dir 独立窗口，
+// 所以多账号改为「登录态快照」：add = 把默认目录的当前登录态复制到该账号快照；
+// open = 拉起官方单实例（已开着就聚焦已有窗口），不带 --user-data-dir。
 export async function GET() {
   const root = careerOpsRoot();
   return NextResponse.json({
@@ -37,12 +35,22 @@ export async function POST(req: Request) {
   const root = careerOpsRoot();
   const action = typeof body.action === "string" ? body.action : "";
   if (action === "add") {
-    try {
-      const account = addQwenworkAccount(typeof body.alias === "string" ? body.alias : "", root);
-      return NextResponse.json({ ok: true, account: { id: account.id, alias: account.alias } });
-    } catch (e) {
-      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+    const result = addQwenworkAccount(typeof body.alias === "string" ? body.alias : "", root);
+    if (!result.ok) {
+      if (result.reason === "no-auth") {
+        return NextResponse.json({ error: "current-login-missing" }, { status: 409 });
+      }
+      return NextResponse.json({ error: result.reason || "snapshot-failed" }, { status: 500 });
     }
+    const account = result.account;
+    if (!account) {
+      return NextResponse.json({ error: "snapshot-failed" }, { status: 500 });
+    }
+    return NextResponse.json({
+      ok: true,
+      updated: result.updated === true,
+      account: { id: account.id, alias: account.alias },
+    });
   }
   if (action === "setActive") {
     const id = typeof body.id === "string" ? body.id : "";
@@ -69,15 +77,10 @@ export async function POST(req: Request) {
     if (!exe) {
       return NextResponse.json({ error: "千问办公未安装，找不到 QwenWorkCN.exe" }, { status: 409 });
     }
-    // 只有新增账号带 --user-data-dir；默认账号走正常启动路径（已开着就聚焦已有窗口）。
-    const args: string[] = [];
-    if (id !== QWENWORK_DEFAULT_ACCOUNT_ID) {
-      const dir = qwenworkAccountUserDataDir(id, root);
-      fs.mkdirSync(dir, { recursive: true });
-      args.push(`--user-data-dir=${dir}`);
-    }
+    // 千问办公只接受默认 userData 目录，带 --user-data-dir 会启动失败；
+    // 这里统一拉起官方单实例，已开着就聚焦已有窗口（账号靠登记表切换）。
     try {
-      const child = spawn(exe, args, { detached: true, stdio: "ignore" });
+      const child = spawn(exe, [], { detached: true, stdio: "ignore" });
       child.unref();
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });

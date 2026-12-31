@@ -1662,8 +1662,9 @@ export function ConfigForm() {
                     {cliId === "codearts" && selectedCli?.installed && (
                       <CodeartsAccountsPanel onAccountChanged={() => void refreshModelsFor("codearts")} />
                     )}
-                    {/* 千问办公（QwenWorkCN）：每个账号一份独立 userData 目录的多账号面板；
-                        切换账号后模型目录可能随账号变化，回调里顺带刷新该引擎模型列表。 */}
+                    {/* 千问办公（QwenWorkCN）：登录态快照式多账号面板（千问办公只允许默认
+                        userData 目录，不能多开独立窗口）；切换账号后模型目录可能随账号变化，
+                        回调里顺带刷新该引擎模型列表。 */}
                     {cliId === "qwenwork" && selectedCli?.installed && (
                       <QwenworkAccountsPanel onAccountChanged={() => void refreshModelsFor("qwenwork")} />
                     )}

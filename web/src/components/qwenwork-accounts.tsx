@@ -1,21 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AppWindow, Loader2, Plus, RefreshCw, Trash2, Users } from "lucide-react";
+import { AppWindow, Loader2, RefreshCw, Save, Trash2, Users } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n/context";
 
 // 千问办公（QwenWorkCN）多账号面板（配置页「AI 工具」卡片里，千问办公已安装时显示）。
 //
-// 账号 = 一份独立的 Electron userData 目录：
-//   · 默认账号（id "default"）：本机 %APPDATA%\QwenWorkCN，不可移除；
-//   · 新增账号（id "qw-N"）：data/qwenwork-homes/<id>/，启动独立实例并登录。
-// 页面只读取展示信息（昵称 / 用户名 / 是否已登录），接口不返回任何 token。
+// 千问办公 2.9.4 起只允许默认 userData 目录（%APPDATA%\QwenWorkCN），不再支持
+// --user-data-dir 多开；所以「账号」= 登录态快照：
+//   · 默认账号（id "default"）：直接读本机默认目录，跟随千问办公当前登录，不可移除；
+//   · 保存的账号（id "qw-N"）：把默认目录当前登录态复制到 data/qwenwork-homes/<id>/，
+//     同一用户名重复保存会覆盖原快照。
+// 列表里切换「使用中」账号即可决定之后评估用哪个账号（不需要同时运行多个窗口）。
+// 页面只读取展示信息（昵称 / 用户名 / 是否已登录 / 是否过期），接口不返回任何 token。
 type Account = {
   id: string;
   alias: string;
   isDefault?: boolean;
   hasAuth: boolean;
+  expired?: boolean;
   name?: string;
   username?: string;
   createdAt?: string;
@@ -55,7 +59,9 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
     void load();
   }, [load]);
 
-  async function post(body: Record<string, unknown>): Promise<{ ok: boolean; data: Record<string, unknown> }> {
+  async function post(
+    body: Record<string, unknown>,
+  ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
     try {
       const res = await fetch("/api/qwenwork-accounts", {
         method: "POST",
@@ -68,9 +74,9 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
       } catch {
         data = {};
       }
-      return { ok: res.ok, data };
+      return { ok: res.ok, status: res.status, data };
     } catch {
-      return { ok: false, data: {} };
+      return { ok: false, status: 0, data: {} };
     }
   }
 
@@ -114,36 +120,43 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
     setBusy("");
   }
 
-  async function openApp(acc: Account) {
+  // 千问办公只接受默认 userData 目录，这里只负责拉起/聚焦官方单实例窗口；
+  // 登录目标账号后，用下方「保存当前登录为账号」把登录态存成快照。
+  async function openApp() {
     if (busy) return;
-    setBusy(`open:${acc.id}`);
+    setBusy("open");
     setNotice(null);
-    const res = await post({ action: "open", id: acc.id });
+    const activeId = state.status === "ready" ? state.activeAccountId : "default";
+    const res = await post({ action: "open", id: activeId });
     if (res.ok) {
-      setNotice({ tone: "ok", key: "config.qwAccountsOpened", params: { alias: accountName(acc) } });
+      setNotice({ tone: "ok", key: "config.qwAccountsOpened" });
     } else {
       setNotice({ tone: "bad", key: "config.qwAccountsOpenFailed" });
     }
     setBusy("");
   }
 
-  async function add() {
+  async function saveCurrentLogin() {
     if (busy) return;
     setBusy("add");
     setNotice(null);
     const res = await post({ action: "add", alias: alias.trim() });
     if (res.ok) {
-      const added = res.data.account && typeof res.data.account === "object"
-        ? (res.data.account as { alias?: string })
-        : null;
-      const addedAlias = typeof added?.alias === "string" && added.alias ? added.alias : alias.trim();
+      const updated = res.data.updated === true;
+      const saved =
+        res.data.account && typeof res.data.account === "object"
+          ? (res.data.account as { alias?: string })
+          : null;
+      const savedAlias = typeof saved?.alias === "string" && saved.alias ? saved.alias : alias.trim();
       setAlias("");
       await load({ silent: true });
       setNotice({
         tone: "ok",
-        key: "config.qwAccountsAdded",
-        params: { alias: addedAlias || t("config.qwAccountsDefault") },
+        key: updated ? "config.qwAccountsUpdated" : "config.qwAccountsAdded",
+        params: { alias: savedAlias || t("config.qwAccountsDefault") },
       });
+    } else if (res.data.error === "current-login-missing") {
+      setNotice({ tone: "bad", key: "config.qwAccountsNoLogin" });
     } else {
       setNotice({ tone: "bad", key: "config.qwAccountsSaveFailed" });
     }
@@ -167,15 +180,30 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
             <span className="text-[11.5px] text-faint">· {t("config.qwAccountsHint")}</span>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={state.status === "loading" || busyNow}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-semibold text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
-        >
-          <RefreshCw className={cn("size-3.5", state.status === "loading" && "animate-spin")} />
-          {t("config.qwAccountsRefresh")}
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void openApp()}
+            disabled={busyNow}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-semibold text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
+          >
+            {busy === "open" ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <AppWindow className="size-3.5" />
+            )}
+            {t("config.qwAccountsOpenApp")}
+          </button>
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={state.status === "loading" || busyNow}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-semibold text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 max-sm:min-h-[44px]"
+          >
+            <RefreshCw className={cn("size-3.5", state.status === "loading" && "animate-spin")} />
+            {t("config.qwAccountsRefresh")}
+          </button>
+        </div>
       </div>
 
       {state.status === "loading" && (
@@ -204,6 +232,7 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
               const active = state.activeAccountId === acc.id;
               const name = accountName(acc);
               const sub = accountSub(acc);
+              const expired = acc.hasAuth && acc.expired === true;
               return (
                 <div
                   key={acc.id}
@@ -239,32 +268,27 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
                         <span
                           className={cn(
                             "rounded-full border px-2 py-px text-[10px] font-semibold tracking-wider",
-                            acc.hasAuth
+                            acc.hasAuth && !expired
                               ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
-                              : "border-border text-faint",
+                              : expired
+                                ? "border-amber-500/45 text-amber-700 dark:text-amber-400"
+                                : "border-border text-faint",
                           )}
                         >
-                          {t(acc.hasAuth ? "config.qwAccountsSignedIn" : "config.qwAccountsNotSignedIn")}
+                          {t(
+                            !acc.hasAuth
+                              ? "config.qwAccountsNotSignedIn"
+                              : expired
+                                ? "config.qwAccountsExpired"
+                                : "config.qwAccountsSignedIn",
+                          )}
                         </span>
                       </span>
                       {sub && <span className="mt-0.5 block text-[11px] text-faint">{sub}</span>}
                     </span>
                   </button>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={busyNow}
-                      onClick={() => void openApp(acc)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-surface px-2.5 py-1 text-[11.5px] font-semibold text-muted transition-colors hover:bg-surface-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {busy === `open:${acc.id}` ? (
-                        <Loader2 className="size-3 animate-spin" />
-                      ) : (
-                        <AppWindow className="size-3" />
-                      )}
-                      {t("config.qwAccountsOpenApp")}
-                    </button>
-                    {!acc.isDefault && (
+                  {!acc.isDefault && (
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
                         disabled={busyNow}
@@ -279,8 +303,8 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
                           <Trash2 className="size-3.5" />
                         )}
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -293,7 +317,7 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  void add();
+                  void saveCurrentLogin();
                 }
               }}
               placeholder={t("config.qwAccountsAddPlaceholder")}
@@ -304,10 +328,10 @@ export function QwenworkAccountsPanel({ onAccountChanged }: { onAccountChanged?:
             <button
               type="button"
               disabled={busyNow}
-              onClick={() => void add()}
+              onClick={() => void saveCurrentLogin()}
               className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-brand/55 bg-brand px-3 py-1 text-[11.5px] font-semibold text-brand-foreground transition-colors hover:bg-brand-200 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {busy === "add" ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+              {busy === "add" ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
               {t("config.qwAccountsAdd")}
             </button>
           </div>

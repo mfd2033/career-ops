@@ -1,12 +1,17 @@
-// qwenwork-accounts.mjs — 千问办公（QwenWorkCN）多账号：账号登记表 + 每账号独立 userData 目录。
+// qwenwork-accounts.mjs — 千问办公（QwenWorkCN）多账号：账号登记表 + 登录态快照。
 //
 // 背景：千问办公的登录态落在 Electron userData 目录（默认 %APPDATA%\QwenWorkCN）里的
-// auth-v2.dat / auth.dat，由 Chromium safeStorage（DPAPI 保护）加密。它支持
-// `--user-data-dir=<目录>` 启动第二个独立实例，所以「多账号」= 每个账号一份独立 userData：
-//   data/qwenwork-homes/<id>/     新增账号的 userData（Local State / auth / 缓存都在这里）
-// 默认账号（id "default"）不登记、不落盘：它直接用 %APPDATA%\QwenWorkCN，行为与改造前一致。
-// 新增账号后，用户在配置页点「打开千问办公」启动该账号的独立窗口并登录；页面只读取
-// auth 里的展示信息（昵称 / 用户名 / 是否已登录），绝不返回 token 或 refreshToken。
+// auth-v2.dat / auth.dat，由 Chromium safeStorage（DPAPI 保护）加密。千问办公 2.9.4
+// 起主进程启动时强制校验 userData 必须等于默认目录，带 --user-data-dir 启动
+// 会直接抛 SELECTIVE_STARTUP_DIRECTORY_MISMATCH，所以独立数据目录的多开方案已不可行。
+//
+// 现在的「多账号」= 登录态快照：千问办公本身只保留单实例登录，每次只登录一个账号；
+// 用户在千问办公里登录目标账号后点「保存当前登录为账号」，把默认 userData 里的
+//   Local State（OSCrypt AES key）+ auth-v2.dat / auth.dat
+// 复制到 data/qwenwork-homes/<id>/。评估时按「使用中」账号读各自的快照铸造 MaaS key，
+// 切换账号只是换一份快照，不需要同时运行多个千问办公窗口。
+// 默认账号（id "default"）不登记、不落盘：直接读本机默认目录，跟随千问办公当前登录。
+// 页面只读取展示信息（昵称 / 用户名 / 是否已登录 / 是否过期），绝不返回 token 或 refreshToken。
 import fs from "node:fs";
 import path from "node:path";
 import { decryptSafeStorageFile, qwenworkUserDataDir } from "./qwenwork-runtime.mjs";
@@ -20,6 +25,13 @@ function cleanText(value, max = 80) {
   if (typeof value !== "string") return "";
   const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
   return cleaned.length > max ? cleaned.slice(0, max) : cleaned;
+}
+
+/** 登录态是否已过期（缺 expiresAt 或格式不对时按未过期处理）。 */
+export function isQwenworkAuthExpired(expiresAt, now = Date.now()) {
+  if (typeof expiresAt !== "string" || !expiresAt.trim()) return false;
+  const ms = Date.parse(expiresAt);
+  return Number.isFinite(ms) && ms <= now;
 }
 
 /** 从账号目录的 auth 文件里读展示信息（不返回任何 token）。 */
@@ -40,7 +52,12 @@ export function readQwenworkAccountInfo(userDataDir) {
     const user = parsed?.user && typeof parsed.user === "object" ? parsed.user : {};
     const name = cleanText(user.name) || cleanText(user.username);
     const username = cleanText(user.username);
-    return { hasAuth: true, name, username };
+    return {
+      hasAuth: true,
+      name,
+      username,
+      ...(isQwenworkAuthExpired(parsed?.expiresAt) ? { expired: true } : {}),
+    };
   }
   return { hasAuth: false, name: "", username: "" };
 }
@@ -88,7 +105,9 @@ function writeQwenworkStore(root, store) {
   fs.renameSync(tmp, file);
 }
 
-/** 某登记账号的隔离 userData 目录。 */
+/**
+ * 某登记账号的登录态快照目录（同时充当 qwen-code 子进程的 userDataDir）。
+ */
 export function qwenworkAccountHome(id, root) {
   return path.join(root, HOMES_DIR, id);
 }
@@ -119,44 +138,104 @@ export function setActiveQwenworkAccount(id, root) {
 }
 
 /**
- * 账号列表（含隐含的 default 账号）。只给展示信息：id / 别名 / 展示名 / 用户名 / 是否已登录。
+ * 账号列表（含隐含的 default 账号）。只给展示信息：id / 别名 / 展示名 / 用户名 / 是否已登录 / 是否过期。
  * 绝不返回 token、refreshToken 或邮箱。
  * @param {string} root
- * @param {{ defaultDir?: string }} [opts]
+ * @param {{ defaultDir?: string, readInfo?: (dir: string) => { hasAuth: boolean, name?: string, username?: string, expired?: boolean } }} [opts]
  */
 export function listQwenworkAccounts(root, opts = {}) {
+  const readInfo = typeof opts.readInfo === "function" ? opts.readInfo : readQwenworkAccountInfo;
   const defaultDir = qwenworkAccountUserDataDir(QWENWORK_DEFAULT_ACCOUNT_ID, root, opts);
   const def = {
     id: QWENWORK_DEFAULT_ACCOUNT_ID,
     alias: "默认账号",
     isDefault: true,
-    ...readQwenworkAccountInfo(defaultDir),
+    ...readInfo(defaultDir),
   };
   const extra = readQwenworkStore(root).accounts.map((a) => ({
     id: a.id,
     alias: a.alias,
     isDefault: false,
     ...(a.createdAt ? { createdAt: a.createdAt } : {}),
-    ...readQwenworkAccountInfo(qwenworkAccountHome(a.id, root)),
+    ...readInfo(qwenworkAccountHome(a.id, root)),
   }));
   return [def, ...extra];
 }
 
+/** 快照需要复制的文件：Local State 提供 OSCrypt AES key，auth 文件是加密后的登录态。 */
+const SNAPSHOT_FILES = ["Local State", "auth-v2.dat", "auth.dat"];
+
 /**
- * 新增账号：只建隔离目录并登记，不涉及凭据（登录在独立窗口里做）。
- * 别名可空，默认「千问办公 N」。新增不改「使用中」账号。
+ * 把默认 userData 里的登录态文件复制到账号快照目录。
+ * 每个文件先写临时文件再改名，避免中途失败留下半份凭据。
+ * @param {string} sourceDir
+ * @param {string} targetDir
+ * @returns {boolean}
  */
-export function addQwenworkAccount(alias, root) {
+function copyLoginSnapshot(sourceDir, targetDir) {
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    for (const file of SNAPSHOT_FILES) {
+      const source = path.join(sourceDir, file);
+      const target = path.join(targetDir, file);
+      if (!fs.existsSync(source)) {
+        // auth 文件以源为准：源里没有的旧 auth 文件要清掉，否则读取时会先命中过期快照
+        if (file !== "Local State") fs.rmSync(target, { force: true });
+        continue;
+      }
+      const tmp = `${target}.${process.pid}.tmp`;
+      fs.copyFileSync(source, tmp);
+      fs.renameSync(tmp, target);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 把千问办公当前登录态保存为账号快照。
+ * 同一用户名（快照里已有）时覆盖原账号的登录态，不重复建档；新增不改「使用中」账号。
+ * 当前默认目录没有可读登录态时返回 { ok: false, reason: "no-auth" }，不建空账号。
+ *
+ * @param {string} alias
+ * @param {string} root
+ * @param {{ defaultDir?: string, readInfo?: (dir: string) => { hasAuth: boolean, name?: string, username?: string } }} [opts]
+ */
+export function addQwenworkAccount(alias, root, opts = {}) {
+  const readInfo = typeof opts.readInfo === "function" ? opts.readInfo : readQwenworkAccountInfo;
+  const defaultDir = qwenworkAccountUserDataDir(QWENWORK_DEFAULT_ACCOUNT_ID, root, opts);
+  const current = readInfo(defaultDir);
+  if (!current?.hasAuth) return { ok: false, reason: "no-auth" };
+
   const store = readQwenworkStore(root);
-  const next = store.accounts.reduce((m, a) => Math.max(m, Number(a.id.slice(3)) || 0), 0) + 1;
+  const username = typeof current.username === "string" ? current.username : "";
+  // 先按用户名命中已有快照；没命中时兜底复用第一条空快照（旧版「新增账号」留下的空目录），
+  // 避免升级后保存登录态凭空多出一条重复账号。
+  const existing =
+    (username
+      ? store.accounts.find((account) => readInfo(qwenworkAccountHome(account.id, root))?.username === username)
+      : null) ||
+    store.accounts.find((account) => !readInfo(qwenworkAccountHome(account.id, root))?.hasAuth);
+  if (existing) {
+    const home = qwenworkAccountHome(existing.id, root);
+    if (!copyLoginSnapshot(defaultDir, home) || !readInfo(home)?.hasAuth) {
+      return { ok: false, reason: "snapshot-failed" };
+    }
+    return { ok: true, updated: true, account: { ...existing, userDataDir: home } };
+  }
+
+  const next = store.accounts.reduce((max, account) => Math.max(max, Number(account.id.slice(3)) || 0), 0) + 1;
   const id = `qw-${next}`;
   const requested = readAlias(alias);
   const name = requested || `千问办公 ${next}`;
   const home = qwenworkAccountHome(id, root);
-  fs.mkdirSync(home, { recursive: true });
+  if (!copyLoginSnapshot(defaultDir, home) || !readInfo(home)?.hasAuth) {
+    return { ok: false, reason: "snapshot-failed" };
+  }
   const entry = { id, alias: name, createdAt: new Date().toISOString() };
   writeQwenworkStore(root, { ...store, accounts: [...store.accounts, entry] });
-  return { ...entry, userDataDir: home };
+  return { ok: true, updated: false, account: { ...entry, userDataDir: home } };
 }
 
 function readAlias(input) {

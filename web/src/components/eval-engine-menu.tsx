@@ -65,7 +65,7 @@ type EngineAccount = {
 type CbAccount = EngineAccount;
 /** CodeArts（码道 CLI）的账号：hasCredentials 表示凭据是否已配置。 */
 type CaAccount = EngineAccount;
-/** 千问办公（QwenWorkCN）的账号：hasAuth 表示该独立 userData 目录是否已登录。 */
+/** 千问办公（QwenWorkCN）的账号：hasAuth 表示该账号登录态快照是否已登录。 */
 type QwAccount = EngineAccount;
 
 type EvalMemory = {

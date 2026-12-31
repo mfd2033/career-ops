@@ -121,7 +121,8 @@ export function qwenworkCliPath(rootOverride) {
 
 /**
  * 找到千问办公桌面端可执行文件（<安装根>\<版本>\QwenWorkCN.exe）。
- * 多账号「打开千问办公」用：给它传 --user-data-dir 启动对应账号的独立实例。
+ * 「打开千问办公」用：千问办公 2.9.4 起不接受 --user-data-dir，只能按默认配置
+ * 拉起官方单实例（已开着会聚焦已有窗口）。
  * 多个版本共存时按目录名倒序取最新，找不到返回 null。
  *
  * @param {string} [rootOverride]
