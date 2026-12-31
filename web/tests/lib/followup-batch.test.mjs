@@ -17,6 +17,7 @@ import {
   formatEtaClock,
   groupByHr,
   initCheckProgress,
+  isAlreadyRepliedStatus,
   isSystemNoticeText,
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
@@ -276,11 +277,38 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   assert.match(dlg, /hide-scrollbar/);
 });
 
+test("已回复 / 面试中的行：对方回消息不再报「对方已回复」，归入无新情况；我方最后发仍算未记录", () => {
+  const rows = [
+    { num: 1, platform: "boss", jobId: "j1", lastFollowupDate: null, status: "applied" },
+    { num: 2, platform: "boss", jobId: "j2", lastFollowupDate: null, status: "responded" },
+    { num: 3, platform: "boss", jobId: "j3", lastFollowupDate: null, status: "Interview" },
+    { num: 4, platform: "boss", jobId: "j4", lastFollowupDate: null, status: "responded" },
+  ];
+  const sessions = [
+    { platform: "boss", jobId: "j1", lastText: "方便聊一下吗", lastDate: "2026-12-30", lastFrom: "hr" },
+    { platform: "boss", jobId: "j2", lastText: "收到，谢谢", lastDate: "2026-12-30", lastFrom: "hr" },
+    { platform: "boss", jobId: "j3", lastText: "约个时间面试", lastDate: "2026-12-30", lastFrom: "hr" },
+    { platform: "boss", jobId: "j4", lastText: "您好，想再确认一下进度", lastDate: "2026-12-30", lastFrom: "me" },
+  ];
+  const out = classifyChatCheck(rows, sessions);
+  assert.deepEqual(out.map((x) => [x.num, x.kind]), [
+    [1, "replied"],
+    [2, "none"],
+    [3, "none"],
+    [4, "unrecorded"],
+  ]);
+  assert.equal(isAlreadyRepliedStatus("responded"), true);
+  assert.equal(isAlreadyRepliedStatus("INTERVIEW"), true);
+  assert.equal(isAlreadyRepliedStatus("applied"), false);
+  assert.equal(isAlreadyRepliedStatus(""), false);
+  assert.equal(isAlreadyRepliedStatus(null), false);
+});
+
 test("已放弃 / 跳过的行不再出现在检查结果里：弹窗按最新跟进列表过滤名单，写回前再核对一次", () => {
   const dlg = webSrc("components/followups/batch-check-dialog.tsx");
   // 打开时和扫完时各重取一次当前跟进列表，scope 里的旧快照按 liveNums 过滤
   assert.match(dlg, /import \{[\s\S]*?keepStillTracked,[\s\S]*?\} from "@\/lib\/followup-batch\.mjs"/);
-  assert.match(dlg, /const loadLiveNums = useCallback\(async \(\): Promise<Set<number> \| null> => \{/);
+  assert.match(dlg, /const loadLiveNums = useCallback\(async \(\): Promise<Map<number, string> \| null> => \{/);
   assert.match(dlg, /fetch\("\/api\/followups\?full=1"\)/);
   assert.match(dlg, /const activeRows = useMemo\(\(\) => keepStillTracked\(scope\.rows, liveNums\), \[scope\.rows, liveNums\]\)/);
   // 弹窗开着期间别处改了状态（如改成跳过）：订阅数据变更事件重取名单，行随名单消失
@@ -289,11 +317,23 @@ test("已放弃 / 跳过的行不再出现在检查结果里：弹窗按最新�
   // 补录 / 改为已回复 / 标记已回复三个写入口都先重取最新名单，只动仍在跟进列表里的行
   assert.equal((dlg.match(/const live = await loadLiveNums\(\);/g) || []).length, 3, "三个写回入口都要先核对最新名单");
   assert.match(dlg, /const targets = live \? picked\.filter\(\(x\) => live\.has\(x\.entry\.num\)\) : picked;/);
-  assert.match(dlg, /if \(live && !live\.has\(num\)\) return;/);
+  assert.match(dlg, /if \(live && \(!live\.has\(num\) \|\| isAlreadyRepliedStatus\(live\.get\(num\)\)\)\) return;/);
   // 跟进页也订阅全局数据变更事件并重取，别处改了状态列表跟着更新
   const view = webSrc("components/followups/followups-view.tsx");
   assert.match(view, /window\.addEventListener\("co-data-changed", onDataChanged\)/);
   assert.match(view, /window\.removeEventListener\("co-data-changed", onDataChanged\)/);
+});
+
+test("已回复 / 面试中的行防回退：分类带当前状态、改为已回复跳过这类行、「标记已回复」不显示", () => {
+  const dlg = webSrc("components/followups/batch-check-dialog.tsx");
+  assert.match(dlg, /import \{[\s\S]*?isAlreadyRepliedStatus,[\s\S]*?\} from "@\/lib\/followup-batch\.mjs"/);
+  // 分类时把当前状态一起传进去（最新名单优先）
+  assert.match(dlg, /status: liveStatus\?\.get\(r\.entry\.num\) \?\? r\.entry\.status \?\? ""/);
+  // 写回已回复时跳过已回复 / 面试中的行
+  assert.match(dlg, /picked\.filter\(\(x\) => live\.has\(x\.entry\.num\) && !isAlreadyRepliedStatus\(live\.get\(x\.entry\.num\)\)\)/);
+  // 「不支持 / 失败」页签里这类行不出现「标记已回复」按钮
+  assert.match(dlg, /const isSettledRow = \(entry: CadenceEntry\) =>/);
+  assert.match(dlg, /\{!isSettledRow\(x\.entry\) && \(/);
 });
 
 test("不支持 / 失败页签：逐条列出（含 51job），聊天看过回来可手动标记未跟进 / 已回复", () => {

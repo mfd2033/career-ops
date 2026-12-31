@@ -212,14 +212,25 @@ export function isSystemNoticeText(text) {
 }
 
 /**
+ * 已经走到「已回复 / 面试中」的行：对方再发消息是意料之中，不用再把状态改成已回复；
+ * 对面试中的行写回「已回复」还会把状态回退。
+ */
+const SETTLED_REPLY_STATUSES = new Set(["responded", "interview"]);
+
+export function isAlreadyRepliedStatus(status) {
+  return SETTLED_REPLY_STATUSES.has(String(status == null ? "" : status).trim().toLowerCase());
+}
+
+/**
  * 把扩展扫回的会话列表（按平台 + 职位编号）对回待跟进行，得出每行结论：
  *   unrecorded — 最后一条是我方发的，且日期晚于已记录的最后跟进日（或从未记录）
- *   replied    — 最后一条是对方（HR）发的
- *   none       — 没有该职位的会话，或最后一条我方消息不晚于已记录日期
+ *   replied    — 最后一条是对方（HR）发的，且该行当前状态还不是已回复 / 面试中
+ *   none       — 没有该职位的会话，或最后一条我方消息不晚于已记录日期，
+ *                或对方回了消息但该行已经是已回复 / 面试中（不用再改状态）
  *   unknown    — 对不上编号 / 会话缺时间或分不清谁发的（不猜）
  *   unsupported— 平台不支持（前程无忧）或缺职位编号
  *
- * @param rows [{ num, platform, jobId, lastFollowupDate }]
+ * @param rows [{ num, platform, jobId, lastFollowupDate, status? }]  status 取当前跟进列表里的状态
  * @param sessions [{ platform, jobId, hrId?, hrName?, lastText?, lastDate?, lastFrom? }]
  */
 export function classifyChatCheck(rows, sessions) {
@@ -262,7 +273,11 @@ export function classifyChatCheck(rows, sessions) {
     // 平台系统提示/附件卡片/撤回提示（如「不支持此消息查看…」「你撤回了一条消息」）不分方向，
     // 都不是一句人发的跟进或回复，交给用户核对
     if (isSystemNoticeText(base.text)) return { ...base, kind: "unknown" };
-    if (from === "hr") return { ...base, kind: "replied" };
+    if (from === "hr") {
+      // 已回复 / 面试中：不用再改状态，归入「无新情况」，免得重复报或把面试中回退成已回复
+      if (isAlreadyRepliedStatus(row.status)) return { ...base, kind: "none" };
+      return { ...base, kind: "replied" };
+    }
     const lastFollowup = ISO_DATE.test(String(row.lastFollowupDate || "")) ? row.lastFollowupDate : null;
     if (lastFollowup && date <= lastFollowup) return { ...base, kind: "none" };
     return { ...base, kind: "unrecorded" };

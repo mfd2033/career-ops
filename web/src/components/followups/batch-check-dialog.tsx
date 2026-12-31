@@ -13,6 +13,7 @@ import {
   CHAT_REPLIED_STATUS_NOTE,
   classifyChatCheck,
   initCheckProgress,
+  isAlreadyRepliedStatus,
   jobIdFromPostingUrl,
   keepStillTracked,
   summarizeCheckProgress,
@@ -92,17 +93,21 @@ export function BatchCheckDialog({
 
   // 弹窗拿到的 scope 行可能只是页面早先加载的旧快照（状态在另一个标签页 / 扩展 / 职位库
   // 改成了已放弃、已拒绝、跳过，页面还没重取）。打开时、扫完时、弹窗开着期间收到数据
-  // 变更通知时都重取当前跟进列表；已不在列表里的行不进检查结果，也不拿它写回状态。
-  const [liveNums, setLiveNums] = useState<Set<number> | null>(null);
-  const loadLiveNums = useCallback(async (): Promise<Set<number> | null> => {
+  // 变更通知时都重取当前跟进列表（行号 → 当前状态）；已不在列表里的行不进检查结果，
+  // 也不拿它写回状态。状态用来判断这行是不是已经走到已回复 / 面试中。
+  const [liveStatus, setLiveStatus] = useState<Map<number, string> | null>(null);
+  const loadLiveNums = useCallback(async (): Promise<Map<number, string> | null> => {
     try {
       const res = await fetch("/api/followups?full=1");
       if (!res.ok) return null;
-      const data = (await res.json()) as { available?: boolean; entries?: { num?: number }[] };
+      const data = (await res.json()) as { available?: boolean; entries?: { num?: number; status?: string }[] };
       if (!data?.available || !Array.isArray(data.entries)) return null;
-      const nums = new Set(data.entries.map((e) => e.num).filter((n): n is number => typeof n === "number"));
-      setLiveNums(nums);
-      return nums;
+      const statusByNum = new Map<number, string>();
+      for (const e of data.entries) {
+        if (typeof e.num === "number") statusByNum.set(e.num, String(e.status ?? "").toLowerCase());
+      }
+      setLiveStatus(statusByNum);
+      return statusByNum;
     } catch {
       // 取不到最新列表就按传入名单继续检查，不拦
       return null;
@@ -127,6 +132,7 @@ export function BatchCheckDialog({
     };
   }, [loadLiveNums]);
 
+  const liveNums = useMemo(() => (liveStatus ? new Set(liveStatus.keys()) : null), [liveStatus]);
   const activeRows = useMemo(() => keepStillTracked(scope.rows, liveNums), [scope.rows, liveNums]);
   const checkRows = useMemo<CheckRow[]>(
     () =>
@@ -216,10 +222,12 @@ export function BatchCheckDialog({
           platform: r.platform,
           jobId: r.jobId,
           lastFollowupDate: r.lastFollowupDate,
+          // 当前状态以最新跟进列表为准，取不到时才退回快照里的
+          status: liveStatus?.get(r.entry.num) ?? r.entry.status ?? "",
         })),
         sessions,
       ) as Classified[],
-    [checkRows, sessions],
+    [checkRows, sessions, liveStatus],
   );
 
   const buckets = useMemo(() => {
@@ -363,9 +371,11 @@ export function BatchCheckDialog({
     setApplying(true);
     setApplyError(null);
     // 写回前再对一次最新名单：弹窗开着期间在别处改成跳过 / 已放弃的行不写「已回复」，
-    // 否则会把终态又拉回跟进中
+    // 否则会把终态又拉回跟进中；改成面试中的也不能被写回已回复
     const live = await loadLiveNums();
-    const targets = live ? picked.filter((x) => live.has(x.entry.num)) : picked;
+    const targets = live
+      ? picked.filter((x) => live.has(x.entry.num) && !isAlreadyRepliedStatus(live.get(x.entry.num)))
+      : picked;
     const doneNums: number[] = [];
     let failed = false;
     for (const item of targets) {
@@ -405,9 +415,9 @@ export function BatchCheckDialog({
     }
     setIssueBusy(num);
     try {
-      // 已是跳过 / 已放弃等终态的行不再写回已回复（它已随最新名单从结果里消失）
+      // 已是跳过 / 已放弃等终态、或已走到已回复 / 面试中的行不再写回已回复
       const live = await loadLiveNums();
-      if (live && !live.has(num)) return;
+      if (live && (!live.has(num) || isAlreadyRepliedStatus(live.get(num)))) return;
       const res = await fetch("/api/status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -425,6 +435,10 @@ export function BatchCheckDialog({
   };
 
   const platformBadge = (platform: string) => <PlatformTag platform={platform} />;
+
+  // 已是已回复 / 面试中的行不提供「标记已回复」：再写一遍没意义，还会把面试中回退
+  const isSettledRow = (entry: CadenceEntry) =>
+    isAlreadyRepliedStatus(liveStatus?.get(entry.num) ?? entry.status ?? "");
 
   // 检查中那一行文案：按扩展最近一条进度事件显示阶段（打开 → 读取 → 猎聘逐条核对 → 本站完成）
   const progressLine = (() => {
@@ -713,15 +727,17 @@ export function BatchCheckDialog({
                               >
                                 {t("followups.batch.check.markUnfollowed")}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => void markIssue(x, "replied")}
-                                disabled={issueBusy != null}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
-                              >
-                                {issueBusy === x.entry.num && <Loader2 className="size-3 animate-spin" />}
-                                {t("followups.batch.check.markReplied")}
-                              </button>
+                              {!isSettledRow(x.entry) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void markIssue(x, "replied")}
+                                  disabled={issueBusy != null}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
+                                >
+                                  {issueBusy === x.entry.num && <Loader2 className="size-3 animate-spin" />}
+                                  {t("followups.batch.check.markReplied")}
+                                </button>
+                              )}
                             </div>
                           </div>
                           <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
