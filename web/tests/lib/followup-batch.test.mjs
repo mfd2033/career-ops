@@ -648,16 +648,8 @@ test("扩展接线：后台有 followup-chat-check / followup-hr-probe，且三�
   assert.match(bg, /\.im-ui-contact-list-item/);
 });
 
-test("检查进度：没有职位编号的行先算完成，逐站事件累计成整体进度与三站计数", () => {
-  const checkable = [
-    { num: 1, platform: "boss" },
-    { num: 2, platform: "boss" },
-    { num: 3, platform: "zhaopin" },
-    { num: 4, platform: "liepin" },
-    { num: 5, platform: "liepin" },
-    { num: 6, platform: "other" }, // 其他来源没编号，开窗即算核对完
-    { num: 7, platform: "boss" }, // boss 没编号（取不到 jobId）
-  ];
+test("检查进度：三站动作逐个打勾，核对职位状态按已核对行数推进（不再只有一个总行数）", () => {
+  // 5 行带职位编号：BOSS 2 行、智联 1 行、猎聘 2 行 → 动作数 4 + 5 + 7 = 16
   const payload = [
     { num: 1, platform: "boss" },
     { num: 2, platform: "boss" },
@@ -665,89 +657,129 @@ test("检查进度：没有职位编号的行先算完成，逐站事件累计�
     { num: 4, platform: "liepin" },
     { num: 5, platform: "liepin" },
   ];
-  let st = initCheckProgress(checkable, payload);
+  let st = initCheckProgress(payload);
   let sum = summarizeCheckProgress(st);
-  assert.equal(sum.total, 7);
-  assert.equal(sum.done, 2, "没有职位编号的 2 行（other + boss 无编号）开窗就应算完成");
-  assert.equal(sum.percent, 29);
-  assert.deepEqual(sum.platforms, [
-    { platform: "boss", done: 1, total: 3 },
-    { platform: "zhaopin", done: 0, total: 1 },
-    { platform: "liepin", done: 0, total: 2 },
-  ]);
+  assert.equal(sum.total, 16, "BOSS 4 + 智联 5 + 猎聘 7；检查没有准备话术动作");
+  assert.equal(sum.completed, 0);
+  assert.equal(sum.percent, 0);
+  assert.deepEqual(
+    sum.platforms.map((p) => [p.platform, p.status, p.steps.length]),
+    [
+      ["boss", "wait", 4],
+      ["zhaopin", "wait", 5],
+      ["liepin", "wait", 7],
+    ],
+  );
+  assert.equal(sum.platforms[0].steps[3].code, "verifying");
 
-  st = applyCheckProgress(st, { platform: "boss", step: "opening", done: 0 });
-  st = applyCheckProgress(st, { platform: "boss", step: "reading", done: 0 });
+  // BOSS：打开 → 等待 → 读取 → 逐行核对职位状态（2 行）
+  st = applyCheckProgress(st, { platform: "boss", step: "opening", detail: "reuse" });
+  st = applyCheckProgress(st, { platform: "boss", step: "waiting", count: 42 });
+  st = applyCheckProgress(st, { platform: "boss", step: "reading", count: 42 });
   sum = summarizeCheckProgress(st);
-  assert.equal(sum.done, 2);
-  assert.equal(sum.last.step, "reading");
-  assert.equal(sum.percent, 29);
-
+  assert.equal(sum.completed, 2, "打开、等待已完成，正在读列表");
+  assert.equal(sum.percent, 13);
+  st = applyCheckProgress(st, { platform: "boss", step: "verifying", done: 1 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.current.platform, "boss");
+  assert.equal(sum.current.step, "verifying");
+  assert.equal(sum.percent, 22, "3 个动作 + 1/2 行 = 3.5 / 16");
+  assert.equal(sum.platforms[0].steps[3].extra.done, 1);
+  assert.equal(sum.platforms[0].steps[3].extra.rowTotal, 2);
+  st = applyCheckProgress(st, { platform: "boss", step: "verifying", done: 2 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.percent, 25);
   st = applyCheckProgress(st, { platform: "boss", step: "done", done: 2 });
-  st = applyCheckProgress(st, { platform: "zhaopin", step: "done", done: 1 });
-  st = applyCheckProgress(st, { platform: "liepin", step: "matching", done: 1, sessionsDone: 3, sessionsTotal: 9 });
   sum = summarizeCheckProgress(st);
-  assert.equal(sum.done, 6);
-  assert.equal(sum.percent, 86);
-  assert.deepEqual(sum.platforms.find((p) => p.platform === "liepin"), { platform: "liepin", done: 1, total: 2 });
-  assert.equal(sum.last.sessionsDone, 3);
-  assert.equal(sum.last.sessionsTotal, 9);
+  assert.equal(sum.platforms[0].status, "done");
+  assert.equal(sum.platforms[0].steps[3].extra.done, 2);
+  assert.equal(sum.platforms[0].steps[3].extra.rowTotal, 2);
+  assert.equal(sum.completed, 4);
 
-  // done 不会超过该站待核对行数
-  st = applyCheckProgress(st, { platform: "boss", step: "done", done: 99 });
+  // 智联整站完成
+  st = applyCheckProgress(st, { platform: "zhaopin", step: "opening", detail: "reuse" });
+  st = applyCheckProgress(st, { platform: "zhaopin", step: "done", done: 1 });
   sum = summarizeCheckProgress(st);
-  assert.deepEqual(sum.platforms.find((p) => p.platform === "boss"), { platform: "boss", done: 3, total: 3 });
-  assert.equal(sum.done, 6);
+  assert.equal(sum.completed, 9);
+  assert.equal(sum.percent, 56);
+
+  // 猎聘：逐条核对按会话数、核对职位状态按行数各自推进
+  st = applyCheckProgress(st, { platform: "liepin", step: "opening", detail: "new" });
+  st = applyCheckProgress(st, { platform: "liepin", step: "drawer" });
+  st = applyCheckProgress(st, { platform: "liepin", step: "waiting", count: 30 });
+  st = applyCheckProgress(st, { platform: "liepin", step: "expanding", count: 48 });
+  st = applyCheckProgress(st, { platform: "liepin", step: "reading", count: 48 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.current.platform, "liepin");
+  assert.equal(sum.current.step, "reading");
+  assert.equal(sum.completed, 13);
+  assert.equal(sum.percent, 81);
+  st = applyCheckProgress(st, { platform: "liepin", step: "matching", sessionsDone: 0, sessionsTotal: 9 });
+  st = applyCheckProgress(st, { platform: "liepin", step: "matching", sessionsDone: 3, sessionsTotal: 9 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.completed, 14);
+  assert.equal(sum.percent, 90, "14 个动作 + 3/9 会话 = 14.33 / 16");
+  st = applyCheckProgress(st, { platform: "liepin", step: "matching", sessionsDone: 9, sessionsTotal: 9 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.percent, 94);
+  st = applyCheckProgress(st, { platform: "liepin", step: "verifying", done: 1 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.current.step, "verifying");
+  assert.equal(sum.percent, 97, "15 个动作 + 1/2 行 = 15.5 / 16");
+  assert.equal(sum.platforms[2].steps[6].extra.rowTotal, 2);
   st = applyCheckProgress(st, { platform: "liepin", step: "done", done: 2 });
   sum = summarizeCheckProgress(st);
-  assert.equal(sum.done, 7);
+  assert.equal(sum.completed, 16);
   assert.equal(sum.percent, 100);
 
   // 脏事件不动状态
-  const same = applyCheckProgress(st, { step: "opening" });
-  assert.equal(same, st);
+  assert.equal(applyCheckProgress(st, { step: "opening" }), st);
+  assert.equal(applyCheckProgress(st, { platform: "unknown", step: "opening" }), st);
+  assert.equal(summarizeCheckProgress(null).percent, 0);
 });
 
-test("检查进度：逐行验活每核完一行推一次，单站计数逐格上涨、不出现 0 直接跳到满格", () => {
-  const checkable = [
+test("检查进度：某站没扫到时标出失败步骤（等情况归到等待列表），剩余动作跳过、继续下一站", () => {
+  const payload = [
     { num: 1, platform: "boss" },
     { num: 2, platform: "boss" },
-    { num: 3, platform: "boss" },
+    { num: 3, platform: "zhaopin" },
     { num: 4, platform: "zhaopin" },
-    { num: 5, platform: "zhaopin" },
   ];
-  const payload = checkable.map((r) => ({ num: r.num }));
-  let st = initCheckProgress(checkable, payload);
+  let st = initCheckProgress(payload);
+  let sum = summarizeCheckProgress(st);
+  assert.equal(sum.total, 9, "BOSS 4 + 智联 5");
 
-  // 扩展侧：BOSS 逐行验活核完 3 行，每行推一条 verifying，done 依次 1、2、3
-  const bossDone = [];
-  for (let done = 1; done <= 3; done++) {
-    st = applyCheckProgress(st, { platform: "boss", step: "verifying", done });
-    const sum = summarizeCheckProgress(st);
-    bossDone.push(sum.platforms.find((p) => p.platform === "boss").done);
-    assert.equal(sum.last.step, "verifying");
-  }
-  assert.deepEqual(bossDone, [1, 2, 3], "BOSS 计数应逐行上涨，不能停在 0 直到整站 done");
-  assert.equal(summarizeCheckProgress(st).percent, 60);
+  st = applyCheckProgress(st, { platform: "boss", step: "opening", detail: "reuse" });
+  st = applyCheckProgress(st, { platform: "boss", step: "done", done: 2 });
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.completed, 4);
+  assert.equal(sum.percent, 44);
 
-  // 智联开扫：读列表阶段计数不动；逐行验活时同样逐格涨到满格，最后 done 事件收尾
-  st = applyCheckProgress(st, { platform: "zhaopin", step: "reading", done: 0 });
-  assert.deepEqual(summarizeCheckProgress(st).platforms.find((p) => p.platform === "zhaopin"), {
+  st = applyCheckProgress(st, { platform: "zhaopin", step: "opening", detail: "reuse" });
+  st = applyCheckProgress(st, { platform: "zhaopin", step: "waiting" });
+  st = applyCheckProgress(st, {
     platform: "zhaopin",
-    done: 0,
-    total: 2,
+    step: "failed",
+    done: 2,
+    failedStep: "waiting",
+    reason: "no-sessions",
   });
-  const zhDone = [];
-  for (let done = 1; done <= 2; done++) {
-    st = applyCheckProgress(st, { platform: "zhaopin", step: "verifying", done });
-    zhDone.push(summarizeCheckProgress(st).platforms.find((p) => p.platform === "zhaopin").done);
-  }
-  assert.deepEqual(zhDone, [1, 2]);
-  st = applyCheckProgress(st, { platform: "zhaopin", step: "done", done: 2 });
-  const fin = summarizeCheckProgress(st);
-  assert.equal(fin.done, 5);
-  assert.equal(fin.percent, 100);
-  assert.equal(fin.last.step, "done");
+  sum = summarizeCheckProgress(st);
+  assert.equal(sum.platforms[1].status, "failed");
+  assert.equal(sum.platforms[1].step, "waiting");
+  assert.deepEqual(
+    sum.platforms[1].steps.map((s) => [s.code, s.status]),
+    [
+      ["opening", "done"],
+      ["waiting", "fail"],
+      ["expanding", "skip"],
+      ["reading", "skip"],
+      ["verifying", "skip"],
+    ],
+  );
+  assert.equal(sum.platforms[1].steps[1].extra.reason, "no-sessions");
+  assert.equal(sum.completed, 9, "失败站已了结，不把总进度卡在半路");
+  assert.equal(sum.percent, 100);
 });
 
 test("检查进度接线：扩展逐站推送 → web-bridge 转发 → 弹窗订阅并渲染进度条/三站计数", () => {
@@ -778,11 +810,23 @@ test("检查进度接线：扩展逐站推送 → web-bridge 转发 → 弹窗�
   assert.match(dlg, /onExtEvent\(/);
   assert.match(dlg, /applyCheckProgress\(/);
   assert.match(dlg, /summarizeCheckProgress\(/);
-  assert.match(dlg, /initCheckProgress\(/);
-  assert.match(dlg, /last\.step === "verifying"/);
-  assert.match(dlg, /style=\{\{ width: `\$\{prog\.percent\}%` \}\}/);
-  assert.match(dlg, /prog\.done\} \/ \{prog\.total\}/);
+  assert.match(dlg, /initCheckProgress\(payload\)/);
+  assert.match(dlg, /<ScanActionsProgress summary=\{prog\} \/>/);
   assert.doesNotMatch(dlg, /animate-pulse rounded-full bg-brand/);
+
+  // 检查与批量自动跟进共用同一个动作清单组件和同一套 i18n 键
+  const shared = webSrc("components/followups/scan-actions-progress.tsx");
+  assert.match(shared, /export function ScanActionsProgress/);
+  assert.match(shared, /export function useScanActionText/);
+  assert.match(shared, /style=\{\{ width: `\$\{summary\.percent\}%` \}\}/);
+  assert.match(shared, /summary\.completed\} \/ \{summary\.total\}/);
+  assert.match(shared, /followups\.batch\.scan\.step\./);
+  assert.match(shared, /followups\.batch\.scan\.extra\.rows/);
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  for (const key of ["verifying", "matching", "expanding", "waiting", "drawer"]) {
+    const hits = cluster.split(`followups.batch.scan.step.liepin.${key}`).length - 1;
+    assert.equal(hits, 2, `en/zh 各应有 liepin.${key} 动作文案`);
+  }
 });
 
 test("识别招聘者进度：三站动作逐个打勾，展开会话计数随轮次涨，猎聘按会话比例推进", () => {
@@ -959,6 +1003,8 @@ test("识别进度接线：扩展 hr-probe 逐步上报（打开/等待/展开/�
   assert.match(dlg, /setAutoProbePrep\(/);
   assert.match(dlg, /onExtEvent\(/);
   assert.match(dlg, /"followup-progress"/);
+  // 准备屏动作清单用两弹窗共用的组件，重新识别的紧凑进度条仍用同一份聚合数据
+  assert.match(dlg, /<ScanActionsProgress summary=\{probeSum\} showPrep \/>/);
   assert.match(dlg, /style=\{\{ width: `\$\{probeSum\.percent\}%` \}\}/);
 });
 

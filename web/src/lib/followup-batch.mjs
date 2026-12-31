@@ -451,92 +451,86 @@ export function platformErrorTextKey(code) {
 export const JOB_UNAVAILABLE_STATUS = "Expired";
 export const JOB_UNAVAILABLE_STATUS_NOTE = "批量自动跟进：岗位已下线";
 
-// ---- 批量检查聊天记录：进度聚合（扩展逐站推送 → 进度条 / 逐平台计数） ----
-// 扩展扫每一站时推 { platform, step, done, sessionsDone?, sessionsTotal? }：
-//   step: "opening"（打开消息列表页）| "reading"（读会话列表）| "matching"（猎聘逐条核对职位）
-//         | "verifying"（逐行验活职位是否失效，每核完一行推一次，done 逐格涨）
-//         | "done" | "failed"；done = 该站已完成核对的「带职位编号」行数。
-// 没有职位编号的行扩展不会去扫，打开弹窗时就已算完成（baseDone），这样进度条和
-// 「全部可检查的 N 条」口径一致，不会卡在 99%。
-export const CHECK_PROGRESS_PLATFORMS = Object.freeze(["boss", "zhaopin", "liepin"]);
+// ---- 批量检查聊天记录 / 批量自动跟进：三站扫描的逐动作进度 ----
+// 扩展扫每一站时逐动作推进度事件：{ platform, step, count?, sessionsDone?, sessionsTotal?, detail?, failedStep?, reason? }
+//   step：opening（打开页面，detail=reuse 复用已开标签页 / new 新建标签页）
+//       → waiting（等列表出现）→ expanding（滚动加载全部会话，count=已加载条数）
+//       → reading（读取列表，count=条数）→ drawer（猎聘展开「我的沟通」）
+//       → matching（猎聘逐条核对职位，sessionsDone / sessionsTotal）
+//       → verifying（逐行核对职位状态，done=已核对行数，仅检查聊天记录）
+//       → done / failed（失败事件带 failedStep 指明哪一步失败）。
+// 界面按站列出每个动作（打勾 / 转圈并带自己的进度 / 待开始 / 标红失败），
+// 总进度 = 已完成的动作数（逐条核对按会话比例、逐行核对按行数比例计入）/ 动作总数。
+export const SCAN_PROGRESS_ORDER = Object.freeze(["boss", "zhaopin", "liepin"]);
 
-/** @param checkable [{ num, platform }] 全部可检查行；@param payload [{ num }] 发给扩展的行 */
-export function initCheckProgress(checkable, payload) {
-  const payloadNums = new Set((Array.isArray(payload) ? payload : []).map((r) => r && r.num).filter((n) => n != null));
-  const per = new Map();
-  let total = 0;
-  let baseDone = 0;
-  for (const r of Array.isArray(checkable) ? checkable : []) {
-    if (!r) continue;
-    const platform = String(r.platform || "");
-    if (!per.has(platform)) per.set(platform, { platform, total: 0, baseDone: 0 });
-    const p = per.get(platform);
-    p.total += 1;
-    total += 1;
-    if (!payloadNums.has(r.num)) {
-      p.baseDone += 1;
-      baseDone += 1;
-    }
-  }
-  return { total, baseDone, platforms: Array.from(per.values()), events: {}, last: null };
-}
-
-/** 把一条扩展进度事件并进状态；非法事件原样返回旧状态。 */
-export function applyCheckProgress(state, evt) {
-  if (!state || !evt || typeof evt !== "object") return state;
-  const platform = String(evt.platform || "");
-  if (!platform) return state;
-  const doneRaw = Number(evt.done);
-  const next = { platform, step: String(evt.step || ""), done: Number.isFinite(doneRaw) && doneRaw > 0 ? Math.floor(doneRaw) : 0 };
-  const sd = Number(evt.sessionsDone);
-  const st = Number(evt.sessionsTotal);
-  if (Number.isFinite(sd) && sd >= 0) next.sessionsDone = Math.floor(sd);
-  if (Number.isFinite(st) && st >= 0) next.sessionsTotal = Math.floor(st);
-  return { ...state, events: { ...state.events, [platform]: next }, last: next };
-}
-
-/** 聚合给界面：done/total/percent、三站逐平台计数（对齐原型）、最近一条事件。 */
-export function summarizeCheckProgress(state) {
-  const src = state && typeof state === "object" ? state : { total: 0, baseDone: 0, platforms: [], events: {}, last: null };
-  const events = src.events && typeof src.events === "object" ? src.events : {};
-  const scan = (Array.isArray(src.platforms) ? src.platforms : []).filter((p) => CHECK_PROGRESS_PLATFORMS.includes(p.platform));
-  const platforms = scan.map((p) => {
-    const e = events[p.platform];
-    const extra = e ? Math.min(e.done, Math.max(0, p.total - p.baseDone)) : 0;
-    return { platform: p.platform, done: Math.min(p.total, p.baseDone + extra), total: p.total };
-  });
-  const done = (Number(src.baseDone) || 0) + platforms.reduce((sum, p) => sum + (p.done - (scan.find((s) => s.platform === p.platform)?.baseDone || 0)), 0);
-  const total = Number(src.total) || 0;
-  return { done: Math.min(done, total), total, percent: total > 0 ? Math.round((Math.min(done, total) / total) * 100) : 0, platforms, last: src.last || null };
-}
-
-// ---- 批量自动跟进：识别招聘者身份的逐步进度 ----
-// 「识别同一 HR」这一步里三站各自有多个动作（打开页面 → 等待列表出现 → 展开全部会话 → 读取列表 →
-// 猎聘逐条核对职位），每完成/进入一个动作扩展就推一条进度事件，界面按站列出每个动作的状态，
-// 不让整步只停留在一句「正在识别」上。总进度 = 已完成的动作数（逐条核对按会话比例计入）/ 动作总数。
-// 准备回复话术也算一个动作（取完每行话术 +1）。
-export const AUTO_PROBE_ORDER = Object.freeze(["boss", "zhaopin", "liepin"]);
-
-/** 各站在探测阶段依次执行的动（步）骤码；顺序即界面上的动作顺序。 */
-export const AUTO_PROBE_ACTIONS = Object.freeze({
+/** 各站在「识别招聘者身份（探测）」阶段依次执行的步骤码；顺序即界面上的动作顺序。 */
+export const SCAN_ACTIONS_PROBE = Object.freeze({
   boss: Object.freeze(["opening", "waiting", "reading"]),
   zhaopin: Object.freeze(["opening", "waiting", "expanding", "reading"]),
   liepin: Object.freeze(["opening", "drawer", "waiting", "expanding", "reading", "matching"]),
 });
 
+/** 「检查聊天记录」在探测动作之后，每站多一步逐行核对职位状态（是否已失效）。 */
+export const SCAN_ACTIONS_CHECK = Object.freeze({
+  boss: Object.freeze(["opening", "waiting", "reading", "verifying"]),
+  zhaopin: Object.freeze(["opening", "waiting", "expanding", "reading", "verifying"]),
+  liepin: Object.freeze(["opening", "drawer", "waiting", "expanding", "reading", "matching", "verifying"]),
+});
+
+// 旧导出名保留（弹窗/单测引用）：探测动作表就是自动跟进用的那张
+export const AUTO_PROBE_ACTIONS = SCAN_ACTIONS_PROBE;
+export const AUTO_PROBE_ORDER = SCAN_PROGRESS_ORDER;
+export const CHECK_PROGRESS_PLATFORMS = SCAN_PROGRESS_ORDER;
+
+function buildActionProgress(actionTable, platforms, opts) {
+  const requested = new Set((Array.isArray(platforms) ? platforms : []).map((p) => String(p || "").toLowerCase()));
+  const order = SCAN_PROGRESS_ORDER.filter((p) => requested.has(p));
+  const steps = {};
+  for (const platform of order) steps[platform] = actionTable[platform].slice();
+  const prepTotalRaw = Number(opts && opts.prepTotal);
+  const prepTotal = Number.isFinite(prepTotalRaw) && prepTotalRaw > 0 ? Math.floor(prepTotalRaw) : 0;
+  const prepIncluded = !(opts && opts.prep === false);
+  const rowTotals = {};
+  for (const [platform, n] of Object.entries((opts && opts.rowTotals) || {})) {
+    const num = Number(n);
+    if (Number.isFinite(num) && num > 0) rowTotals[platform] = Math.floor(num);
+  }
+  const actionTotal = (prepIncluded ? 1 : 0) + order.reduce((sum, p) => sum + steps[p].length, 0);
+  return {
+    order,
+    steps,
+    prep: { total: prepTotal, done: 0, included: prepIncluded },
+    byPlatform: {},
+    actionTotal,
+    rowTotals,
+    last: null,
+  };
+}
+
 /**
+ * 批量自动跟进「识别同一 HR」的进度初始化。
  * @param platforms 选中的行里需要探测的站（boss / zhaopin / liepin，顺序无所谓）
  * @param opts.prepTotal 准备话术的行数（重试识别时传 0，表示不再经历准备话术）
  */
 export function initAutoProbeProgress(platforms, opts) {
-  const requested = new Set((Array.isArray(platforms) ? platforms : []).map((p) => String(p || "").toLowerCase()));
-  const order = AUTO_PROBE_ORDER.filter((p) => requested.has(p));
-  const steps = {};
-  for (const platform of order) steps[platform] = AUTO_PROBE_ACTIONS[platform].slice();
-  const prepTotalRaw = Number(opts && opts.prepTotal);
-  const prepTotal = Number.isFinite(prepTotalRaw) && prepTotalRaw > 0 ? Math.floor(prepTotalRaw) : 0;
-  const actionTotal = 1 + order.reduce((sum, p) => sum + steps[p].length, 0);
-  return { order, steps, prep: { total: prepTotal, done: 0 }, byPlatform: {}, actionTotal, last: null };
+  return buildActionProgress(SCAN_ACTIONS_PROBE, platforms, { prepTotal: opts && opts.prepTotal });
+}
+
+/**
+ * 批量检查聊天记录的进度初始化：参与扫描的是有职位编号、发给扩展的那些行（payload）。
+ * @param payload [{ num, platform }] 发给扩展扫描的行
+ */
+export function initCheckProgress(payload) {
+  const rows = Array.isArray(payload) ? payload.filter(Boolean) : [];
+  const platforms = [];
+  const rowTotals = {};
+  for (const r of rows) {
+    const platform = String(r.platform || "").toLowerCase();
+    if (!SCAN_PROGRESS_ORDER.includes(platform)) continue;
+    if (!platforms.includes(platform)) platforms.push(platform);
+    rowTotals[platform] = (rowTotals[platform] || 0) + 1;
+  }
+  return buildActionProgress(SCAN_ACTIONS_CHECK, platforms, { prep: false, rowTotals });
 }
 
 /** 准备话术进展：已取到话术的行数。 */
@@ -568,6 +562,9 @@ export function applyAutoProbeProgress(state, evt) {
   const sessionsTotal = Number(evt.sessionsTotal);
   if (Number.isFinite(sessionsDone) && sessionsDone >= 0) extra.sessionsDone = Math.floor(sessionsDone);
   if (Number.isFinite(sessionsTotal) && sessionsTotal >= 0) extra.sessionsTotal = Math.floor(sessionsTotal);
+  // verifying（逐行核对职位状态）用 done = 该站已核对行数
+  const doneRaw = Number(evt.done);
+  if (Number.isFinite(doneRaw) && doneRaw >= 0) extra.done = Math.floor(doneRaw);
   if (typeof evt.detail === "string" && evt.detail) extra.detail = evt.detail;
   if (typeof evt.failedStep === "string" && evt.failedStep) extra.failedStep = evt.failedStep;
   if (typeof evt.reason === "string" && evt.reason) extra.reason = evt.reason;
@@ -579,10 +576,16 @@ export function applyAutoProbeProgress(state, evt) {
   return { ...state, byPlatform: { ...state.byPlatform, [platform]: rec }, last: rec };
 }
 
+/** 检查聊天记录并入进度事件（与批量自动跟进识别走同一条通道、同一套事件）。 */
+export function applyCheckProgress(state, evt) {
+  return applyAutoProbeProgress(state, evt);
+}
+
 /**
  * 聚合给界面：percent / completed / total、准备话术进度、逐站动作清单（每步 done|active|wait|fail|skip）、当前进行中的站。
  * - 某站收到 failed 事件：failedStep 指定的那一步标 fail，其余标 skip，该站剩余动作不再等待；
- * - 猎聘逐条核对按 sessionsDone / sessionsTotal 折算进度计入总进度，进度条随会话逐格推进。
+ * - 猎聘逐条核对按 sessionsDone / sessionsTotal、逐行核对职位状态按 done / 该站行数 折算进度计入总进度，
+ *   进度条随会话 / 行数逐格推进；批量检查与批量自动跟进两个弹窗共用这一份聚合。
  */
 export function summarizeAutoProbeProgress(state) {
   const order = state && Array.isArray(state.order) ? state.order : [];
@@ -590,9 +593,19 @@ export function summarizeAutoProbeProgress(state) {
   const byPlatform = state && state.byPlatform && typeof state.byPlatform === "object" ? state.byPlatform : {};
   const prepTotal = Number(state && state.prep && state.prep.total) || 0;
   const prepDone = Math.max(0, Math.min(prepTotal, Number(state && state.prep && state.prep.done) || 0));
-  const prepStatus = prepTotal > 0 ? (prepDone >= prepTotal ? "done" : "active") : "done";
-  let units = prepTotal > 0 ? prepDone / prepTotal : 1;
-  let completed = prepTotal > 0 ? (prepStatus === "done" ? 1 : 0) : 1;
+  // 检查聊天记录没有「准备话术」动作（initCheckProgress 里 included=false）
+  const prepIncluded = !(state && state.prep && state.prep.included === false);
+  const prepStatus = !prepIncluded ? "done" : prepTotal > 0 ? (prepDone >= prepTotal ? "done" : "active") : "done";
+  let units = prepIncluded ? (prepTotal > 0 ? prepDone / prepTotal : 1) : 0;
+  let completed = prepIncluded ? (prepTotal > 0 ? (prepStatus === "done" ? 1 : 0) : 1) : 0;
+  const rowTotals = state && state.rowTotals && typeof state.rowTotals === "object" ? state.rowTotals : {};
+  // 逐行核对职位状态的附加进度：给动作小字补上该站参与核对的总行数（显示「已核对 / 总行数」）
+  const withRowTotal = (code, codeExtra, platform) => {
+    if (code !== "verifying") return codeExtra || {};
+    const rowTotal = Number(rowTotals[platform]);
+    if (!Number.isFinite(rowTotal) || rowTotal <= 0) return codeExtra || {};
+    return { ...(codeExtra || {}), rowTotal };
+  };
   const platforms = [];
   let current = null;
   for (const platform of order) {
@@ -607,7 +620,7 @@ export function summarizeAutoProbeProgress(state) {
     }
     if (rec.step === "done") {
       out.status = "done";
-      out.steps = steps.map((code) => ({ code, status: "done", extra: stepExtras[code] || {} }));
+      out.steps = steps.map((code) => ({ code, status: "done", extra: withRowTotal(code, stepExtras[code], platform) }));
       units += steps.length;
       completed += steps.length;
     } else if (rec.step === "failed") {
@@ -615,11 +628,11 @@ export function summarizeAutoProbeProgress(state) {
       const failedIndex = steps.indexOf(failedStep);
       out.status = "failed";
       out.step = failedIndex >= 0 ? failedStep : "";
-      out.extra = rec.extra || {};
+      out.extra = withRowTotal(failedStep, rec.extra, platform);
       out.steps = steps.map((code, index) => ({
         code,
         status: failedIndex < 0 ? "done" : index < failedIndex ? "done" : index === failedIndex ? "fail" : "skip",
-        extra: index === failedIndex ? out.extra : stepExtras[code] || {},
+        extra: index === failedIndex ? out.extra : withRowTotal(code, stepExtras[code], platform),
       }));
       // 失败的站已结束：整站动作都算「已了结」，总进度才不会被卡在半路
       units += steps.length;
@@ -643,13 +656,21 @@ export function summarizeAutoProbeProgress(state) {
             fraction = Math.max(0, Math.min(1, doneN / totalN));
           }
         }
+        if (!failedNow && rec.step === "verifying") {
+          // 逐行核对职位状态：按已核对行数 / 该站参与核对的（带职位编号的）行数折算
+          const doneN = Number(extra.done);
+          const totalN = Number(rowTotals[platform]);
+          if (Number.isFinite(doneN) && Number.isFinite(totalN) && totalN > 0) {
+            fraction = Math.max(0, Math.min(1, doneN / totalN));
+          }
+        }
         out.status = failedNow ? "failed" : "active";
         out.step = rec.step;
-        out.extra = extra;
+        out.extra = withRowTotal(rec.step, extra, platform);
         out.steps = steps.map((code, i) => ({
           code,
           status: i < index ? "done" : i === index ? (failedNow ? "fail" : "active") : "wait",
-          extra: i === index ? extra : stepExtras[code] || {},
+          extra: i === index ? out.extra : withRowTotal(code, stepExtras[code], platform),
         }));
         units += index + fraction;
         completed += index;
@@ -669,4 +690,9 @@ export function summarizeAutoProbeProgress(state) {
     current,
     last: (state && state.last) || null,
   };
+}
+
+/** 批量检查聊天记录的进度聚合（与 summarizeAutoProbeProgress 同一套结构，不含准备话术动作）。 */
+export function summarizeCheckProgress(state) {
+  return summarizeAutoProbeProgress(state);
 }
