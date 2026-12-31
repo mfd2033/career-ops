@@ -20,6 +20,7 @@ const { trayStateOf, trayTooltip } = require("./state.cjs");
 const { drawTrayIcon } = require("./tray-icon.cjs");
 const { computeFlyoutPosition } = require("./flyout-position.cjs");
 const bskDaemon = require("./bsk-daemon.cjs");
+const autostartModule = require("./autostart.cjs");
 
 const FLYOUT_WIDTH = 384;
 // 透明留白：theme.css 的 body 有 10px padding 用来装 box-shadow。窗口宽 = 卡片 384 + 2×PAD，
@@ -56,6 +57,7 @@ let flyoutAnchor = null;
 let businessBusy = false;
 let businessStartedAt = 0;
 let healthBusy = false;
+let autostart = null;
 // 面板「隐藏」不调 hide()：hide 会把渲染器挂起，下次 show 后要等窗口层 alpha 淡入
 // （实测等步长、183–222ms），用户先看到半透明/底下的窗口——就是「先闪一下」。
 // 改为：窗口启动时以 alpha 0 出现一次，之后只切 alpha（换样式、不换可见性），
@@ -68,6 +70,8 @@ const DEBUG_STATE = readDebugState();
 // `--theme=dark|light`：只改本进程的 nativeTheme.themeSource（不写系统设置），
 // 验收时用来截同一份面板的深/浅两套。
 const DEBUG_THEME = readDebugTheme();
+// 登录启动项拉起的那一次：服务照常起，但不自动弹浏览器。
+const AUTOSTART_LAUNCH = autostartModule.isAutostartLaunch(process.argv);
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -119,8 +123,15 @@ function bootstrap() {
   }
 
   sink = logger.createLineSink({ careerRoot });
+  if (AUTOSTART_LAUNCH) sink.line("launcher", "开机自启启动：服务就绪后只驻留托盘，不自动打开浏览器");
   const versionInfo = runtimeModule.readVersionFile(appRoot);
   const cacheVersion = String(versionInfo.cacheVersion || "");
+  autostart = autostartModule.createAutostart({
+    app,
+    packaged: app.isPackaged,
+    exePath: process.execPath,
+    appRoot,
+  });
 
   createTray();
   createFlyout();
@@ -152,7 +163,9 @@ function bootstrap() {
       runtime,
       logs: sink,
       cacheVersion,
-      openBrowser: () => openDashboard(),
+      openBrowser: AUTOSTART_LAUNCH
+        ? () => sink.line("launcher", "开机自启：服务已就绪，静默驻留托盘（不自动打开浏览器）")
+        : () => openDashboard(),
     });
   }
 
@@ -196,9 +209,28 @@ function buildTrayMenu() {
     { label: "打开仪表盘", click: () => openDashboard() },
     { label: "显示日志窗口", click: () => showLogs() },
     { label: "重启服务", enabled: service ? service.isRestartable() : false, click: () => restartService() },
+    {
+      label: "开机自启",
+      type: "checkbox",
+      checked: autostart ? autostart.isEnabled() : false,
+      enabled: !DEBUG_STATE && Boolean(autostart),
+      click: (item) => setAutostart(item.checked),
+    },
     { type: "separator" },
     { label: "退出", click: () => quitApp() },
   ]);
+}
+
+/** 托盘菜单切换开机自启：成功只记一行日志，失败才弹窗告知。 */
+function setAutostart(enabled) {
+  if (!autostart) return;
+  const result = autostart.setEnabled(enabled);
+  if (result.ok) {
+    sink?.line("launcher", `托盘菜单：开机自启已${result.enabled ? "开启" : "关闭"}`);
+    return;
+  }
+  sink?.line("launcher", `托盘菜单：开机自启设置失败：${result.error}`);
+  dialog.showErrorBox("开机自启设置失败", `无法修改系统启动项：\n${result.error}`);
 }
 
 /** 点击位置优先；有些外壳转发的点击不带坐标，退回当前鼠标位置。 */

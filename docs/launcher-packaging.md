@@ -69,7 +69,7 @@
   - 2.3 **启动失败排查**：端口被占 → 回 0.2 清端口（壳会自己杀无应答的占用者，杀不掉就是红态）；启动即崩 → `.dashboard-runtime\v{cacheVersion}` 权限、node.exe 完整性；死亡原因看 `.career-ops-web/launcher.log`（首行必是 `[hh:mm:ss] [launcher] launcher 启动：…`）。
   - 2.4 **托盘与面板验收**
     - 左键托盘 → 面板贴图标弹出（窗口 404 = 384 卡片 + 两侧 10px 阴影留白，高度贴内容）；点别处/再点图标/`Esc` → 收起。
-    - 右键托盘 → 原生菜单四项：打开仪表盘 / 显示日志窗口 / 重启服务 / 退出。
+    - 右键托盘 → 原生菜单五项：打开仪表盘 / 显示日志窗口 / 重启服务 / 开机自启（勾选项，默认关闭） / 退出。勾选写当前用户登录启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，无需管理员），取消即删除；开机拉起时带 `--autostart`，只起服务并驻留托盘，不自动打开浏览器。
     - 「显示日志窗口」→ 无边框窗口出现在当前屏中央（600×520），关掉再点仍能唤回（不新建第二个）。
     - 托盘图标颜色 = 健康度：橙=运行、琥珀（呼吸）=启动中、灰=已停止、红=启动失败。
     - 完整逐条实测与证据见 [docs/tray-acceptance-20261021.md](tray-acceptance-20261021.md)。
@@ -85,7 +85,7 @@
     resources/app/                  ← 应用本体（不是 asar，便于排障与热改面板）
       package.json                  ← main = src/main.cjs
       version.json                  ← { cacheVersion, sha, builtAt }（打包注入，运行时据此选 runtime 目录）
-      src/{main,service,proc,runtime,logger,snapshot,state,tray-icon,flyout-position,preload}.cjs
+      src/{main,service,proc,runtime,logger,snapshot,state,autostart,tray-icon,flyout-position,preload}.cjs
       ui/{panel.html,panel.js,theme.css,logs.html,logs.js,logs.css}
     locales/                        ← 只留 en-US.pak / zh-CN.pak（其余 53 个已裁）
     *.dll / *.pak / vk_swiftshader  ← Electron 运行时，别动（删 dx*/swiftshader 会让无 GPU 机器黑屏）

@@ -52,7 +52,7 @@ Accepted (2026-10-21)
 6. **flyout 面板移植原型，不重新设计。** 签名元素仍是**管道四柱**（投递中 / 有回应 / 面试中 / Offer），
    柱高按当前在册行数对数缩放，点击跳 `/pipeline?tab=APPLIED` 等既有 query。
    色相分工写死：品牌橙只表示数据，绿/琥珀/红只表示服务健康，别处不出现彩色。
-   面板不含「开机自启」开关（Go 无此能力，原型也未画）——不给假开关。
+   面板不含「开机自启」开关（Go 无此能力，原型也未画）——不给假开关。（2026-12-31 修订：该功能加在托盘右键菜单，见文末修订）
 7. **渲染层零网络**：面板与日志窗口只通过 IPC 拿快照，HTTP 全部由主进程发。
    快照字段：`service{state,owned,url,pid,since,healthMs,version,sha,coreVersion,packaged}`、
    `pipeline{applied,responded,interview,offer,total}`、`followups{due,items[]}`、
@@ -65,7 +65,7 @@ Accepted (2026-10-21)
    `electron` 已是根 `devDependencies`（当前二进制未下载），打包脚本必须**先探测 `node_modules/electron/dist/electron.exe`**，
    缺失就带可执行命令退出，不许静默降级。
 9. **单实例锁**：`app.requestSingleInstanceLock()`；第二次双击 exe = 开/关面板（不是第二个托盘图标）。
-10. **明确非目标**：开机自启、多服务栈（本产品只有一个 node 服务，硬凑层数是假状态）、安装器、自动更新 UI。
+10. **明确非目标**：多服务栈（本产品只有一个 node 服务，硬凑层数是假状态）、安装器、自动更新 UI。（开机自启原为非目标，2026-12-31 按用户要求改在托盘右键菜单提供，见文末修订）
 
 ## 被拒方案
 
@@ -125,6 +125,15 @@ CSS `fly-in`（全程 `finished`）均无效；屏外停靠代替 `hide()` 更�
 首帧即实心。鼠标穿透用 `WindowFromPoint` 断言（收起后命中底下别的进程窗口）。
 代价：面板窗口常驻（不可见、穿透、不置顶），因此**禁止再改回 `hide()`**——
 守卫在 `tray-shell/tests/flyout-park.test.cjs`，注入 `hide()` 会红。
+
+### 修订（2026-12-31）：托盘右键菜单增加开机自启
+
+按用户要求，在托盘右键菜单「重启服务」下方增加「开机自启」勾选项（不改 flyout 面板）。
+
+- 勾选状态每次右键时从系统登录启动项现读，不存本地开关；默认不开启，升级不自动打开。
+- 勾选写当前用户启动项 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值名 `CareerDashboardTray`），取消即删除，不需要管理员权限。
+- 开机拉起时带 `--autostart`，服务照常启动并驻留托盘，但不自动打开浏览器；手动启动壳的行为不变。
+- 实现集中在 `tray-shell/src/autostart.cjs`，主进程只负责菜单项与日志；启动项修改失败时弹窗告知并回读真实状态。
 
 ## References
 
