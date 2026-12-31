@@ -281,6 +281,38 @@ test("三站系统消息不算「对方已回复」也不进「不支持/失败�
     [2, "none"],
     [3, "replied"],
   ]);
+  // 用户手动标记过的系统消息文案库：内置规则认不出的新文案，进库后同样归「无新情况」；
+  // 只按整句精确匹配，HR 真说的别的话不受影响
+  const learnedText = "提醒：对方暂未回复您的消息";
+  const learnRows = [
+    { num: 1, platform: "boss", jobId: "k1", lastFollowupDate: null },
+    { num: 2, platform: "boss", jobId: "k2", lastFollowupDate: null },
+  ];
+  const learnSessions = [
+    { platform: "boss", jobId: "k1", hrName: "张女士", lastText: learnedText, lastDate: "2026-12-30", lastFrom: "hr" },
+    { platform: "boss", jobId: "k2", hrName: "张女士", lastText: "方便明天聊一下吗", lastDate: "2026-12-30", lastFrom: "hr" },
+  ];
+  assert.equal(isSystemNoticeText(learnedText), false, "这句先用内置规则认不出");
+  assert.deepEqual(
+    classifyChatCheck(learnRows, learnSessions).map((x) => [x.num, x.kind]),
+    [
+      [1, "replied"],
+      [2, "replied"],
+    ],
+  );
+  assert.deepEqual(
+    classifyChatCheck(learnRows, learnSessions, { systemTexts: new Set([learnedText]) }).map((x) => [x.num, x.kind]),
+    [
+      [1, "none"],
+      [2, "replied"],
+    ],
+  );
+  // 库里的句子里多余空白不影响命中
+  assert.equal(
+    classifyChatCheck([learnRows[0]], learnSessions, { systemTexts: [`  ${learnedText}  `] })[0].kind,
+    "none",
+  );
+
   // 扩展侧 SCAN_SYSTEM_CARD_RE 与 web 侧 SYSTEM_NOTICE_RE 必须同口径
   const bg = repoFile("extension/background.js");
   const extMatch = bg.match(/const SCAN_SYSTEM_CARD_RE =\s*\/([^\n]+)\/i;/);

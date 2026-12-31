@@ -18,7 +18,14 @@ import {
   keepStillTracked,
   summarizeCheckProgress,
 } from "@/lib/followup-batch.mjs";
-import { isIssueMarked, readIssueMarks, withIssueMark, writeIssueMarks } from "@/lib/followup-check-marks.mjs";
+import {
+  isIssueMarked,
+  learnedSystemTexts,
+  normalizeSystemText,
+  readIssueMarks,
+  withIssueMark,
+  writeIssueMarks,
+} from "@/lib/followup-check-marks.mjs";
 import { type CadenceEntry, localISODate } from "@/lib/followups";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n/context";
@@ -89,7 +96,7 @@ export function BatchCheckDialog({
   // 或 已回复（调 /api/status 改 Responded）；标记存进 localStorage，下次检查同一职位
   // （同一失败原因）不再重复提示，弹窗里归入「已手动确认」
   const [issueMarks, setIssueMarks] = useState<
-    Record<number, { kind: "unfollowed" | "replied"; company: string; reasonKey: string }>
+    Record<number, { kind: "unfollowed" | "replied" | "system"; company: string; reasonKey: string }>
   >({});
   const [issueBusy, setIssueBusy] = useState<number | null>(null);
   const [issueError, setIssueError] = useState<string | null>(null);
@@ -235,8 +242,10 @@ export function BatchCheckDialog({
           status: liveStatus?.get(r.entry.num) ?? r.entry.status ?? "",
         })),
         sessions,
+        // 用户手动标记过的系统消息文案库：命中同一句即按系统消息归「无新情况」
+        { systemTexts: learnedSystemTexts(issueMarks) },
       ) as Classified[],
-    [checkRows, sessions, liveStatus],
+    [checkRows, sessions, liveStatus, issueMarks],
   );
 
   const buckets = useMemo(() => {
@@ -421,7 +430,12 @@ export function BatchCheckDialog({
   );
 
   // 写一条手动确认标记：本弹窗立即生效并持久化，下次检查不再重复提示
-  const saveIssueMark = (num: number, kind: "unfollowed" | "replied", company: string, reasonKey: string) => {
+  const saveIssueMark = (
+    num: number,
+    kind: "unfollowed" | "replied" | "system",
+    company: string,
+    reasonKey: string,
+  ) => {
     setIssueMarks((prev) => {
       const next = withIssueMark(prev, num, kind, company, reasonKey);
       writeIssueMarks(next);
@@ -450,6 +464,20 @@ export function BatchCheckDialog({
     });
     return off;
   }, [onToast, onChanged, t]);
+
+  // 「对方已回复」行其实是平台系统消息：不改状态、不算回复，文案收进本机系统消息库，
+  // 以后任意职位遇到同一句都直接归「无新情况」
+  const markSystem = (item: RepliedItem) => {
+    const num = item.entry.num;
+    saveIssueMark(num, "system", item.entry.company, normalizeSystemText(item.text));
+    setSelReplied((prev) => {
+      if (!prev.has(num)) return prev;
+      const next = new Set(prev);
+      next.delete(num);
+      return next;
+    });
+    onToast(t("followups.batch.check.markedSystemToast"));
+  };
 
   const markIssue = async (item: IssueItem, kind: "unfollowed" | "replied") => {
     const num = item.entry.num;
@@ -732,6 +760,13 @@ export function BatchCheckDialog({
                               <span className="mr-1 text-[11px] text-faint">{t("followups.batch.check.excerptHr")}</span>「{x.text}」
                             </span>
                           </label>
+                          <button
+                            type="button"
+                            onClick={() => markSystem(x)}
+                            className="shrink-0 cursor-pointer rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover"
+                          >
+                            {t("followups.batch.check.markSystem")}
+                          </button>
                           <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
                         </div>
                       ))}

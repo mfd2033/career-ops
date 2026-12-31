@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import {
   ISSUE_MARKS_KEY,
   isIssueMarked,
+  learnedSystemTexts,
+  normalizeSystemText,
   parseIssueMarks,
   readIssueMarks,
   withIssueMark,
@@ -95,12 +97,29 @@ test("isIssueMarked：同一行同一失败原因才算已确认，原因变了�
   assert.equal(isIssueMarked(undefined, "followups.batch.check.unknownReason"), false);
 });
 
+test("系统消息标记：kind=system 的文案收成用户自己的系统消息库，整句精确匹配", () => {
+  assert.equal(normalizeSystemText("  你投递了   研发部经理 "), "你投递了 研发部经理");
+  assert.equal(normalizeSystemText(null), "");
+  const marks = withIssueMark({}, 1915, "system", "大国智信", normalizeSystemText("你投递了 研发部经理"));
+  assert.equal(marks[1915].kind, "system");
+  assert.equal(marks[1915].reasonKey, "你投递了 研发部经理");
+  // 旧记录 / 其它类型不进系统消息库
+  const mixed = {
+    1: { kind: "unfollowed", company: "A", reasonKey: "你投递了 研发部经理" },
+    2: { kind: "replied", company: "B", reasonKey: "followups.batch.check.unknownReason" },
+    3: { kind: "system", company: "C", reasonKey: "  HR还未回复，再主动沟通一下吧~ " },
+    4: { kind: "system", company: "D", reasonKey: "   " },
+  };
+  const lib = learnedSystemTexts(mixed);
+  assert.deepEqual([...lib], ["HR还未回复，再主动沟通一下吧~"]);
+  assert.equal(learnedSystemTexts(null).size, 0);
+  // 存回 localStorage 再读出来，kind=system 保留（不会被当成脏数据丢掉）
+  assert.equal(parseIssueMarks(JSON.stringify(marks))[1915].kind, "system");
+});
+
 test("弹窗接线：打开时读回标记，确认时写回；已确认的归入「已手动确认」不再进待处理", () => {
   const dlg = webSrc("components/followups/batch-check-dialog.tsx");
-  assert.match(
-    dlg,
-    /import \{ isIssueMarked, readIssueMarks, withIssueMark, writeIssueMarks \} from "@\/lib\/followup-check-marks\.mjs"/,
-  );
+  assert.match(dlg, /import \{[\s\S]*?isIssueMarked,[\s\S]*?readIssueMarks,[\s\S]*?withIssueMark,[\s\S]*?writeIssueMarks,[\s\S]*?\} from "@\/lib\/followup-check-marks\.mjs"/);
   assert.match(dlg, /setIssueMarks\(readIssueMarks\(\)\)/);
   assert.match(dlg, /const next = withIssueMark\(prev, num, kind, company, reasonKey\);/);
   assert.match(dlg, /writeIssueMarks\(next\)/);
@@ -111,4 +130,19 @@ test("弹窗接线：打开时读回标记，确认时写回；已确认的归�
   );
   assert.match(dlg, /const confirmedIssues = useMemo\(/);
   assert.match(dlg, /\{confirmedIssues\.length > 0 && \(/);
+});
+
+test("弹窗接线：「对方已回复」行加「系统消息」按钮，标记后收进用户系统消息库并参与分类", () => {
+  const dlg = webSrc("components/followups/batch-check-dialog.tsx");
+  assert.match(dlg, /const markSystem = \(item: RepliedItem\) => \{/);
+  assert.match(dlg, /saveIssueMark\(num, "system", item\.entry\.company, normalizeSystemText\(item\.text\)\)/);
+  assert.match(dlg, /t\("followups\.batch\.check\.markedSystemToast"\)/);
+  // 按钮挂在「对方已回复」行上
+  const repliedStart = dlg.indexOf("activeTab === \"replied\"");
+  const markBtnAt = dlg.indexOf('onClick={() => markSystem(x)}', repliedStart);
+  assert.ok(markBtnAt > repliedStart, "「对方已回复」行要有系统消息按钮");
+  assert.match(dlg, /t\("followups\.batch\.check\.markSystem"\)/);
+  // 分类时把用户系统消息库传进去
+  assert.match(dlg, /\{ systemTexts: learnedSystemTexts\(issueMarks\) \}/);
+  assert.match(dlg, /\[checkRows, sessions, liveStatus, issueMarks\]/);
 });

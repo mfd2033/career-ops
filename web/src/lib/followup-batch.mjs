@@ -262,10 +262,20 @@ export function isAlreadyRepliedStatus(status) {
  *
  * @param rows [{ num, platform, jobId, lastFollowupDate, status? }]  status 取当前跟进列表里的状态
  * @param sessions [{ platform, jobId, hrId?, hrName?, lastText?, lastDate?, lastFrom? }]
+ * @param options { systemTexts?: Iterable<string> }  用户手动标记积累的系统消息文案库（整句精确匹配）
  */
-export function classifyChatCheck(rows, sessions) {
+export function classifyChatCheck(rows, sessions, options) {
   const list = Array.isArray(rows) ? rows : [];
   const pool = Array.isArray(sessions) ? sessions : [];
+  // 用户系统消息库：检查时优先于内置规则，命中即按系统消息归「无新情况」
+  const learned = new Set();
+  const learnedSrc = options && options.systemTexts;
+  if (learnedSrc && typeof learnedSrc[Symbol.iterator] === "function") {
+    for (const raw of learnedSrc) {
+      const key = String(raw == null ? "" : raw).replace(/\s+/g, " ").trim();
+      if (key) learned.add(key);
+    }
+  }
   const byKey = new Map();
   for (const s of pool) {
     if (!s || typeof s !== "object") continue;
@@ -299,6 +309,8 @@ export function classifyChatCheck(rows, sessions) {
       hrId: session.hrId || "",
       hrKey: session.hrKey || "",
     };
+    const normalizedText = String(base.text || "").replace(/\s+/g, " ").trim();
+    if (normalizedText && learned.has(normalizedText)) return { ...base, kind: "none" };
     if (!date || !from) return { ...base, kind: "unknown" };
     // 平台系统提示/附件卡片/撤回提示（如「不支持此消息查看…」「你撤回了一条消息」）不分方向，
     // 都不是一句人发的跟进或回复，交给用户核对

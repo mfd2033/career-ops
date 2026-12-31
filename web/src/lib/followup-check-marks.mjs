@@ -1,19 +1,29 @@
 /**
- * 批量检查聊天记录里「不支持 / 失败」行的手动确认标记（未跟进 / 已回复）。
+ * 批量检查聊天记录里「不支持 / 失败」行的手动确认标记（未跟进 / 已回复），
+ * 以及「对方已回复」里被用户标成系统消息的文案（kind: "system"，reasonKey 存原文）。
  *
  * 语义：这些行自动核对不了，用户点开聊天看过再手动确认；确认结果要跨弹窗、跨刷新
  * 记住，下次检查同一职位（同一失败原因）不再重复报「检查失败」。
- * 标记只影响检查结果的显示（「未跟进」本来就不改任何数据），按 ADR-0010 同款放
+ * 「系统消息」标记同时是用户自己的识别词库：所有标成 system 的文案收集起来传给
+ * classifyChatCheck，以后任意职位遇到同一句文案直接归「无新情况」，不用改代码。
+ * 标记只影响检查结果的显示（「未跟进」「系统消息」都不改任何数据），按 ADR-0010 同款放
  * localStorage，不写 tracker / follow-ups。若之后核对出了明确结果（如对方回复、
  * 未记录的跟进），仍照常提示，不受标记影响。
  */
 export const ISSUE_MARKS_KEY = "career-ops:followup-check-issue-marks";
 
-const MARK_KINDS = new Set(["unfollowed", "replied"]);
+const MARK_KINDS = new Set(["unfollowed", "replied", "system"]);
+
+/** 系统消息文案归一：压空白、去首尾，用于库内精确比对（不做模糊匹配）。 */
+export function normalizeSystemText(text) {
+  return String(text == null ? "" : text)
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 /**
  * 解析已存标记（JSON 字符串或对象）：脏数据 / 非对象一律当空。
- * @returns {{ [num: number]: { kind: "unfollowed" | "replied", company: string, reasonKey: string } }}
+ * @returns {{ [num: number]: { kind: "unfollowed" | "replied" | "system", company: string, reasonKey: string } }}
  */
 export function parseIssueMarks(raw) {
   const out = {};
@@ -76,4 +86,19 @@ export function withIssueMark(marks, num, kind, company, reasonKey) {
  */
 export function isIssueMarked(mark, reasonKey) {
   return !!mark && mark.reasonKey === String(reasonKey ?? "");
+}
+
+/**
+ * 用户自己的系统消息库：把所有标成 system 的文案收成集合，交给 classifyChatCheck。
+ * 返回空集合时与内置规则完全一致。
+ */
+export function learnedSystemTexts(marks) {
+  const out = new Set();
+  const parsed = parseIssueMarks(marks);
+  for (const mark of Object.values(parsed)) {
+    if (mark.kind !== "system") continue;
+    const text = normalizeSystemText(mark.reasonKey);
+    if (text) out.add(text);
+  }
+  return out;
 }
