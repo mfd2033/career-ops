@@ -1,0 +1,105 @@
+// followup-chat-scan-pure 单测：BOSS 聊天记录扫描结果整理。
+//
+// 背景：聊天页左侧 DOM 只渲染首屏几十条会话，早就跟进过、后来没新消息的会话排在后面读不到，
+// 批量检查就会把「聊天里已经跟进过」的行当成「无新情况」。这里钉住：
+//   • chatStore 全量会话（friendInfos）优先，DOM 只兜底；
+//   • 发送方向取平台给的 lastIsSelf，不靠 DOM 样式猜；
+//   • 时间取 lastTS，缺失时才用 DOM 的时间文本兜底。
+//
+// Run:  node --test web/tests/lib/followup-chat-scan-pure.test.mjs
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const mod = (await import(pathToFileURL(join(ROOT, "extension", "followup-chat-scan-pure.js")).href)).default;
+const { buildBossSessions, isoDateFromTs } = mod;
+
+const ts = (y, m, d) => new Date(y, m - 1, d, 12, 0, 0).getTime();
+
+test("chatStore 全量会话全部输出，不被首屏 DOM 行数限制", () => {
+  const store = [
+    { jobId: "jobA", hrId: "hr1", hrName: "王女士", company: "甲公司", lastText: "您好，想跟进一下", lastTS: ts(2026, 12, 20), lastIsSelf: true },
+    { jobId: "jobB", hrId: "hr2", hrName: "李先生", company: "乙公司", lastText: "方便的话明天聊", lastTS: ts(2026, 12, 21), lastIsSelf: false },
+    { jobId: "jobC", hrId: "hr3", hrName: "赵女士", company: "丙公司", lastText: "你好", lastTS: ts(2026, 12, 22), lastIsSelf: true },
+  ];
+  // 首屏 DOM 只有一条（jobC）
+  const sessions = [
+    { platform: "boss", jobId: "jobC", hrId: "hr3", hrName: "赵女士", company: "丙公司", lastText: "你好", lastDate: "2026-12-22", dir: "me" },
+  ];
+  const out = buildBossSessions({ store, sessions });
+  assert.deepEqual(out.map((s) => s.jobId), ["jobA", "jobB", "jobC"]);
+  assert.deepEqual(out.map((s) => s.dir), ["me", "other", "me"]);
+  assert.deepEqual(out.map((s) => s.lastDate), ["2026-12-20", "2026-12-21", "2026-12-22"]);
+  assert.ok(out.every((s) => s.platform === "boss"));
+});
+
+test("发送方向以 lastIsSelf 为准；缺 lastIsSelf 时用同职位 DOM 行的方向兜底", () => {
+  const store = [
+    { jobId: "jobA", hrId: "hr1", hrName: "王女士", company: "甲公司", lastText: "你撤回了一条消息", lastTS: ts(2026, 12, 30), lastIsSelf: true },
+    { jobId: "jobB", hrId: "hr2", hrName: "李先生", company: "乙公司", lastText: "好的", lastTS: ts(2026, 12, 30), lastIsSelf: null },
+  ];
+  const sessions = [
+    // DOM 行没有 .message-status，按样式猜会是 other（就是之前把撤回消息误判成对方回复的原因）
+    { platform: "boss", jobId: "jobB", hrId: "hr2", hrName: "李先生", company: "乙公司", lastText: "好的", lastDate: "2026-12-30", dir: "other" },
+  ];
+  const out = buildBossSessions({ store, sessions });
+  assert.equal(out.find((s) => s.jobId === "jobA").dir, "me");
+  assert.equal(out.find((s) => s.jobId === "jobB").dir, "other");
+});
+
+test("同职位以 chatStore 为准（不被 DOM 的方向覆盖）；store 没有的会话由 DOM 补齐", () => {
+  const store = [
+    { jobId: "jobA", hrId: "hr1", hrName: "王女士", company: "甲公司", lastText: "您好，想跟进一下", lastTS: ts(2026, 12, 20), lastIsSelf: true },
+  ];
+  const sessions = [
+    { platform: "boss", jobId: "jobA", hrId: "hr1", hrName: "王女士", company: "甲公司", lastText: "您好，想跟进一下", lastDate: "2026-12-20", dir: "other" },
+    { platform: "boss", jobId: "jobD", hrId: "hr9", hrName: "孙女士", company: "丁公司", lastText: "在吗", lastDate: "2026-12-19", dir: "me" },
+  ];
+  const out = buildBossSessions({ store, sessions });
+  assert.deepEqual(out.map((s) => s.jobId), ["jobA", "jobD"]);
+  assert.equal(out[0].dir, "me");
+  assert.equal(out[1].dir, "me");
+  assert.equal(out[1].lastDate, "2026-12-19");
+});
+
+test("store 缺时间 / 缺文本时用同职位 DOM 行补齐；没职位编号的 store 条目不输出", () => {
+  const store = [
+    { jobId: "jobA", hrId: "hr1", hrName: "王女士", company: "甲公司", lastText: "", lastTS: 0, lastIsSelf: true },
+    { jobId: "", hrId: "hr2", hrName: "无职位", company: "乙公司", lastText: "你好", lastTS: ts(2026, 12, 1), lastIsSelf: true },
+  ];
+  const sessions = [
+    { platform: "boss", jobId: "jobA", hrId: "hr1", hrName: "王女士", company: "甲公司", lastText: "补上的文本", lastDate: "2026-12-18", dir: "me" },
+  ];
+  const out = buildBossSessions({ store, sessions });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].lastText, "补上的文本");
+  assert.equal(out[0].lastDate, "2026-12-18");
+  assert.equal(out[0].dir, "me");
+});
+
+test("空输入与非法时间戳不抛错、不瞎猜日期", () => {
+  assert.deepEqual(buildBossSessions(null), []);
+  assert.deepEqual(buildBossSessions({}), []);
+  assert.equal(isoDateFromTs(0), "");
+  assert.equal(isoDateFromTs("abc"), "");
+  assert.equal(isoDateFromTs(null), "");
+  const out = buildBossSessions({
+    store: [{ jobId: "jobA", lastText: "你好", lastTS: "bad", lastIsSelf: true }],
+  });
+  assert.equal(out[0].lastDate, "");
+  assert.equal(out[0].dir, "me");
+});
+
+test("接线守卫：background.js 加载纯逻辑模块，BOSS 扫描走 buildBossSessions", () => {
+  const bg = readFileSync(join(ROOT, "extension", "background.js"), "utf8");
+  assert.match(bg, /importScripts\("followup-chat-scan-pure\.js"\)/);
+  assert.match(bg, /CHAT_SCAN\.buildBossSessions\(res\)/);
+  // 纯逻辑模块随扩展一起打包：manifest 里的关键文件清单不依赖构建步骤，这里只确认文件存在且可挂载
+  const pure = readFileSync(join(ROOT, "extension", "followup-chat-scan-pure.js"), "utf8");
+  assert.match(pure, /__careerOpsFollowupChatScanPure/);
+});

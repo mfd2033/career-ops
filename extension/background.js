@@ -32,6 +32,9 @@ if (!EVENTS_BUS) throw new Error("[bg] events-bus-pure.js 未加载:扩展文件
 importScripts("eval-menu-pure.js");
 const EVAL_MENU = self.__careerOpsEvalMenuPure;
 if (!EVAL_MENU) throw new Error("[bg] eval-menu-pure.js 未加载:扩展文件不完整");
+importScripts("followup-chat-scan-pure.js");
+const CHAT_SCAN = self.__careerOpsFollowupChatScanPure;
+if (!CHAT_SCAN) throw new Error("[bg] followup-chat-scan-pure.js 未加载:扩展文件不完整");
 
 const PRIMARY_PORT = PROBE.PRIMARY_PORT;
 // 报告正文比版本探活大得多，也要等 Next 真的读完盘、渲染完响应，给 10s：超了就是
@@ -1775,7 +1778,8 @@ function requestLiepinJobPreview(tabId, oppositeImId) {
 
 // ---- 批量检查聊天记录 / 同一 HR 身份探测（followup-chat-check / followup-hr-probe） ----
 // 只读三站「消息列表」的会话摘要（不点进会话、不发任何消息）：
-//   BOSS  /web/geek/chat            .friend-content 行 + window.chatStore（encryptJobId / encryptBossId）
+//   BOSS  /web/geek/chat            window.chatStore.friendInfos 全量会话（encryptJobId / lastTS / lastIsSelf）；
+//                                   DOM .friend-content 行只兜底（首屏只渲染几十条，排在后面的老会话看不到）
 //   智联  i.zhaopin.com/im          .im-session-item 行 + Vue $props.session（jobNumber / staffName / id）
 //   猎聘  c.liepin.com 我的沟通抽屉  .im-ui-contact-list-item 行 + data-tlg-ext 的 to_imid，职位靠 job-preview 对
 // 会话摘要：{ platform, jobId, hrId, hrName, hrKey, company, lastText, lastDate(YYYY-MM-DD), lastFrom("me"|"hr"|"") }
@@ -1795,8 +1799,9 @@ const FOLLOWUP_SCAN_TABS = {
   },
 };
 // 系统卡片类预览（「附件简历已发送」之类）不是一句人发的话，分不清谁发的就留给用户核对
+// 「撤回了一条消息」也是系统提示（不是一句真话），谁撤的都不能当成跟进或回复
 const SCAN_SYSTEM_CARD_RE =
-  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|系统消息|\.pdf\b|\.docx?\b/i;
+  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|系统消息|撤回了一条消息|\.pdf\b|\.docx?\b/i;
 
 function scanSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1936,6 +1941,21 @@ function extScanBoss() {
       }
     }
     const list = entries.filter((e) => e && typeof e === "object");
+    // chatStore.friendInfos 是账号全部会话（DOM 只渲染首屏几十条）；lastIsSelf 是平台给的
+    // 发送方，lastTS 是最后一条消息时间。合并口径与兜底在 followup-chat-scan-pure.js 里做。
+    const storeRows = [];
+    for (const e of list) {
+      if (!e || typeof e !== "object" || !e.encryptJobId) continue;
+      storeRows.push({
+        jobId: String(e.encryptJobId),
+        hrId: String(e.encryptBossId || e.bossId || e.encryptUserId || ""),
+        hrName: norm(e.name),
+        company: norm(e.brandName),
+        lastText: norm(e.lastText),
+        lastTS: typeof e.lastTS === "number" ? e.lastTS : Number(e.lastTS) || 0,
+        lastIsSelf: typeof e.lastIsSelf === "boolean" ? e.lastIsSelf : null,
+      });
+    }
     const rows = Array.from(document.querySelectorAll(".friend-content"));
     const out = [];
     for (const row of rows) {
@@ -1981,7 +2001,7 @@ function extScanBoss() {
         dir: lastText ? (statusEl ? "me" : "other") : "",
       });
     }
-    return { ok: true, sessions: out, empty: rows.length === 0 };
+    return { ok: true, store: storeRows, sessions: out };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }
@@ -2282,8 +2302,11 @@ async function scanFollowupPlatforms(platforms, opts) {
         const tabId = await findOrOpenScanTab(key, created);
         report(key, "reading");
         let res;
-        if (key === "boss") res = await runScanScript(tabId, extScanBoss);
-        else if (key === "zhaopin") res = await runScanScript(tabId, extScanZhaopin);
+        if (key === "boss") {
+          res = await runScanScript(tabId, extScanBoss);
+          // 以 chatStore 全量会话为准，DOM 行只兜底；先整理再走下面的统一归一
+          if (res && res.ok === true) res = { ok: true, sessions: CHAT_SCAN.buildBossSessions(res) };
+        } else if (key === "zhaopin") res = await runScanScript(tabId, extScanZhaopin);
         else if (key === "liepin") {
           const opened = await ensureLiepinDrawerOpen(tabId);
           if (!opened) {
