@@ -1780,8 +1780,10 @@ function requestLiepinJobPreview(tabId, oppositeImId) {
 // 只读三站「消息列表」的会话摘要（不点进会话、不发任何消息）：
 //   BOSS  /web/geek/chat            window.chatStore.friendInfos 全量会话（encryptJobId / lastTS / lastIsSelf）；
 //                                   DOM .friend-content 行只兜底（首屏只渲染几十条，排在后面的老会话看不到）
-//   智联  i.zhaopin.com/im          .im-session-item 行 + Vue $props.session（jobNumber / staffName / id）
-//   猎聘  c.liepin.com 我的沟通抽屉  .im-ui-contact-list-item 行 + data-tlg-ext 的 to_imid，职位靠 job-preview 对
+//   智联  i.zhaopin.com/im          .im-session-item 行 + Vue $props.session（jobNumber / staffName / id）；
+//                                   列表一次只加载 20 条，扫描前先滚到底把全部会话加载出来
+//   猎聘  c.liepin.com 我的沟通抽屉  .im-ui-contact-list-item 行 + data-tlg-ext 的 to_imid，职位靠 job-preview 对；
+//                                   列表一次只加载 30 条，同样先滚到底加载全部会话
 // 会话摘要：{ platform, jobId, hrId, hrName, hrKey, company, lastText, lastDate(YYYY-MM-DD), lastFrom("me"|"hr"|"") }
 // 谁发的 / 是否晚于已记录跟进 的判定在 web 侧 followup-batch.mjs 的 classifyChatCheck（纯函数，单测覆盖）。
 const FOLLOWUP_SCAN_TABS = {
@@ -1857,6 +1859,58 @@ async function findOrOpenScanTab(key, created) {
 async function runScanScript(tabId, func) {
   const res = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func });
   return res && res[0] ? res[0].result : { ok: false, error: "no-result" };
+}
+
+// 智联 / 猎聘的消息列表是懒加载（首屏 20 / 30 条，滚到底才继续加载）。只读 DOM 现有行会漏掉
+// 排在后面的老会话，所以扫描前先把列表容器滚到底，直到条数连续 3 轮不再增加（最多 40 轮），
+// 再把滚动位置还原。只滚动、不点会话、不发消息。
+const SCAN_LOAD_ALL = {
+  zhaopin: { item: ".im-session-item", box: ".im-side-panel__list" },
+  liepin: { item: ".im-ui-contact-list-item", box: ".im-ui-contacts-wrap" },
+};
+async function loadAllScanRows(tabId, key) {
+  const cfg = SCAN_LOAD_ALL[key];
+  if (!cfg) return;
+  await chrome.scripting
+    .executeScript({
+      target: { tabId },
+      world: "MAIN",
+      args: [cfg.item, cfg.box],
+      func: async (itemSel, boxSel) => {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const count = () => document.querySelectorAll(itemSel).length;
+        const findBox = () => {
+          const direct = document.querySelector(boxSel);
+          if (direct && direct.scrollHeight > direct.clientHeight + 10) return direct;
+          return (
+            Array.from(document.querySelectorAll("*")).find(
+              (e) =>
+                e.scrollHeight > e.clientHeight + 20 &&
+                /(auto|scroll)/.test(getComputedStyle(e).overflowY) &&
+                e.querySelector(itemSel),
+            ) || null
+          );
+        };
+        const box = findBox();
+        if (!box) return;
+        const origTop = box.scrollTop;
+        let last = count();
+        let stable = 0;
+        for (let i = 0; i < 40 && stable < 3; i++) {
+          box.scrollTop = box.scrollHeight;
+          box.dispatchEvent(new Event("scroll", { bubbles: true }));
+          await sleep(900);
+          const n = count();
+          if (n === last) stable += 1;
+          else {
+            last = n;
+            stable = 0;
+          }
+        }
+        box.scrollTop = origTop;
+      },
+    })
+    .catch(() => null);
 }
 
 // ---- 三站 MAIN-world 提取器（executeScript 序列化执行：函数内不能引用外部变量） ----
@@ -2306,14 +2360,17 @@ async function scanFollowupPlatforms(platforms, opts) {
           res = await runScanScript(tabId, extScanBoss);
           // 以 chatStore 全量会话为准，DOM 行只兜底；先整理再走下面的统一归一
           if (res && res.ok === true) res = { ok: true, sessions: CHAT_SCAN.buildBossSessions(res) };
-        } else if (key === "zhaopin") res = await runScanScript(tabId, extScanZhaopin);
-        else if (key === "liepin") {
+        } else if (key === "zhaopin") {
+          await loadAllScanRows(tabId, "zhaopin");
+          res = await runScanScript(tabId, extScanZhaopin);
+        } else if (key === "liepin") {
           const opened = await ensureLiepinDrawerOpen(tabId);
           if (!opened) {
             platformErrors.liepin = "drawer-unavailable";
             report(key, "failed", { done: total });
             continue;
           }
+          await loadAllScanRows(tabId, "liepin");
           res = await runScanScript(tabId, extScanLiepin);
         } else continue;
         if (!res || res.ok !== true) {

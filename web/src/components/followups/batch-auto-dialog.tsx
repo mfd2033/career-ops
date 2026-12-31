@@ -30,7 +30,8 @@ import { useI18n } from "@/lib/i18n/context";
 //   3) 发送：先把其余行写成 Discarded，再按间隔逐条走既有 followup-send（一次一条），成功 / 不确定都回填记录，
 //      失败不重试，可暂停 / 停止。
 
-const PROBE_TIMEOUT_MS = 60_000;
+// 与检查聊天记录同一套扫描（智联 / 猎聘先加载全部会话，猎聘逐条 job-preview），给足 5 分钟
+const PROBE_TIMEOUT_MS = 300_000;
 const SEND_TIMEOUT_MS = 30_000;
 const SITE_IDS = new Set(AUTO_SEND_SITES.map((s) => s.id));
 

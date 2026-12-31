@@ -26,7 +26,8 @@ import { useI18n } from "@/lib/i18n/context";
 // 写：补录走 POST /api/followups/log（渠道 Platform，备注带「聊天记录补录」前缀），
 //     改状态走 POST /api/status（已回复，status-log 留痕）。不发送任何消息。
 
-const CHECK_TIMEOUT_MS = 120_000;
+// 智联 / 猎聘会把全部会话滚出来再逐条核对，猎聘每条要走一次 job-preview（串行），给足 5 分钟
+const CHECK_TIMEOUT_MS = 300_000;
 
 export type BatchCheckScope = { mode: "selected" | "all"; rows: CadenceEntry[] };
 

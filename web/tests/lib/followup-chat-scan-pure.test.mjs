@@ -103,3 +103,16 @@ test("接线守卫：background.js 加载纯逻辑模块，BOSS 扫描走 buildB
   const pure = readFileSync(join(ROOT, "extension", "followup-chat-scan-pure.js"), "utf8");
   assert.match(pure, /__careerOpsFollowupChatScanPure/);
 });
+
+test("接线守卫：智联 / 猎聘懒加载列表扫描前先滚到底加载全部会话，再执行提取", () => {
+  const bg = readFileSync(join(ROOT, "extension", "background.js"), "utf8");
+  assert.match(bg, /async function loadAllScanRows\(tabId, key\)/);
+  assert.match(bg, /zhaopin: \{ item: "\.im-session-item", box: "\.im-side-panel__list" \}/);
+  assert.match(bg, /liepin: \{ item: "\.im-ui-contact-list-item", box: "\.im-ui-contacts-wrap" \}/);
+  const zi = bg.indexOf('await loadAllScanRows(tabId, "zhaopin")');
+  const zr = bg.indexOf("res = await runScanScript(tabId, extScanZhaopin)");
+  const li = bg.indexOf('await loadAllScanRows(tabId, "liepin")');
+  const lr = bg.indexOf("res = await runScanScript(tabId, extScanLiepin)");
+  assert.ok(zi > 0 && zr > zi, "智联必须先 loadAllScanRows 再 extScanZhaopin");
+  assert.ok(li > 0 && lr > li, "猎聘必须先 loadAllScanRows 再 extScanLiepin");
+});
