@@ -196,6 +196,21 @@ export function buildBatchPlan(rows, opts = {}) {
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
+ * 平台/系统卡片类预览（不是对方发来的一句话），分不清谁发的就归「认不出」交给用户核对：
+ *   • 「不支持此消息查看，请登录"猎聘APP"查看消息内容！」这类要 App 才看得到的提示；
+ *   • 「对方已同意，您的附件简历已发送给对方」「已发送附件简历」「[优先沟通]」等系统通知/卡片；
+ *   • 附件文件名（xxx.pdf）。
+ * 这些绝不能被当成「对方已回复」。与 extension/background.js 的 SCAN_SYSTEM_CARD_RE 同口径，
+ * 扩展侧漏网的（例如新增提示语）这里再兜一层。
+ */
+export const SYSTEM_NOTICE_RE =
+  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|系统消息|\.pdf\b|\.docx?\b/i;
+
+export function isSystemNoticeText(text) {
+  return SYSTEM_NOTICE_RE.test(String(text == null ? "" : text));
+}
+
+/**
  * 把扩展扫回的会话列表（按平台 + 职位编号）对回待跟进行，得出每行结论：
  *   unrecorded — 最后一条是我方发的，且日期晚于已记录的最后跟进日（或从未记录）
  *   replied    — 最后一条是对方（HR）发的
@@ -243,7 +258,8 @@ export function classifyChatCheck(rows, sessions) {
       hrKey: session.hrKey || "",
     };
     if (!date || !from) return { ...base, kind: "unknown" };
-    if (from === "hr") return { ...base, kind: "replied" };
+    // 无「送达/已读」标记的不一定都是 HR 发的：平台系统提示（如猎聘「不支持此消息查看…」）也不是回复
+    if (from === "hr") return isSystemNoticeText(base.text) ? { ...base, kind: "unknown" } : { ...base, kind: "replied" };
     const lastFollowup = ISO_DATE.test(String(row.lastFollowupDate || "")) ? row.lastFollowupDate : null;
     if (lastFollowup && date <= lastFollowup) return { ...base, kind: "none" };
     return { ...base, kind: "unrecorded" };

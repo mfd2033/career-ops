@@ -718,7 +718,7 @@ export function FollowupsView() {
         <BatchAutoDialog entries={autoEntries} onClose={() => setAutoEntries(null)} onChanged={refetch} />
       )}
       {batchToast && (
-        <div className="fixed inset-x-0 bottom-6 z-40 flex justify-center px-4">
+        <div className="fixed inset-x-0 bottom-6 z-[60] flex justify-center px-4">
           <div
             role="status"
             className="inline-flex items-center rounded-full border border-border bg-surface px-4 py-2 text-sm shadow-lg"

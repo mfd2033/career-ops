@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Loader2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { ChatJumpButton } from "@/components/followups/chat-jump-button";
 import { PlatformTag } from "@/components/followups/platform-tag";
 import { extRequest } from "@/lib/ext-bridge";
 import { platformKeyFor } from "@/lib/followup-platform.mjs";
@@ -396,8 +397,9 @@ export function BatchCheckDialog({
                     <p className="text-[11px] leading-relaxed text-faint">{t("followups.batch.check.unrecordedHint")}</p>
                     <div className="mt-2 flex flex-col gap-2">
                       {buckets.unrec.map((x) => (
-                        <label key={x.entry.num} className="flex cursor-pointer gap-2.5 rounded-lg border border-border bg-surface p-2.5">
+                        <div key={x.entry.num} className="flex items-start gap-2.5 rounded-lg border border-border bg-surface p-2.5">
                           <input
+                            id={`batch-chk-unrec-${x.entry.num}`}
                             type="checkbox"
                             checked={selUnrec.has(x.entry.num)}
                             onChange={(e) => {
@@ -408,9 +410,9 @@ export function BatchCheckDialog({
                                 return next;
                               });
                             }}
-                            className="mt-0.5 size-3.5 shrink-0 accent-brand"
+                            className="mt-1 size-3.5 shrink-0 cursor-pointer accent-brand"
                           />
-                          <span className="min-w-0 flex-1">
+                          <label htmlFor={`batch-chk-unrec-${x.entry.num}`} className="min-w-0 flex-1 cursor-pointer">
                             <span className="flex flex-wrap items-center gap-1.5 text-sm">
                               <b>{x.entry.company}</b>
                               <span className="text-faint">
@@ -424,8 +426,9 @@ export function BatchCheckDialog({
                             <span className="mt-1.5 block rounded-lg bg-surface-hover px-2.5 py-1.5 text-xs leading-relaxed text-muted">
                               <span className="mr-1 text-[11px] text-faint">{t("followups.batch.check.excerptMe")}</span>「{x.text}」
                             </span>
-                          </span>
-                        </label>
+                          </label>
+                          <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
+                        </div>
                       ))}
                     </div>
                   </>
@@ -439,8 +442,9 @@ export function BatchCheckDialog({
                     <p className="text-[11px] leading-relaxed text-faint">{t("followups.batch.check.repliedHint")}</p>
                     <div className="mt-2 flex flex-col gap-2">
                       {buckets.replied.map((x) => (
-                        <label key={x.entry.num} className="flex cursor-pointer gap-2.5 rounded-lg border border-border bg-surface p-2.5">
+                        <div key={x.entry.num} className="flex items-start gap-2.5 rounded-lg border border-border bg-surface p-2.5">
                           <input
+                            id={`batch-chk-replied-${x.entry.num}`}
                             type="checkbox"
                             checked={selReplied.has(x.entry.num)}
                             onChange={(e) => {
@@ -451,9 +455,9 @@ export function BatchCheckDialog({
                                 return next;
                               });
                             }}
-                            className="mt-0.5 size-3.5 shrink-0 accent-brand"
+                            className="mt-1 size-3.5 shrink-0 cursor-pointer accent-brand"
                           />
-                          <span className="min-w-0 flex-1">
+                          <label htmlFor={`batch-chk-replied-${x.entry.num}`} className="min-w-0 flex-1 cursor-pointer">
                             <span className="flex flex-wrap items-center gap-1.5 text-sm">
                               <b>{x.entry.company}</b>
                               <span className="text-faint">
@@ -467,8 +471,9 @@ export function BatchCheckDialog({
                             <span className="mt-1.5 block rounded-lg bg-surface-hover px-2.5 py-1.5 text-xs leading-relaxed text-muted">
                               <span className="mr-1 text-[11px] text-faint">{t("followups.batch.check.excerptHr")}</span>「{x.text}」
                             </span>
-                          </span>
-                        </label>
+                          </label>
+                          <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
+                        </div>
                       ))}
                     </div>
                   </>
@@ -491,15 +496,18 @@ export function BatchCheckDialog({
                     </div>
                   )}
                   {buckets.issues.map((x) => (
-                    <div key={x.entry.num} className="rounded-lg border border-border bg-surface p-2.5 text-sm">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <b>{x.entry.company}</b>
-                        <span className="text-faint">
-                          {x.entry.role} · #{x.entry.num}
-                        </span>
-                        {platformBadge(x.platform)}
+                    <div key={x.entry.num} className="flex items-start justify-between gap-2 rounded-lg border border-border bg-surface p-2.5 text-sm">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <b>{x.entry.company}</b>
+                          <span className="text-faint">
+                            {x.entry.role} · #{x.entry.num}
+                          </span>
+                          {platformBadge(x.platform)}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-faint">{t(x.reasonKey)}</div>
                       </div>
-                      <div className="mt-0.5 text-[11px] text-faint">{t(x.reasonKey)}</div>
+                      <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
                     </div>
                   ))}
                   {excludedCount === 0 && buckets.issues.length === 0 && (

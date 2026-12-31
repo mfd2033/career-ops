@@ -12,6 +12,7 @@ import {
   buildSameHrDiscardNote,
   classifyChatCheck,
   groupByHr,
+  isSystemNoticeText,
   jobIdFromPostingUrl,
   normalizeBatchConfig,
   validateBatchConfig,
@@ -158,6 +159,41 @@ test("classifyChatCheck：未记录 / 已记录不再报 / 对方回复 / 认不
   assert.equal(out[0].text, "您好，想问下进度");
 });
 
+test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附件卡片归 unknown", () => {
+  const rows = [
+    { num: 1, platform: "liepin", jobId: "j1", lastFollowupDate: null },
+    { num: 2, platform: "boss", jobId: "j2", lastFollowupDate: null },
+    { num: 3, platform: "liepin", jobId: "j3", lastFollowupDate: null },
+    { num: 4, platform: "boss", jobId: "j4", lastFollowupDate: null },
+  ];
+  const sessions = [
+    {
+      platform: "liepin",
+      jobId: "j1",
+      hrName: "曲先生",
+      lastText: '不支持此消息查看，请登录"猎聘APP"查看消息内容！',
+      lastDate: "2026-12-28",
+      lastFrom: "hr",
+    },
+    { platform: "boss", jobId: "j2", hrName: "王女士", lastText: "对方已同意，您的附件简历已发送给对方", lastDate: "2026-12-28", lastFrom: "hr" },
+    { platform: "liepin", jobId: "j3", hrName: "李先生", lastText: "方便的话明天下午两点电话聊一下", lastDate: "2026-12-28", lastFrom: "hr" },
+    { platform: "boss", jobId: "j4", hrName: "张女士", lastText: "张三.pdf", lastDate: "2026-12-28", lastFrom: "hr" },
+  ];
+  const out = classifyChatCheck(rows, sessions);
+  assert.deepEqual(out.map((x) => [x.num, x.kind]), [
+    [1, "unknown"],
+    [2, "unknown"],
+    [3, "replied"],
+    [4, "unknown"],
+  ]);
+  assert.equal(isSystemNoticeText('不支持此消息查看，请登录"猎聘APP"查看消息内容！'), true);
+  assert.equal(isSystemNoticeText("对方已同意，您的附件简历已发送给对方"), true);
+  assert.equal(isSystemNoticeText("优先沟通"), true);
+  assert.equal(isSystemNoticeText("方便的话明天下午两点电话聊一下"), false);
+  assert.equal(isSystemNoticeText(""), false);
+  assert.equal(isSystemNoticeText(null), false);
+});
+
 test("聊天记录补录备注与同 HR 放弃备注带来源前缀", () => {
   assert.equal(buildBackfillNotes("你好  在吗"), "聊天记录补录：你好 在吗");
   assert.equal(buildBackfillNotes("  "), "聊天记录补录（核对聊天记录发现）");
@@ -192,6 +228,10 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   assert.match(dlg, /classifyChatCheck\(/);
   assert.match(dlg, /buildBackfillNotes\(/);
   assert.match(dlg, /CHAT_REPLIED_STATUS_NOTE/);
+  // 检查结果每条可跳转到对应聊天窗口核对（复用既有 ChatJumpButton）
+  assert.match(dlg, /import \{ ChatJumpButton \} from "@\/components\/followups\/chat-jump-button"/);
+  assert.match(dlg, /<ChatJumpButton entry=\{x\.entry\} variant="row" onNotify=\{onToast\} \/>/);
+  assert.equal((dlg.match(/<ChatJumpButton /g) || []).length, 3, "未记录 / 对方已回复 / 失败 三类条目都应有聊天跳转入口");
   // 弹窗不超过视口、滚动条隐藏
   assert.match(dlg, /max-h-\[calc\(100dvh-2rem\)\]/);
   assert.match(dlg, /hide-scrollbar/);

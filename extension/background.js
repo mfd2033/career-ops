@@ -1788,7 +1788,7 @@ const FOLLOWUP_SCAN_TABS = {
 };
 // 系统卡片类预览（「附件简历已发送」之类）不是一句人发的话，分不清谁发的就留给用户核对
 const SCAN_SYSTEM_CARD_RE =
-  /已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|\.pdf\b|\.docx?\b/i;
+  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|系统消息|\.pdf\b|\.docx?\b/i;
 
 function scanSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));

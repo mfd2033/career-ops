@@ -27,10 +27,13 @@ const TOAST_MS = 4000;
 export function ChatJumpButton({
   entry,
   variant = "icon",
+  onNotify,
 }: {
   entry: CadenceEntry;
   /** icon = 首页待跟进卡片；row = 跟进页表格行内操作 */
   variant?: "icon" | "row";
+  /** 有它时把提示交给调用方显示（弹窗里自身 z-index 在遮罩下面，看不见） */
+  onNotify?: (text: string) => void;
 }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -47,7 +50,13 @@ export function ChatJumpButton({
   const site = chatJumpForUrl(entry.postingUrl);
   if (!site) return null;
 
-  const showToast = (text: string) => setToast((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }));
+  const showToast = (text: string) => {
+    if (onNotify) {
+      onNotify(text);
+      return;
+    }
+    setToast((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }));
+  };
 
   const open = async () => {
     const url = entry.postingUrl;
