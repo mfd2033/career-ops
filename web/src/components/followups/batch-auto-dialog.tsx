@@ -548,8 +548,9 @@ export function BatchAutoDialog({
     }
   };
 
-  /** 认不出 HR 的跳过原因：探测整体失败 / 该行所在平台没扫到 / 扫到了但确实没有聊天会话，三种文案分开。 */
-  const unknownHrSkipText = (row: UiRow) => {
+  /** 同公司重复被跳过的原因：探测整体失败 / 该行所在平台没扫到 / 正常情况说明同公司哪条会发。 */
+  const unknownHrSkipText = (s: PlanSkip) => {
+    const row = s.row;
     if (probeDiag.failed) {
       return t("followups.batch.auto.skip.sameCompanyProbeTimeout");
     }
@@ -558,7 +559,11 @@ export function BatchAutoDialog({
         platform: platformLabelFor(row.platform, row.platform),
       });
     }
-    return t("followups.batch.auto.skip.sameCompanyUnknownHr");
+    const company = String(row.company || "").trim();
+    const keeper = company ? plan.sendable.find((r) => String(r.company || "").trim() === company) : null;
+    return keeper
+      ? t("followups.batch.auto.skip.sameCompanyKept", { num: keeper.num })
+      : t("followups.batch.auto.skip.sameCompanyUnknownHr");
   };
 
   const skipReasonText = (s: PlanSkip) => {
@@ -568,7 +573,7 @@ export function BatchAutoDialog({
       case "hr-kept-other":
         return t("followups.batch.auto.skip.hrKeptOther");
       case "same-company-unknown-hr":
-        return unknownHrSkipText(s.row);
+        return unknownHrSkipText(s);
       case "hr-rejected":
         return t("followups.batch.auto.skip.hrRejected");
       case "job-offline":

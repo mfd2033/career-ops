@@ -1113,14 +1113,16 @@ test("批量自动跟进预演：探测失败/某站没扫到才提示原因并�
   assert.match(dlg, /onClick=\{\(\) => void retryProbe\(\)\}/);
   assert.match(dlg, /followups\.batch\.auto\.probeRetry/);
   assert.match(dlg, /followups\.batch\.auto\.probeRetrying/);
-  // 认不出 HR 的跳过原因分三种：探测整体失败 / 该平台没扫到 / 没有聊天会话
-  assert.match(dlg, /const unknownHrSkipText = \(row: UiRow\) => \{/);
+  // 同公司重复被跳过的原因分三种：探测整体失败 / 该平台没扫到 / 正常情况说明同公司哪条会发（不说「没有聊天会话」）
+  assert.match(dlg, /const unknownHrSkipText = \(s: PlanSkip\) => \{/);
   assert.match(dlg, /sameCompanyProbeTimeout/);
   assert.match(dlg, /sameCompanyProbeFailed/);
-  assert.match(dlg, /sameCompanyUnknownHr/);
+  assert.match(dlg, /sameCompanyKept/);
+  assert.match(dlg, /const keeper = company \? plan\.sendable\.find/);
 
   const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
-  assert.ok(cluster.includes("没有聊天会话 · 先按同公司只发一条"), "旧文案要改成明确说没聊天会话");
+  assert.ok(cluster.includes("同公司已有 #{num} 会发，先只发一条"), "缺同公司保留行的跳过文案");
+  assert.ok(!cluster.includes("没有聊天会话"), "同公司重复的跳过原因不再写「没有聊天会话」");
   assert.ok(cluster.includes("身份没取到（{platform}没扫到）· 先按同公司只发一条"), "缺平台没扫到的跳过文案");
   assert.ok(cluster.includes("身份没取到（探测超时）· 先按同公司只发一条"), "缺探测超时的跳过文案");
   assert.ok(cluster.includes("重新识别"), "缺重新识别按钮文案");
