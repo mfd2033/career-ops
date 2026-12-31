@@ -1,6 +1,7 @@
 name: Actions 失败邮件通知
 
 # 任意被监控的 workflow 运行失败/超时后，通过 QQ 邮箱 SMTP 发送提醒邮件。
+# 其中「CI 失败自动修复（opencode）」成功时也会发一封「自动修复成功」邮件，方便确认修复结果。
 # 邮箱地址与授权码只存放在仓库 Secrets，禁止写进仓库文件：
 #   MAIL_USERNAME    发件 QQ 邮箱
 #   MAIL_AUTH_CODE   QQ 邮箱 SMTP 授权码
@@ -42,7 +43,9 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'failure' ||
       github.event.workflow_run.conclusion == 'timed_out' ||
-      github.event.workflow_run.conclusion == 'startup_failure'
+      github.event.workflow_run.conclusion == 'startup_failure' ||
+      (github.event.workflow_run.name == 'CI 失败自动修复（opencode）' &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -54,13 +57,17 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          # 详情接口失败不影响发信，正文会退回成查看运行链接。
-          FAILED_JOBS="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --json jobs \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.name)（\(.conclusion)）"' \
-            2>/dev/null || true)"
-          if [ -z "$FAILED_JOBS" ]; then
-            FAILED_JOBS="（未取到任务明细，请查看运行链接）"
+          if [ "${{ github.event.workflow_run.conclusion }}" = "success" ]; then
+            FAILED_JOBS="无（自动修复成功）"
+          else
+            # 详情接口失败不影响发信，正文会退回成查看运行链接。
+            FAILED_JOBS="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --json jobs \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.name)（\(.conclusion)）"' \
+              2>/dev/null || true)"
+            if [ -z "$FAILED_JOBS" ]; then
+              FAILED_JOBS="（未取到任务明细，请查看运行链接）"
+            fi
           fi
           {
             echo "failed_jobs<<EOF"
@@ -74,6 +81,7 @@ jobs:
           MAIL_AUTH_CODE: ${{ secrets.MAIL_AUTH_CODE }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           REPO: ${{ github.repository }}
+          AUTOFIX_SUCCESS: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI 失败自动修复（opencode）' && github.event.workflow_run.conclusion == 'success' }}
           WORKFLOW_NAME: ${{ github.event_name == 'workflow_dispatch' && '手动配置测试' || github.event.workflow_run.name }}
           RUN_NUMBER: ${{ github.event.workflow_run.run_number || github.run_number }}
           RUN_CONCLUSION: ${{ github.event_name == 'workflow_dispatch' && 'failure（手动测试）' || github.event.workflow_run.conclusion }}
@@ -108,19 +116,27 @@ jobs:
           commit_message = (os.environ.get("HEAD_MESSAGE") or "").strip().splitlines()
           conclusion = os.environ.get("RUN_CONCLUSION") or ""
           failed_jobs = (os.environ.get("FAILED_JOBS") or "").strip() or "（未知）"
+          autofix_success = os.environ.get("AUTOFIX_SUCCESS") == "true"
 
-          subject = f"GitHub Actions 失败：{workflow_name}（{branch}）"
+          if autofix_success:
+              subject = f"GitHub Actions 自动修复成功：{workflow_name}（{branch}）"
+              result_text = "success（自动修复通过验收，已提交修复并派发 CI 复验）"
+              jobs_title = "修复结果："
+          else:
+              subject = f"GitHub Actions 失败：{workflow_name}（{branch}）"
+              result_text = conclusion
+              jobs_title = "失败任务："
           lines = [
               f"仓库：{os.environ.get('REPO', '')}",
               f"工作流：{workflow_name}",
-              f"结果：{conclusion}",
+              f"结果：{result_text}",
               f"分支：{branch}",
               f"提交：{commit_sha} {commit_message[0] if commit_message else ''}".rstrip(),
               f"触发方式：{os.environ.get('EVENT_NAME', '')}",
               f"触发人：{os.environ.get('ACTOR_LOGIN', '')}",
               f"运行编号：#{os.environ.get('RUN_NUMBER', '')}",
               "",
-              "失败任务：",
+              jobs_title,
               failed_jobs,
               "",
               f"查看详情：{os.environ.get('RUN_URL', '')}",
@@ -136,5 +152,5 @@ jobs:
           with smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=30) as smtp:
               smtp.login(username, auth_code)
               smtp.send_message(message)
-          print("失败通知邮件已发送")
+          print("通知邮件已发送")
           PY

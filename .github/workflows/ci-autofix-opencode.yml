@@ -8,7 +8,7 @@
 #
 # 防死循环：修复提交正文带 `Autofix-Engine: opencode`，gate 见到就不再自动修。
 # 配额/基础设施类失败（改代码修不了）直接跳过。
-# 本 workflow 自身失败（所有模型没修好、或放弃推送）会由 notify-failure-email.yml 发邮件提醒（已登记在它的名单里）。
+# 本 workflow 运行结束都会由 notify-failure-email.yml 发邮件提醒：成功发「自动修复成功」，失败（所有模型没修好或放弃推送）发失败邮件。
 name: CI 失败自动修复（opencode）
 
 on:
