@@ -276,15 +276,21 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   assert.match(dlg, /hide-scrollbar/);
 });
 
-test("已放弃的行不再出现在检查结果里：弹窗按最新跟进列表过滤名单，跟进页跟着数据变更重取", () => {
+test("已放弃 / 跳过的行不再出现在检查结果里：弹窗按最新跟进列表过滤名单，写回前再核对一次", () => {
   const dlg = webSrc("components/followups/batch-check-dialog.tsx");
   // 打开时和扫完时各重取一次当前跟进列表，scope 里的旧快照按 liveNums 过滤
   assert.match(dlg, /import \{[\s\S]*?keepStillTracked,[\s\S]*?\} from "@\/lib\/followup-batch\.mjs"/);
-  assert.match(dlg, /const loadLiveNums = useCallback\(async \(\) => \{/);
+  assert.match(dlg, /const loadLiveNums = useCallback\(async \(\): Promise<Set<number> \| null> => \{/);
   assert.match(dlg, /fetch\("\/api\/followups\?full=1"\)/);
   assert.match(dlg, /const activeRows = useMemo\(\(\) => keepStillTracked\(scope\.rows, liveNums\), \[scope\.rows, liveNums\]\)/);
-  assert.equal((dlg.match(/void loadLiveNums\(\);/g) || []).length, 2, "打开时与出结果前都应重取最新名单");
-  // 跟进页订阅全局数据变更事件并重取，别处改了状态列表也跟着更新
+  // 弹窗开着期间别处改了状态（如改成跳过）：订阅数据变更事件重取名单，行随名单消失
+  assert.match(dlg, /window\.addEventListener\("co-data-changed", onDataChanged\)/);
+  assert.match(dlg, /window\.removeEventListener\("co-data-changed", onDataChanged\)/);
+  // 补录 / 改为已回复 / 标记已回复三个写入口都先重取最新名单，只动仍在跟进列表里的行
+  assert.equal((dlg.match(/const live = await loadLiveNums\(\);/g) || []).length, 3, "三个写回入口都要先核对最新名单");
+  assert.match(dlg, /const targets = live \? picked\.filter\(\(x\) => live\.has\(x\.entry\.num\)\) : picked;/);
+  assert.match(dlg, /if \(live && !live\.has\(num\)\) return;/);
+  // 跟进页也订阅全局数据变更事件并重取，别处改了状态列表跟着更新
   const view = webSrc("components/followups/followups-view.tsx");
   assert.match(view, /window\.addEventListener\("co-data-changed", onDataChanged\)/);
   assert.match(view, /window\.removeEventListener\("co-data-changed", onDataChanged\)/);

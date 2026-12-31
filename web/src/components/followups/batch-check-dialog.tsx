@@ -91,20 +91,41 @@ export function BatchCheckDialog({
   const stoppedRef = useRef(false);
 
   // 弹窗拿到的 scope 行可能只是页面早先加载的旧快照（状态在另一个标签页 / 扩展 / 职位库
-  // 改成了已放弃、已拒绝，页面还没重取）。打开时和扫完时各重取一次当前跟进列表，
-  // 已不在列表里的行不进检查结果，免得又被当成「对方已回复」报一遍。
+  // 改成了已放弃、已拒绝、跳过，页面还没重取）。打开时、扫完时、弹窗开着期间收到数据
+  // 变更通知时都重取当前跟进列表；已不在列表里的行不进检查结果，也不拿它写回状态。
   const [liveNums, setLiveNums] = useState<Set<number> | null>(null);
-  const loadLiveNums = useCallback(async () => {
+  const loadLiveNums = useCallback(async (): Promise<Set<number> | null> => {
     try {
       const res = await fetch("/api/followups?full=1");
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const data = (await res.json()) as { available?: boolean; entries?: { num?: number }[] };
-      if (!data?.available || !Array.isArray(data.entries)) return;
-      setLiveNums(new Set(data.entries.map((e) => e.num).filter((n): n is number => typeof n === "number")));
+      if (!data?.available || !Array.isArray(data.entries)) return null;
+      const nums = new Set(data.entries.map((e) => e.num).filter((n): n is number => typeof n === "number"));
+      setLiveNums(nums);
+      return nums;
     } catch {
       // 取不到最新列表就按传入名单继续检查，不拦
+      return null;
     }
   }, []);
+
+  // 弹窗开着期间，行在别处被改成跳过 / 已放弃等终态：数据变更桥广播 co-data-changed，
+  // 这里跟着重取，行立刻从检查结果里消失，不会留着再被「改为已回复」拉回跟进中
+  useEffect(() => {
+    let timer: number | null = null;
+    const onDataChanged = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void loadLiveNums();
+      }, 300);
+    };
+    window.addEventListener("co-data-changed", onDataChanged);
+    return () => {
+      window.removeEventListener("co-data-changed", onDataChanged);
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [loadLiveNums]);
 
   const activeRows = useMemo(() => keepStillTracked(scope.rows, liveNums), [scope.rows, liveNums]);
   const checkRows = useMemo<CheckRow[]>(
@@ -305,9 +326,12 @@ export function BatchCheckDialog({
     if (!picked.length || applying) return;
     setApplying(true);
     setApplyError(null);
+    // 写回前再对一次最新名单：弹窗开着期间在别处改成跳过 / 已放弃的行不再补录，随名单一起消失
+    const live = await loadLiveNums();
+    const targets = live ? picked.filter((x) => live.has(x.entry.num)) : picked;
     const doneNums: number[] = [];
     let failed = false;
-    for (const item of picked) {
+    for (const item of targets) {
       try {
         const res = await fetch("/api/followups/log", {
           method: "POST",
@@ -338,9 +362,13 @@ export function BatchCheckDialog({
     if (!picked.length || applying) return;
     setApplying(true);
     setApplyError(null);
+    // 写回前再对一次最新名单：弹窗开着期间在别处改成跳过 / 已放弃的行不写「已回复」，
+    // 否则会把终态又拉回跟进中
+    const live = await loadLiveNums();
+    const targets = live ? picked.filter((x) => live.has(x.entry.num)) : picked;
     const doneNums: number[] = [];
     let failed = false;
-    for (const item of picked) {
+    for (const item of targets) {
       try {
         const res = await fetch("/api/status", {
           method: "POST",
@@ -377,6 +405,9 @@ export function BatchCheckDialog({
     }
     setIssueBusy(num);
     try {
+      // 已是跳过 / 已放弃等终态的行不再写回已回复（它已随最新名单从结果里消失）
+      const live = await loadLiveNums();
+      if (live && !live.has(num)) return;
       const res = await fetch("/api/status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
