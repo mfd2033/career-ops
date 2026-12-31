@@ -9,18 +9,20 @@
 // 第三列是「投递时机」平台 id（ADR-0085）：Boss直聘 / 猎聘 / 智联 / 前程无忧
 // 有各自的时段矩阵，其余来源（拉勾、ATS、公司官网）为 null——报告详情页据此判断
 // 该不该给这条建议，而不是拿别家的口径套在未知来源上。
+// 第四列是稳定平台标识：跟进页按平台筛选 chip / URL 参数用，所有已知来源都有一枚，
+// 不受第三列「有无时段矩阵」影响。
 
-/** 已知平台域名后缀 → [展示标签, 投递时机平台 id（无矩阵为 null）]。按特异性降序、无交叉重叠。 */
+/** 已知平台域名后缀 → [展示标签, 投递时机平台 id（无矩阵为 null）, 平台标识]。按特异性降序、无交叉重叠。 */
 const HOST_LABELS = [
-  ["zhipin.com", "BOSS直聘", "boss"],
-  ["liepin.com", "猎聘", "liepin"],
-  ["zhaopin.com", "智联招聘", "zhaopin"],
-  ["51job.com", "前程无忧", "51job"],
-  ["lagou.com", "拉勾", null],
-  ["greenhouse.io", "Greenhouse", null],
-  ["lever.co", "Lever", null],
-  ["ashbyhq.com", "Ashby", null],
-  ["myworkdayjobs.com", "Workday", null],
+  ["zhipin.com", "BOSS直聘", "boss", "boss"],
+  ["liepin.com", "猎聘", "liepin", "liepin"],
+  ["zhaopin.com", "智联招聘", "zhaopin", "zhaopin"],
+  ["51job.com", "前程无忧", "51job", "51job"],
+  ["lagou.com", "拉勾", null, "lagou"],
+  ["greenhouse.io", "Greenhouse", null, "greenhouse"],
+  ["lever.co", "Lever", null, "lever"],
+  ["ashbyhq.com", "Ashby", null, "ashby"],
+  ["myworkdayjobs.com", "Workday", null, "workday"],
 ];
 
 /**
@@ -30,7 +32,7 @@ const HOST_LABELS = [
  * （如 "notzhipin.com" 不应命中 "zhipin.com"）。
  *
  * @param {string | null | undefined} url 职位原始 URL
- * @returns {[string, string, string | null] | null} 命中的记录；非法/空/未知域名 → null
+ * @returns {[string, string, string | null, string] | null} 命中的记录；非法/空/未知域名 → null
  */
 function knownHost(url) {
   if (!url || typeof url !== "string") return null;
@@ -78,4 +80,30 @@ export function sourceLabel(url) {
 export function sourcePlatform(url) {
   const entry = knownHost(url);
   return entry && entry[2] ? entry[2] : null;
+}
+
+/**
+ * 将职位 URL 解析为稳定的平台标识（不区分该平台有没有投递时段矩阵）。
+ *
+ * - 已知平台：boss / liepin / zhaopin / 51job / lagou / greenhouse / lever / ashby / workday
+ * - 非法、空或未知域名 → null（调用方按「其他」归组）
+ *
+ * @param {string | null | undefined} url 职位原始 URL
+ * @returns {string | null}
+ */
+export function sourceKey(url) {
+  const entry = knownHost(url);
+  return entry ? entry[3] : null;
+}
+
+/**
+ * 平台标识 → 展示标签（如 "boss" → "BOSS直聘"）；未知标识返回 null。
+ * 与 sourceLabel(url) 共用 HOST_LABELS 这一份映射，避免两边标签漂移。
+ *
+ * @param {string} key sourceKey() 返回的平台标识
+ * @returns {string | null}
+ */
+export function sourceLabelForKey(key) {
+  const entry = HOST_LABELS.find((row) => row[3] === key);
+  return entry ? entry[1] : null;
 }

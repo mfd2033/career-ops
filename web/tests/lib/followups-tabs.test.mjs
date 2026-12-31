@@ -31,8 +31,11 @@ test("今日跟进口径 = 引擎的 overdue + urgent（不另造字段）", () 
   assert.match(view, /tabKey === "TODAY"\s*\?\s*entries\.filter\(isDueToday\)\.length/);
 });
 
-test("默认视图仍显示「最急的」提示条（只在今日跟进/全部且无搜索时）", () => {
-  assert.match(view, /const showNarrative = \(tab === "TODAY" \|\| tab === "ALL"\) && q\.trim\(\)\.length === 0;/);
+test("默认视图仍显示「最急的」提示条（只在今日跟进/全部、无搜索且未选平台时）", () => {
+  assert.match(
+    view,
+    /const showNarrative =\s*\(tab === "TODAY" \|\| tab === "ALL"\) && q\.trim\(\)\.length === 0 && platform === ALL_PLATFORMS;/,
+  );
   assert.match(view, /\{meta && showNarrative && <NarrativeCard meta=\{meta\} entries=\{entries\} \/>\}/);
 });
 

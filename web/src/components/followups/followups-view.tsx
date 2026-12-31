@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Ban, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, Search, Trash2, Zap } from "lucide-react";
@@ -16,6 +16,14 @@ import { FollowupTimingBadge } from "@/components/followups/followup-timing-badg
 import { scoreTone } from "@/lib/format";
 import { channelLabel } from "@/lib/followup-channel.mjs";
 import { isAutoFollowupExcluded } from "@/lib/followup-auto.mjs";
+import {
+  ALL_PLATFORMS,
+  matchesPlatform,
+  platformKeyFor,
+  platformLabelFor,
+  presentPlatforms,
+  resolvePlatformFilter,
+} from "@/lib/followup-platform.mjs";
 import { matchesReportNo } from "@/lib/report-no-search.mjs";
 import { statusI18nKey } from "@/lib/followups";
 import { describeStatusWriteError, offlineStatusWriteError } from "@/lib/status-write-error.mjs";
@@ -45,6 +53,31 @@ const LEGACY_TAB_ALIASES: Record<string, string> = { OVERDUE: "TODAY", URGENT: "
 function isDueToday(e: CadenceEntry): boolean {
   return e.urgency === "overdue" || e.urgency === "urgent";
 }
+
+/** 该行是否落在指定紧急度 tab；平台 chip 的计数按当前 tab 口径算，与 tab 行同源。 */
+function isInTab(e: CadenceEntry, tabKey: string): boolean {
+  if (tabKey === "TODAY") return isDueToday(e);
+  if (tabKey === "FREEZE") return !!e.freezeSuggested;
+  if (tabKey === "ALL") return true;
+  return e.urgency === tabKey.toLowerCase();
+}
+
+/** 平台筛选 chip：选中态沿用 tabs 的品牌柔底 + brand-text（小字不用 raw brand），
+ *  控件保持圆角矩形——全圆胶囊只留给首页主行动按钮与快速评估输入条。 */
+function platformChipClass(active: boolean): string {
+  return cn(
+    "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40",
+    active
+      ? "border-brand/40 bg-brand-soft font-semibold text-brand-text"
+      : "border-border bg-surface text-muted hover:bg-surface-hover hover:text-foreground",
+  );
+}
+
+function platformChipCountClass(active: boolean): string {
+  return cn("font-medium tabular-nums", active ? "text-brand-text opacity-80" : "text-faint");
+}
+
+const NO_ENTRIES: CadenceEntry[] = [];
 
 const COLUMNS = [
   { key: "company" },
@@ -173,7 +206,25 @@ export function FollowupsView() {
   );
 
   // 冻结判定字段由引擎单点输出（ADR-0079 决策 1），前端只消费不复算。
-  const entries = data?.available ? data.entries : [];
+  const allEntries = data?.available ? data.entries : NO_ENTRIES;
+  // 招聘平台筛选（URL ?platform=boss|liepin|…；无参数 = 全部平台）。平台取自每行
+  // 报告头装配的 postingUrl，与「跟进时机」列同一口径；无效/已消失的平台回落到全部。
+  const platform = resolvePlatformFilter(params.get("platform"), allEntries);
+  const entries = useMemo(() => allEntries.filter((e) => matchesPlatform(e, platform)), [allEntries, platform]);
+  const presentPlatformList = useMemo(() => presentPlatforms(allEntries), [allEntries]);
+  // 平台 chip 的数字按当前 tab 口径算（切平台不改它们，切 tab 才变），与 tab 数字
+  // 按当前平台口径算互为镜像，两边都能和表格实际行数对上。
+  const platformChips = useMemo(() => {
+    const inTab = allEntries.filter((e) => isInTab(e, tab));
+    return {
+      all: inTab.length,
+      items: presentPlatformList.map((key) => ({
+        key,
+        label: platformLabelFor(key, t("followups.platform.other")),
+        count: inTab.filter((e) => platformKeyFor(e.postingUrl) === key).length,
+      })),
+    };
+  }, [allEntries, presentPlatformList, tab, t]);
   const meta = data?.available ? data.metadata : null;
   const freezeThreshold = data?.cadenceConfig?.freeze_threshold_days ?? FREEZE_THRESHOLD_FALLBACK;
 
@@ -192,9 +243,11 @@ export function FollowupsView() {
     return () => clearTimeout(timer);
   }, [freezeToast]);
 
-  const filtering = tab !== "ALL" || q.trim().length > 0;
-  // 「一句话先说最急的」只在默认视图或全部里显示；被 tab/搜索收窄后隐藏。
-  const showNarrative = (tab === "TODAY" || tab === "ALL") && q.trim().length === 0;
+  const filtering = tab !== "ALL" || q.trim().length > 0 || platform !== ALL_PLATFORMS;
+  // 「一句话先说最急的」只在默认视图或全部里显示；被 tab/搜索/平台收窄后隐藏
+  // （提示条按全量 meta 算，选了平台还显示会提到别的平台）。
+  const showNarrative =
+    (tab === "TODAY" || tab === "ALL") && q.trim().length === 0 && platform === ALL_PLATFORMS;
   const filtered = useMemo(() => {
     let rows = entries;
     if (tab === "TODAY") rows = rows.filter(isDueToday);
@@ -390,13 +443,60 @@ export function FollowupsView() {
         })}
       </div>
 
+      {/* 招聘平台筛选：与 tab、搜索框 AND 叠加；只列当前数据里实际出现的平台。 */}
+      {allEntries.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={t("followups.platformAria")}>
+          <span className="mr-0.5 text-xs text-faint">{t("followups.platformLabel")}</span>
+          <button
+            type="button"
+            aria-pressed={platform === ALL_PLATFORMS}
+            onClick={() => setParams({ platform: null })}
+            className={platformChipClass(platform === ALL_PLATFORMS)}
+          >
+            {t("followups.platform.all")}
+            <span className={platformChipCountClass(platform === ALL_PLATFORMS)}>{platformChips.all}</span>
+          </button>
+          {platformChips.items.map((p) => {
+            const active = platform === p.key;
+            return (
+              <button
+                key={p.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setParams({ platform: p.key })}
+                className={platformChipClass(active)}
+              >
+                {p.label}
+                <span className={platformChipCountClass(active)}>{p.count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {actionError && <p className="mt-3 text-xs text-red-500">{actionError}</p>}
 
       {!data ? null : !data.available ? (
         <EmptyPanel title={t("followups.unavailable")} body={t("followups.emptyCadenceBody")} />
       ) : filtered.length === 0 ? (
         filtering ? (
-          <EmptyPanel title={t("followups.emptyNoMatches")} body={t("followups.emptyNoMatchesBody")} />
+          platform !== ALL_PLATFORMS && q.trim().length === 0 ? (
+            <EmptyPanel
+              title={t("followups.emptyNoMatches")}
+              body={t("followups.emptyPlatformBody")}
+              action={
+                <button
+                  type="button"
+                  onClick={() => setParams({ platform: null })}
+                  className="mt-3.5 cursor-pointer rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-surface-hover"
+                >
+                  {t("followups.clearPlatform")}
+                </button>
+              }
+            />
+          ) : (
+            <EmptyPanel title={t("followups.emptyNoMatches")} body={t("followups.emptyNoMatchesBody")} />
+          )
         ) : (
           <EmptyPanel title={t("followups.emptyNothing")} body={t("followups.emptyNothingBody")} />
         )
@@ -816,11 +916,12 @@ function HistoryPanel({ entry: e, onRemove }: { entry: CadenceEntry; onRemove: (
   );
 }
 
-function EmptyPanel({ title, body }: { title: string; body: string }) {
+function EmptyPanel({ title, body, action }: { title: string; body: string; action?: ReactNode }) {
   return (
     <div className="mt-4 rounded-2xl border border-dashed border-border bg-surface/30 px-6 py-12 text-center">
       <p className="font-display text-lg">{title}</p>
       <p className="mx-auto mt-1 max-w-md text-sm text-muted">{body}</p>
+      {action}
     </div>
   );
 }
