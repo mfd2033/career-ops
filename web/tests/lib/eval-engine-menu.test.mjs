@@ -300,8 +300,6 @@ test("菜单文案中英成对", () => {
   const keys = [
     "jobs.evalMenuAria",
     "jobs.evalMenuTitle",
-    "jobs.evalMenuSubPrefix",
-    "jobs.evalMenuSubFallback",
     "jobs.evalMenuToggle",
     "jobs.evalMenuLoading",
     "jobs.evalMenuError",
@@ -315,20 +313,15 @@ test("菜单文案中英成对", () => {
     "jobs.evalMenuKeepModelAuto",
     "jobs.evalMenuDefaultModel",
     "jobs.evalMenuUnusableHint",
-    "jobs.evalMenuNote",
     "jobs.evalMenuManage",
     "jobs.evalMenuGoConfig",
-    "jobs.evalMenuPickHint",
     "jobs.evalMenuNoCurrent",
     "jobs.evalMenuBatchAria",
     "jobs.evalMenuBatchRetryAria",
     "jobs.evalMenuBatchTitle",
     "jobs.evalMenuBatchRetryTitle",
     "jobs.evalMenuBatchSub",
-    "jobs.evalMenuBatchSubStrong",
-    "jobs.evalMenuBatchNote",
     "jobs.evalMenuModelLabel",
-    "jobs.evalMenuBatchDefaultNote",
     "jobs.evalMenuDefaultOpt",
     "jobs.evalMenuAutoModel",
     "jobs.evalMenuNoModels",
@@ -337,18 +330,12 @@ test("菜单文案中英成对", () => {
     "jobs.evalMenuDistAllOne",
     "jobs.evalMenuDistEven",
     "jobs.evalMenuDistUnit",
-    "jobs.evalMenuDistNote",
-    "jobs.evalMenuDistSlot",
-    "jobs.evalMenuDistSepItems",
-    "jobs.evalMenuDistSepLines",
     "jobs.evalMenuDistEmpty",
     "jobs.evalMenuApplyNone",
     "jobs.evalMenuApplyOneEvaluate",
     "jobs.evalMenuApplyManyEvaluate",
     "jobs.evalMenuApplyOneRetry",
     "jobs.evalMenuApplyManyRetry",
-    "jobs.evalMenuBatchPickHint",
-    "jobs.evalMenuBatchPickHintRetry",
     "jobs.engineDistTitle",
     "jobs.engineDistTotal",
     "jobs.engineDistItems",
@@ -356,5 +343,25 @@ test("菜单文案中英成对", () => {
   for (const key of keys) {
     assert.ok(EN_BLOCK.includes(`"${key}":`), `英文词典缺 ${key}`);
     assert.ok(ZH_BLOCK.includes(`"${key}":`), `中文词典缺 ${key}`);
+  }
+  // 精简说明性文字后，菜单不再渲染大段注释与底部操作提示。
+  const removed = [
+    "jobs.evalMenuSingleNote",
+    "jobs.evalMenuBatchNote",
+    "jobs.evalMenuSubPrefix",
+    "jobs.evalMenuSubFallback",
+    "jobs.evalMenuBatchSubStrong",
+    "jobs.evalMenuSinglePickHint",
+    "jobs.evalMenuBatchPickHint",
+    "jobs.evalMenuBatchPickHintRetry",
+    "jobs.evalMenuDistNote",
+    "jobs.evalMenuDistSlot",
+    "jobs.evalMenuNote",
+    "jobs.evalMenuPickHint",
+  ];
+  for (const key of removed) {
+    assert.ok(!EN_BLOCK.includes(`"${key}":`), `英文词典仍残留 ${key}`);
+    assert.ok(!ZH_BLOCK.includes(`"${key}":`), `中文词典仍残留 ${key}`);
+    assert.ok(!MENU.includes(key), `菜单仍引用 ${key}`);
   }
 });

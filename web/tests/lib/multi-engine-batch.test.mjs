@@ -313,7 +313,6 @@ test("批量菜单：勾选多工具、逐工具模型下拉、分配预览与�
     "批量派发顺序要带上配置页设置的 toolOrder",
   );
   assert.match(src, /distributeCounts\(total, picks\)/);
-  assert.match(src, /engineSlots\(total, picks\)/);
   assert.match(src, /evalMenuDistEmpty/, "未勾选时展示空态提示");
   assert.match(src, /onClick=\{apply\}/, "底部按钮确认后把所选工具列表交给调用方");
   assert.match(src, /disabled=\{pickedInfo\.length === 0\}/, "未勾选任何工具时按钮禁用");

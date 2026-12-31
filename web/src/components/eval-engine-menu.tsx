@@ -25,7 +25,7 @@ import {
   resolveRememberedModel,
   sanitizeEvalMemory,
 } from "@/lib/eval-memory.mjs";
-import { distributeCounts, engineSlots } from "@/lib/batch-engines.mjs";
+import { distributeCounts } from "@/lib/batch-engines.mjs";
 import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
 import { cn } from "@/lib/cn";
 
@@ -443,7 +443,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           loadState.toolOrder,
         );
         const counts = distributeCounts(total, picks);
-        const slots = engineSlots(total, picks);
         const pickedInfo = picks.map((p, idx) => {
           const row = rows.find((r) => r.cli.id === p.cliId);
           const cli = row?.cli ?? null;
@@ -453,7 +452,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
             name: cli?.name || cliDisplayName(p.cliId),
             model: effectiveEngineModel(cli, isCurrent, loadState.currentModel, effectiveModels[p.cliId]),
             count: counts[idx] ?? 0,
-            slots: slots[idx] ?? [],
           };
         });
         const apply = () => {
@@ -463,9 +461,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           close();
           fn(picks);
         };
-        const sepItems = t("jobs.evalMenuDistSepItems");
-        const sepLines = t("jobs.evalMenuDistSepLines");
-
         content = (
           <>
             <div className="mt-2.5 grid gap-1">
@@ -479,9 +474,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                     ? t("jobs.evalMenuKeepModel", { model: loadState.currentModel })
                     : t("jobs.evalMenuKeepModelAuto")
                   : selectable
-                    ? cli.model?.default
-                      ? t("jobs.evalMenuBatchDefaultNote", { model: cli.model.default })
-                      : t("jobs.evalMenuDefaultModel")
+                    ? t("jobs.evalMenuDefaultModel")
                     : t("jobs.evalMenuUnusableHint");
                 return (
                   <div
@@ -600,9 +593,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                 );
               })}
             </div>
-            <p className="mt-2.5 border-t border-border pt-2.5 text-[10.5px] leading-relaxed text-faint">
-              {t("jobs.evalMenuBatchNote")}
-            </p>
             <div className="mt-2.5 border-t border-border pt-2.5" aria-live="polite">
               <div className="flex items-center justify-between gap-2 text-[10.5px] text-faint">
                 <strong className="font-medium text-muted">{t("jobs.evalMenuDistTitle")}</strong>
@@ -629,16 +619,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                     </span>
                   ))}
                 </div>
-              )}
-              {pickedInfo.length > 1 && (
-                <p className="mt-1.5 text-[11px] text-muted">
-                  {t("jobs.evalMenuDistNote", {
-                    lines: pickedInfo
-                      .filter((p) => p.slots.length > 0)
-                      .map((p) => t("jobs.evalMenuDistSlot", { items: p.slots.join(sepItems), name: p.name }))
-                      .join(sepLines),
-                  })}
-                </p>
               )}
               {pickedInfo.length === 0 && (
                 <p className="mt-1.5 text-[11px] text-muted">{t("jobs.evalMenuDistEmpty")}</p>
@@ -668,9 +648,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
               <Link href="/config#engine" className="text-[11px] text-brand-text hover:underline">
                 {t("jobs.evalMenuManage")}
               </Link>
-              <span className="text-[10.5px] text-faint">
-                {t(kind === "retry" ? "jobs.evalMenuBatchPickHintRetry" : "jobs.evalMenuBatchPickHint")}
-              </span>
             </div>
           </>
         );
@@ -879,9 +856,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                 );
               })}
             </div>
-            <p className="mt-2.5 border-t border-border pt-2.5 text-[10.5px] leading-relaxed text-faint">
-              {t("jobs.evalMenuSingleNote")}
-            </p>
             <div className="mt-3">
               <button
                 type="button"
@@ -900,7 +874,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
               <Link href="/config#engine" className="text-[11px] text-brand-text hover:underline">
                 {t("jobs.evalMenuManage")}
               </Link>
-              <span className="text-[10.5px] text-faint">{t("jobs.evalMenuSinglePickHint")}</span>
             </div>
           </>
         );
@@ -977,23 +950,9 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           >
             <div>
               <p className="text-[13px] font-semibold text-foreground">{title}</p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-faint">
-                {loadState.status === "ready" ? (
-                  batch ? (
-                    <>
-                      {t("jobs.evalMenuBatchSub")}
-                      <strong className="font-medium text-muted">{t("jobs.evalMenuBatchSubStrong")}</strong>
-                    </>
-                  ) : (
-                    <>
-                      {t("jobs.evalMenuSubPrefix")}
-                      <strong className="font-medium text-muted">{currentName}</strong>
-                    </>
-                  )
-                ) : (
-                  t("jobs.evalMenuSubFallback")
-                )}
-              </p>
+              {batch && loadState.status === "ready" && (
+                <p className="mt-0.5 text-[11px] leading-relaxed text-faint">{t("jobs.evalMenuBatchSub")}</p>
+              )}
             </div>
             {content}
           </div>

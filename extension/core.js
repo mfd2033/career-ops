@@ -310,7 +310,6 @@
     ".chip .m{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
     "font-family:ui-monospace,Consolas,monospace;font-size:10px;color:hsl(35 7% 42%)}",
     ".chip .n{color:hsl(26 80% 36%);font-weight:600}",
-    ".distnote{margin:6px 0 0;font-size:11px;line-height:1.6;color:hsl(35 9% 34%)}",
     ".note{margin:10px 0 0;padding-top:10px;border-top:1px solid hsl(40 9% 86%);font-size:10.5px;",
     "line-height:1.6;color:hsl(35 7% 42%)}",
     ".foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}",
@@ -507,7 +506,7 @@
     if (!choices.length) {
       const line = evalMenuEl("div", "fl");
       line.appendChild(evalMenuEl("label", null, "模型"));
-      line.appendChild(evalMenuEl("span", "empty", "该工具没有可选模型，使用默认配置"));
+      line.appendChild(evalMenuEl("span", "empty", "没有可选模型"));
       return line;
     }
     const remembered = EVAL_MENU
@@ -521,8 +520,8 @@
       label:
         o.labelKind === "keep"
           ? o.model
-            ? `沿用已保存模型：${o.model}`
-            : "沿用已保存的模型设置"
+            ? `已保存模型：${o.model}`
+            : "沿用已保存设置"
           : o.labelKind === "default"
             ? `默认模型（${o.model || "自动"}）`
             : o.label,
@@ -624,11 +623,11 @@
           "desc",
           isCurrent
             ? cur.model
-              ? `沿用已保存模型：${cur.model}`
-              : "沿用已保存的模型设置"
+              ? `已保存模型：${cur.model}`
+              : "沿用已保存设置"
             : selectable
-              ? "使用该工具默认模型"
-              : "已安装，但 --version 无输出，暂时不可用",
+              ? "默认模型"
+              : "暂时不可用",
         ),
       );
       btn.appendChild(body);
@@ -679,13 +678,6 @@
         model: modelValue,
         accountId: accountValue,
       });
-      menu.appendChild(
-        evalMenuEl(
-          "p",
-          "note",
-          "每个工具可选自己的模型：当前设置默认沿用已保存模型，其他工具默认用各自默认模型；CodeBuddy 可选账号。上次选择会被记住，配置页的「当前使用」不会改变。",
-        ),
-      );
       applyBtn = evalMenuEl(
         "button",
         "applybtn",
@@ -693,10 +685,6 @@
       );
       applyBtn.type = "button";
       applyBtn.addEventListener("click", () => finishEvalMenuPick(pick, patch));
-    } else {
-      menu.appendChild(
-        evalMenuEl("p", "note", "切到其他工具时使用它的默认模型；配置页的「当前使用」和已保存的模型都不会改变。"),
-      );
     }
     if (applyBtn) menu.appendChild(applyBtn);
     const foot = evalMenuEl("div", "foot");
@@ -707,7 +695,6 @@
       openConfigPage();
     });
     foot.appendChild(manage);
-    foot.appendChild(evalMenuEl("span", "hint", "点按钮才开始评估"));
     menu.appendChild(foot);
   }
 
@@ -757,13 +744,11 @@
       body.appendChild(name);
       const note = isCurrent
         ? cur.model
-          ? `沿用已保存模型：${cur.model}`
-          : "沿用已保存的模型设置"
+          ? `已保存模型：${cur.model}`
+          : "沿用已保存设置"
         : selectable
-          ? cli.model && cli.model.default
-            ? `默认模型：${cli.model.default}`
-            : "使用该工具默认模型"
-          : "已安装，但 --version 无输出，暂时不可用";
+          ? "默认模型"
+          : "暂时不可用";
       body.appendChild(evalMenuEl("span", "desc", note));
       btn.appendChild(body);
       evalMenuBadges(row, memory, selectable).forEach((b) => btn.appendChild(b));
@@ -787,17 +772,9 @@
       list.appendChild(wrap);
     });
     menu.appendChild(list);
-    menu.appendChild(
-      evalMenuEl(
-        "p",
-        "note",
-        "每个工具可选自己的模型：当前设置默认沿用已保存模型，其他工具默认用各自默认模型；CodeBuddy 可选账号。上次选择会被记住，配置页的「当前使用」不会改变。",
-      ),
-    );
 
     const total = evalMenuTotal;
     const counts = EVAL_MENU.distributeCounts(total, picks);
-    const slots = EVAL_MENU.engineSlots(total, picks);
     const pickedNames = picks.map((p) => {
       const row = rows.find((r) => r.cli.id === p.cliId);
       return { pick: p, row, name: (row && row.cli.name) || p.cliId };
@@ -834,17 +811,6 @@
         chips.appendChild(chip);
       });
       dist.appendChild(chips);
-      if (pickedNames.length > 1) {
-        const lines = pickedNames
-          .map((p, i) =>
-            slots[i] && slots[i].length
-              ? `第 ${slots[i].join("、")} 项交给 ${p.name}`
-              : null,
-          )
-          .filter(Boolean)
-          .join("，");
-        dist.appendChild(evalMenuEl("p", "distnote", `按顺序轮流分配：${lines}`));
-      }
     }
     menu.appendChild(dist);
 
@@ -872,7 +838,6 @@
       openConfigPage();
     });
     foot.appendChild(manage);
-    foot.appendChild(evalMenuEl("span", "hint", "点按钮才开始评估"));
     menu.appendChild(foot);
   }
 
@@ -904,15 +869,9 @@
         batch ? "本次批量评估用哪些 AI 工具？" : "本次评估用哪个 AI 工具？",
       );
       menu.appendChild(title);
-      const sub = evalMenuEl("p", "sub");
       if (batch) {
-        sub.appendChild(document.createTextNode("可多选，任务会平均分给选中的工具。"));
-        sub.appendChild(evalMenuEl("strong", null, "不选其他工具时直接用当前设置。"));
-      } else {
-        sub.appendChild(document.createTextNode("不选就用配置页的「当前使用」："));
-        sub.appendChild(evalMenuEl("strong", null, currentName));
+        menu.appendChild(evalMenuEl("p", "sub", "可多选，任务平均分配。"));
       }
-      menu.appendChild(sub);
 
       const { rows } = evalMenuRowsOf(data);
       if (!rows.length) {
@@ -921,8 +880,8 @@
         box.style.borderColor = "hsl(40 9% 86%)";
         box.style.background = "hsl(40 9% 86% / .12)";
         box.style.color = "hsl(30 10% 11%)";
-        box.appendChild(evalMenuEl("p", null, "这台电脑上还没有检测到可用的 AI 工具"));
-        const desc = evalMenuEl("p", null, "主按钮仍会用当前配置评估；要换工具可到配置页查看安装方式。");
+        box.appendChild(evalMenuEl("p", null, "没有可用的 AI 工具"));
+        const desc = evalMenuEl("p", null, "可到配置页安装或启用其他工具。");
         desc.style.marginTop = "4px";
         desc.style.color = "hsl(35 9% 34%)";
         box.appendChild(desc);
@@ -944,16 +903,8 @@
       }
     } else if (state.status === "error") {
       const title = evalMenuEl("p", "title", "本次评估用哪个 AI 工具？");
-      const sub = evalMenuEl("p", "sub", "不选就用配置页「当前使用」的 AI 工具。");
       menu.appendChild(title);
-      menu.appendChild(sub);
-      menu.appendChild(
-        evalMenuEl(
-          "div",
-          "alert",
-          "读取本机 AI 工具失败。可以重试；主按钮仍可直接用当前设置评估。",
-        ),
-      );
+      menu.appendChild(evalMenuEl("div", "alert", "读取本机 AI 工具失败。"));
       const foot = evalMenuEl("div", "foot");
       const retry = evalMenuEl("button", "link", "重试");
       retry.type = "button";
@@ -970,9 +921,7 @@
       menu.appendChild(foot);
     } else {
       const title = evalMenuEl("p", "title", "本次评估用哪个 AI 工具？");
-      const sub = evalMenuEl("p", "sub", "不选就用配置页「当前使用」的 AI 工具。");
       menu.appendChild(title);
-      menu.appendChild(sub);
       const list = evalMenuEl("div", "list");
       for (let i = 0; i < 3; i++) {
         const sk = evalMenuEl("div", "skel");
@@ -988,9 +937,7 @@
         list.appendChild(sk);
       }
       menu.appendChild(list);
-      menu.appendChild(
-        evalMenuEl("p", "note", "正在读取这台电脑上已安装的 AI 工具… 主按钮仍可直接用当前设置评估。"),
-      );
+      menu.appendChild(evalMenuEl("p", "note", "正在读取本机 AI 工具…"));
     }
     evalMenuRoot.appendChild(menu);
   }

@@ -249,10 +249,9 @@ function renderMenu() {
     if (cur.cliId) rows.push({ cli: split.current || { id: cur.cliId }, isCurrent: true });
     (split.others || []).forEach((cli) => rows.push({ cli, isCurrent: false }));
     evalMenuEl.appendChild(emEl("p", "em-title", "本次批量评估用哪些 AI 工具？"));
-    const sub = emEl("p", "em-sub", "可多选，任务会平均分给选中的工具；不选其他工具时直接用当前设置。");
-    evalMenuEl.appendChild(sub);
+    evalMenuEl.appendChild(emEl("p", "em-sub", "可多选，任务平均分配。"));
     if (!rows.length) {
-      evalMenuEl.appendChild(emEl("div", "em-alert", "这台电脑上还没有检测到可用的 AI 工具"));
+      evalMenuEl.appendChild(emEl("div", "em-alert", "没有可用的 AI 工具"));
       const foot = emEl("div", "em-foot");
       const go = emEl("button", "em-link", "去配置页 →");
       go.type = "button";
@@ -309,13 +308,11 @@ function renderMenu() {
       body.appendChild(nm);
       const note = isCurrent
         ? cur.model
-          ? `沿用已保存模型：${cur.model}`
-          : "沿用已保存的模型设置"
+          ? `已保存模型：${cur.model}`
+          : "沿用已保存设置"
         : selectable
-          ? cli.model && cli.model.default
-            ? `默认模型：${cli.model.default}`
-            : "使用该工具默认模型"
-          : "已安装，但 --version 无输出，暂时不可用";
+          ? "默认模型"
+          : "暂时不可用";
       body.appendChild(emEl("span", "em-desc", note));
       btn.appendChild(body);
       if (isCurrent) btn.appendChild(emEl("span", "em-badge current", "当前设置"));
@@ -341,8 +338,8 @@ function renderMenu() {
             opt.textContent =
               o.labelKind === "keep"
                 ? o.model
-                  ? `沿用已保存模型：${o.model}`
-                  : "沿用已保存的模型设置"
+                  ? `已保存模型：${o.model}`
+                  : "沿用已保存设置"
                 : o.labelKind === "default"
                   ? `默认模型（${o.model || "自动"}）`
                   : o.label;
@@ -438,22 +435,17 @@ function renderMenu() {
     });
     evalMenuEl.appendChild(apply);
 
-    evalMenuEl.appendChild(
-      emEl("p", "em-note", "每个工具可选自己的模型；CodeBuddy 可选账号。上次选择会被记住，配置页的「当前使用」不会改变。"),
-    );
     const foot = emEl("div", "em-foot");
     const manage = emEl("button", "em-link", "管理 AI 工具 →");
     manage.type = "button";
     manage.addEventListener("click", openConfig);
     foot.appendChild(manage);
-    foot.appendChild(emEl("span", "em-hint", "点按钮才开始评估"));
     evalMenuEl.appendChild(foot);
     return;
   }
   if (state.status === "error") {
     evalMenuEl.appendChild(emEl("p", "em-title", "本次评估用哪个 AI 工具？"));
-    evalMenuEl.appendChild(emEl("p", "em-sub", "不选就用配置页「当前使用」的 AI 工具。"));
-    evalMenuEl.appendChild(emEl("div", "em-alert", "读取本机 AI 工具失败。可以重试；主按钮仍可直接用当前设置评估。"));
+    evalMenuEl.appendChild(emEl("div", "em-alert", "读取本机 AI 工具失败。"));
     const foot = emEl("div", "em-foot");
     const retry = emEl("button", "em-link", "重试");
     retry.type = "button";
@@ -483,7 +475,7 @@ function renderMenu() {
     return;
   }
   evalMenuEl.appendChild(emEl("p", "em-title", "本次批量评估用哪些 AI 工具？"));
-  evalMenuEl.appendChild(emEl("p", "em-sub", "正在读取这台电脑上已安装的 AI 工具…"));
+  evalMenuEl.appendChild(emEl("p", "em-sub", "正在读取本机 AI 工具…"));
   const list = emEl("div", "em-list");
   for (let i = 0; i < 3; i++) {
     const sk = emEl("div", "em-skel");
