@@ -1,0 +1,347 @@
+# Tests（test.yml）在 main 上失败后，自动在 runner 里装 opencode（免费模型，默认 deepseek），
+# 读失败日志修代码，跑 npm run lint + node test-all.mjs --quick 验收，通过后提交、推送 main 并派发一次 Tests 复验。
+#
+# 手动触发（GitHub 页面 Run workflow 或 gh workflow run ci-autofix-opencode.yml）：
+#   - model：下拉选模型；选「默认」跟随仓库 Variable OPENCODE_MODEL，没配就用内置默认（deepseek 免费模型）
+#   - models：自定义模型队列，逗号分隔按顺序试，填了就忽略下拉
+#   - run_id：指定要修复的失败 CI 运行 ID，留空自动找最近一次失败
+#
+# 防死循环：修复提交正文带 `Autofix-Engine: opencode`，gate 见到就不再自动修。
+# 配额/基础设施类失败（改代码修不了）直接跳过。
+# 本 workflow 自身的失败不进 notify-failure-email.yml 的通知名单，避免修复失败再发一封邮件。
+name: CI 失败自动修复（opencode）
+
+on:
+  workflow_run:
+    workflows:
+      - Tests
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "opencode 模型（下拉选择；选“默认”跟随仓库 Variable OPENCODE_MODEL 或内置默认）"
+        required: true
+        type: choice
+        default: "默认（跟随 OPENCODE_MODEL / 内置）"
+        options:
+          - "默认（跟随 OPENCODE_MODEL / 内置）"
+          - opencode/deepseek-v4.1-flash-free
+          - opencode/big-pickle
+          - opencode/mimo-v2.6-flash-free
+          - opencode/nemotron-3.5-super-vl-free
+          - opencode/nemotron-3.5-lightning-free
+          - opencode/hy4-flash-free
+      models:
+        description: "可选：自定义模型，多个用逗号分隔按顺序尝试；填了就忽略上面的下拉选择"
+        required: false
+        type: string
+        default: ""
+      run_id:
+        description: "要修复的失败 CI 运行 ID（留空自动找 main 上最近一次失败的 Tests）"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: autofix-opencode-main
+  cancel-in-progress: false
+
+jobs:
+  autofix:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      ((github.event.workflow_run.conclusion == 'failure' ||
+        github.event.workflow_run.conclusion == 'timed_out') &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.name == 'Tests' &&
+       (github.event.workflow_run.event == 'push' ||
+        github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+      DEFAULT_OPENCODE_MODEL: opencode/deepseek-v4.1-flash-free
+      DEFAULT_MODEL_CHOICE: "默认（跟随 OPENCODE_MODEL / 内置）"
+
+    steps:
+      - name: 收集失败日志并确定要修的运行与模型队列
+        id: gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED_LOG: ${{ runner.temp }}/failed-log.txt
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_MODELS: ${{ inputs.models }}
+          VAR_MODEL: ${{ vars.OPENCODE_MODEL }}
+          WF_RUN_ID: ${{ github.event.workflow_run.id }}
+          WF_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          WF_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          WF_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WF_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+          run_id="${WF_RUN_ID:-}"
+          run_number="${WF_RUN_NUMBER:-}"
+          run_url="${WF_RUN_URL:-}"
+          head_sha="${WF_HEAD_SHA:-}"
+          conclusion="${WF_CONCLUSION:-}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "${INPUT_RUN_ID:-}" ]; then
+              info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INPUT_RUN_ID" --jq '"\(.id)\t\(.head_sha)\t\(.run_number)\t\(.html_url)\t\(.conclusion)"')"
+            else
+              info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?branch=main&status=failure&per_page=1" --jq '.workflow_runs[0] | "\(.id)\t\(.head_sha)\t\(.run_number)\t\(.html_url)\t\(.conclusion)"')"
+            fi
+            IFS=$'\t' read -r run_id head_sha run_number run_url conclusion <<< "$info"
+            if [ -z "$run_id" ] || [ -z "$head_sha" ]; then
+              echo "找不到要修复的失败 CI 运行。"
+              echo "should_fix=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$conclusion" != "failure" ] && [ "$conclusion" != "timed_out" ]; then
+              echo "运行 $run_id 的结论是 ${conclusion:-空}，不是失败，不需要修复。"
+              echo "should_fix=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          models="${INPUT_MODELS:-}"
+          if [ -z "$models" ] && [ -n "${INPUT_MODEL:-}" ] && [ "$INPUT_MODEL" != "$DEFAULT_MODEL_CHOICE" ]; then
+            models="$INPUT_MODEL"
+          fi
+          [ -n "$models" ] || models="${VAR_MODEL:-}"
+          [ -n "$models" ] || models="${DEFAULT_OPENCODE_MODEL}"
+          models="$(printf '%s' "$models" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$' | paste -sd, -)"
+          if [ -z "$models" ]; then models="$DEFAULT_OPENCODE_MODEL"; fi
+          {
+            echo "RUN_ID=$run_id"
+            echo "RUN_NUMBER=$run_number"
+            echo "RUN_URL=$run_url"
+            echo "HEAD_SHA=$head_sha"
+            echo "CONCLUSION=$conclusion"
+            echo "OPENCODE_MODELS=$models"
+          } >> "$GITHUB_ENV"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "失败的 CI 运行：#${run_number}（${run_id}），提交 ${head_sha}，本次模型队列：${models}"
+          MSG="$(gh api "repos/$GITHUB_REPOSITORY/commits/$head_sha" --jq '.commit.message' 2>/dev/null || true)"
+          if printf '%s' "$MSG" | grep -q 'Autofix-Engine:'; then
+            echo "该提交已是自动修复提交，不再自动修，避免死循环。"
+            echo "should_fix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --log-failed > "$FAILED_LOG" 2>/dev/null || true
+          if grep -qE 'Artifact storage quota has been hit|Failed to CreateArtifact|No space left on device|lost communication with the server|The runner has received a shutdown signal' "$FAILED_LOG"; then
+            echo "配额或基础设施类失败，改代码修不了，跳过自动修复。"
+            echo "should_fix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "should_fix=true" >> "$GITHUB_OUTPUT"
+
+      - name: 检出失败提交
+        if: steps.gate.outputs.should_fix == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.gate.outputs.head_sha }}
+          fetch-depth: 0
+
+      - name: 安装 Node
+        if: steps.gate.outputs.should_fix == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: 安装 Go
+        if: steps.gate.outputs.should_fix == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+          cache-dependency-path: |
+            dashboard/go.sum
+            dashboard-ui/go.sum
+
+      # 跳过 postinstall（下载 Playwright Chromium）：测试不启动浏览器。
+      - name: 安装 Node 依赖
+        if: steps.gate.outputs.should_fix == 'true'
+        run: npm install --ignore-scripts
+
+      # 与 test.yml 一致：干净检出没有 gitignored 的 config/local-paths.txt，
+      # 补上 fork 自有路径声明，让 validate-system-paths-coverage 能识别 fork 的跟踪文件。
+      - name: Declare fork-local paths for coverage guard
+        if: steps.gate.outputs.should_fix == 'true'
+        shell: bash
+        run: |
+          cat > config/local-paths.txt <<'EOF'
+          local/
+          .markdownlint-cli2.jsonc
+          applied-date-sync.mjs
+          CONTEXT.md
+          FORK_SYNC.md
+          GLOSSARY.md
+          batch-rebuild-cvs.mjs
+          bsk-extract.mjs
+          builtin/
+          config/keywords.example.yml
+          dashboard-ui/
+          extension/
+          lib/log-checkup.mjs
+          lib/login-check.mjs
+          lib/search-discovery.mjs
+          lib/zh-antibot.mjs
+          lib/zh-jobs.mjs
+          log-eval-timing.mjs
+          parse-inbound.mjs
+          remove-from-pipeline.mjs
+          scripts/
+          start-web.cmd
+          tray-shell/
+          zh-collect.mjs
+          zh-login-check.mjs
+          EOF
+
+      - name: 安装 opencode
+        if: steps.gate.outputs.should_fix == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm i -g opencode-ai
+          opencode --version
+
+      - name: 生成修复提示词
+        if: steps.gate.outputs.should_fix == 'true'
+        shell: bash
+        env:
+          FAILED_LOG: ${{ runner.temp }}/failed-log.txt
+          PROMPT_SRC: ${{ runner.temp }}/autofix-prompt.md
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          raw = Path(os.environ["FAILED_LOG"]).read_text(encoding="utf-8", errors="replace")
+          cleaned = re.sub(r"^[^\t]*\t[^\t]*\t\d{4}-\d{2}-\d{2}T[\d:.]+Z ?", "", raw, flags=re.MULTILINE)
+          failed = []
+          for match in re.finditer(r"^(?:FAILED|ERROR)\s+(\S+?)(?:\s+-\s+.*)?$", cleaned, flags=re.MULTILINE):
+              node = match.group(1).strip()
+              if ("/" in node or "::" in node) and node not in failed:
+                  failed.append(node)
+          excerpt = cleaned[-12000:] if len(cleaned) > 12000 else cleaned
+          tests_block = "\n".join("- `{}`".format(node) for node in failed) or "（请根据下面的日志定位）"
+          prompt = (
+              "# CI 自动修复任务\n\n"
+              "你在当前仓库的检出目录里工作，只修改当前目录下的文件。这是一个无人值守的自动化任务：\n\n"
+              "- 不要执行 `git commit` / `git push` / `git tag` / 切分支，workflow 会在你完成后统一提交推送。\n"
+              "- 不要修改 `.github/workflows/` 下的文件、构建脚本和 `.ci_autofix_prompt.md`。\n"
+              "- 只做修复这次失败所需的最小改动，修根因；禁止为了让测试通过而删除或削弱既有断言"
+              "（除非断言的期望值本身确实错了，并在最终说明里写出理由）。\n"
+              "- 改动后运行 `npm run lint` 和 `node test-all.mjs --quick` 确认全绿（项目根目录执行）。\n"
+              "- 本机器就是 GitHub Actions runner（UTC 时区），与本地可能表现不同，按 runner 上的实际结果判断。\n"
+              "- 遵循仓库约定：注释、文档、提交信息用中文；写 user 层数据前先读 AGENTS.md 的 Data Contract；"
+              "新测试放 tests/ 下独立文件，不往 test-all.mjs 里加编号段落；CSV 用真实换行，别写成字面量反斜杠 n。\n\n"
+              "## 失败的 CI 运行\n\n"
+              "- 工作流：Tests #{number}（结论：{conclusion}）\n"
+              "- 分支：main，提交：`{sha}`\n"
+              "- 运行链接：{url}\n"
+              "- 修复引擎：opencode，模型队列（按顺序尝试）：`{models}`\n\n"
+              "## 失败的测试（从日志解析）\n\n"
+              "{tests}\n\n"
+              "## 失败日志（末尾截取）\n\n"
+              "```text\n{log}\n```\n"
+          ).format(
+              number=os.environ.get("RUN_NUMBER", ""),
+              conclusion=os.environ.get("CONCLUSION", ""),
+              sha=(os.environ.get("HEAD_SHA") or "")[:12],
+              url=os.environ.get("RUN_URL", ""),
+              models=os.environ.get("OPENCODE_MODELS", ""),
+              tests=tests_block,
+              log=excerpt or "（空）",
+          )
+          Path(".ci_autofix_prompt.md").write_text(prompt, encoding="utf-8")
+          Path(os.environ["PROMPT_SRC"]).write_text(prompt, encoding="utf-8")
+          print("已生成提示词；解析到失败测试：", failed)
+          PY
+
+      - name: opencode 修复并验收（按顺序换模型）
+        id: fix
+        if: steps.gate.outputs.should_fix == 'true'
+        shell: bash
+        timeout-minutes: 35
+        env:
+          PROMPT_SRC: ${{ runner.temp }}/autofix-prompt.md
+        run: |
+          set -euo pipefail
+          instruction="请阅读当前目录下的 .ci_autofix_prompt.md 并严格按其中的要求完成修复；完成后用一两句话说明改了什么。"
+          chosen=""
+          IFS=',' read -r -a model_list <<< "$OPENCODE_MODELS"
+          for raw_model in "${model_list[@]}"; do
+            model="$(printf '%s' "$raw_model" | sed 's/^ *//; s/ *$//')"
+            [ -n "$model" ] || continue
+            echo "=== 尝试模型：$model ==="
+            cp "$PROMPT_SRC" .ci_autofix_prompt.md
+            set +e
+            opencode run --auto -m "$model" "$instruction"
+            code=$?
+            set -e
+            if [ $code -ne 0 ]; then
+              echo "模型 $model 退出码 $code，没修成，换下一个"
+            else
+              rm -f .ci_autofix_prompt.md
+              if [ -z "$(git status --porcelain)" ]; then
+                echo "模型 $model 没有产生任何改动，换下一个"
+              else
+                git add -A
+                git diff --cached --stat
+                if npm run lint && node test-all.mjs --quick; then
+                  chosen="$model"
+                  break
+                fi
+                echo "模型 $model 的改动没通过 lint / test-all --quick，换下一个"
+              fi
+            fi
+            git reset --hard HEAD >/dev/null
+            git clean -fd >/dev/null
+          done
+          if [ -z "$chosen" ]; then
+            echo "所有候选模型都没修好（${OPENCODE_MODELS}），放弃本次自动修复。"
+            exit 1
+          fi
+          rm -f .ci_autofix_prompt.md
+          git add -A
+          echo "模型 $chosen 修复通过本地验收"
+          echo "chosen_model=$chosen" >> "$GITHUB_OUTPUT"
+
+      - name: 提交、推送并派发 CI 验证
+        if: steps.gate.outputs.should_fix == 'true' && steps.fix.outputs.chosen_model != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHOSEN_MODEL: ${{ steps.fix.outputs.chosen_model }}
+        run: |
+          set -euo pipefail
+          git add -A
+          if git diff --cached --quiet; then
+            echo "没有可提交的改动，放弃本次自动修复。"
+            exit 1
+          fi
+          git -c user.name=mfd2033 -c user.email=mfd2033@users.noreply.github.com commit -m "fix(ci): opencode 自动修复 CI 失败（Tests #${RUN_NUMBER}）" -m "失败运行：${RUN_URL}
+          模型：${CHOSEN_MODEL}
+          模型队列：${OPENCODE_MODELS}
+
+          Autofix-Engine: opencode
+          Autofix-Run: ${RUN_ID}
+          Autofix-Model: ${CHOSEN_MODEL}"
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "$HEAD_SHA" ]; then
+            echo "main 在修复期间前进了，放弃本轮推送。"
+            exit 1
+          fi
+          git push origin HEAD:main
+          # 用 GITHUB_TOKEN 推送的提交不会触发 push 事件，手动派发一次 Tests 复验。
+          gh workflow run test.yml --ref main
