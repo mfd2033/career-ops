@@ -1987,6 +1987,52 @@ async function waitForScanRows(tabId, key, timeoutMs) {
   }
 }
 
+// BOSS 聊天页也是重 SPA：页面 complete 后 window.chatStore.friendInfos 还要过一会儿才灌进来。
+// 新建/刚打开的标签页立刻扫会读到 0 条会话，整站被记 no-sessions、批量自动跟进预演时所有 BOSS 行
+// 都认不出 HR。扫描前先轮询等会话数据（chatStore 或首屏 DOM 行）出现，超时再照常扫并报错。
+const BOSS_SCAN_WAIT_TIMEOUT_MS = 15000;
+const BOSS_SCAN_WAIT_POLL_MS = 400;
+async function waitForBossScanData(tabId, timeoutMs) {
+  const waitMs = typeof timeoutMs === "number" ? timeoutMs : BOSS_SCAN_WAIT_TIMEOUT_MS;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const count = await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: () => {
+          try {
+            const raw = window.chatStore && window.chatStore.friendInfos;
+            let n = 0;
+            if (raw) {
+              if (typeof raw.forEach === "function" && typeof raw.get === "function") {
+                raw.forEach(() => {
+                  n += 1;
+                });
+              } else if (typeof raw === "object") {
+                n = Object.keys(raw).length;
+              }
+            }
+            if (!n) n = document.querySelectorAll(".friend-content").length;
+            return n;
+          } catch (e) {
+            return 0;
+          }
+        },
+      })
+      .then((r) => (r && r[0] && typeof r[0].result === "number" ? r[0].result : 0))
+      .catch(() => 0);
+    if (count > 0) return true;
+    if (Date.now() >= deadline) return false;
+    await scanSleep(BOSS_SCAN_WAIT_POLL_MS);
+  }
+}
+
+// 猎聘一条会话要串行问一次 job-preview（单个最长 12 秒）才能认出职位；联系人一多就会把整批探测
+// 拖过网页端 300 秒等待，前面 BOSS/智联 已扫到的结果也一起丢掉。探测（批量自动跟进预演）只关心
+// 选中行的职位，给猎聘匹配阶段设个预算上限，超时先返回已拿到的结果并记下原因。
+const PROBE_LIEPIN_BUDGET_MS = 90000;
+
 // ---- 三站 MAIN-world 提取器（executeScript 序列化执行：函数内不能引用外部变量） ----
 
 function extScanBoss() {
@@ -2447,6 +2493,7 @@ async function ensureLiepinDrawerOpen(tabId) {
 async function scanFollowupPlatforms(platforms, opts) {
   const sessions = [];
   const platformErrors = {};
+  const platformCounts = {};
   const offline = {};
   const created = [];
   const rows = opts && Array.isArray(opts.rows) ? opts.rows : [];
@@ -2460,6 +2507,14 @@ async function scanFollowupPlatforms(platforms, opts) {
     rowsPerPlatform[p] = (rowsPerPlatform[p] || 0) + 1;
     if (p === "liepin" && r.jobId != null) liepinJobIds.add(String(r.jobId).toLowerCase());
   }
+  // 只探测 HR 身份时没有 rows（不抓详情页验活），但同样要知道目标猎聘职位，才能对上就早停
+  if (opts && Array.isArray(opts.liepinJobIds)) {
+    for (const jid of opts.liepinJobIds) {
+      const s = String(jid == null ? "" : jid).toLowerCase();
+      if (s) liepinJobIds.add(s);
+    }
+  }
+  const liepinBudgetMs = opts && Number.isFinite(opts.liepinBudgetMs) ? opts.liepinBudgetMs : 0;
   const report = (platform, step, extra) => {
     if (!onProgress) return;
     try {
@@ -2499,6 +2554,7 @@ async function scanFollowupPlatforms(platforms, opts) {
         let res = null;
         let scanError = "";
         if (key === "boss") {
+          await waitForBossScanData(tabId);
           res = await runScanScript(tabId, extScanBoss);
           // 以 chatStore 全量会话为准，DOM 行只兜底；先整理再走下面的统一归一
           if (res && res.ok === true) res = { ok: true, sessions: CHAT_SCAN.buildBossSessions(res) };
@@ -2527,7 +2583,14 @@ async function scanFollowupPlatforms(platforms, opts) {
           const liepinRows = rows.filter(
             (r) => r && typeof r.num === "number" && String(r.platform || "").toLowerCase() === "liepin",
           );
+          const liepinDeadline = liepinBudgetMs > 0 ? Date.now() + liepinBudgetMs : 0;
+          let hitBudget = false;
           for (let i = 0; i < rawList.length; i++) {
+            // 预算到点就带着已对上的会话先返回，不让猎聘把整批探测拖过网页端等待；还差目标职位时记原因
+            if (liepinDeadline && Date.now() > liepinDeadline) {
+              hitBudget = true;
+              break;
+            }
             const s = normalizeScanSession(key, rawList[i]);
             if (s.toImId) {
               const job = await requestLiepinJobPreview(tabId, s.toImId).catch(() => null);
@@ -2551,7 +2614,10 @@ async function scanFollowupPlatforms(platforms, opts) {
               sessionsDone: i + 1,
               sessionsTotal: rawList.length,
             });
+            // 目标职位全都对上了，剩下的联系人不必再问（探测/检查都只关心选中的行）
+            if (liepinJobIds.size > 0 && matched.size >= liepinJobIds.size) break;
           }
+          if (hitBudget) platformErrors[key] = "liepin-timeout";
           scanned = true;
         } else {
           for (const raw of rawList) {
@@ -2559,6 +2625,7 @@ async function scanFollowupPlatforms(platforms, opts) {
           }
           scanned = true;
         }
+        platformCounts[key] = sessions.filter((s) => s && s.platform === key).length;
       } catch (e) {
         platformErrors[key] = String((e && e.message) || e || "scan-failed");
         report(key, "failed", { done: total });
@@ -2576,7 +2643,7 @@ async function scanFollowupPlatforms(platforms, opts) {
       }
     }
   }
-  return { ok: true, sessions, platformErrors, offline };
+  return { ok: true, sessions, platformErrors, platformCounts, offline };
 }
 
 function scanPlatformsOf(rows) {
@@ -2940,9 +3007,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "followup-hr-probe": {
         // 批量自动跟进预演前：按职位编号取招聘者的稳定身份（hrKey），用于判断同一 HR 重复。
         // 读不到 → 该行没有 hrKey，web 回落到「同公司只发一条」而不是瞎猜。
+        // 猎聘逐联系人 job-preview 最慢，放到最后扫并有预算上限，免得拖到网页端 300 秒超时把
+        // 前面 BOSS/智联 的结果一起丢掉；结果里带上各站扫描失败的 reason，web 据此区分「没扫到」与「没聊过」。
         try {
           const rows = Array.isArray(msg && msg.rows) ? msg.rows : [];
-          const out = await scanFollowupPlatforms(scanPlatformsOf(rows));
+          const platforms = scanPlatformsOf(rows)
+            .slice()
+            .sort((a, b) => (a === "liepin" ? 1 : 0) - (b === "liepin" ? 1 : 0));
+          const liepinJobIds = rows
+            .filter((r) => r && String(r.platform || "").toLowerCase() === "liepin" && r.jobId != null)
+            .map((r) => String(r.jobId));
+          const out = await scanFollowupPlatforms(platforms, {
+            liepinJobIds,
+            liepinBudgetMs: PROBE_LIEPIN_BUDGET_MS,
+          });
           const offline = out.offline || {};
           const byKey = new Map();
           for (const s of out.sessions) {
@@ -2972,9 +3050,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               offline: off,
             });
           }
-          sendResponse({ ok: true, probe, platformErrors: out.platformErrors || {} });
+          sendResponse({
+            ok: true,
+            probe,
+            platformErrors: out.platformErrors || {},
+            platformCounts: out.platformCounts || {},
+          });
         } catch (err) {
-          sendResponse({ ok: false, error: (err && err.message) || String(err), probe: [], platformErrors: {} });
+          sendResponse({
+            ok: false,
+            error: (err && err.message) || String(err),
+            probe: [],
+            platformErrors: {},
+            platformCounts: {},
+          });
         }
         break;
       }

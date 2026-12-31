@@ -135,3 +135,30 @@ test("接线守卫：智联 / 猎聘扫描前先轮询等会话列表渲染出�
   const sl = bg.indexOf("res = await runScanScript(tabId, extScanLiepin)");
   assert.ok(wl > 0 && ll > wl && sl > ll, "猎聘必须先等会话列表出现，再滚到底，再提取");
 });
+
+test("接线守卫：BOSS 扫描前先等 chatStore.friendInfos / 首屏会话渲染出来", () => {
+  const bg = readFileSync(join(ROOT, "extension", "background.js"), "utf8");
+  assert.match(bg, /const BOSS_SCAN_WAIT_TIMEOUT_MS = \d+;/);
+  assert.match(bg, /async function waitForBossScanData\(tabId, timeoutMs\)/);
+  assert.match(bg, /window\.chatStore && window\.chatStore\.friendInfos/);
+  assert.match(bg, /document\.querySelectorAll\("\.friend-content"\)\.length/);
+  const wait = bg.indexOf("await waitForBossScanData(tabId)");
+  const scan = bg.indexOf("res = await runScanScript(tabId, extScanBoss)");
+  assert.ok(wait > 0 && scan > wait, "BOSS 必须先等会话数据就绪，再执行 extScanBoss");
+});
+
+test("接线守卫：HR 探测把猎聘放最后、给预算上限，并回传各站失败原因与扫描条数", () => {
+  const bg = readFileSync(join(ROOT, "extension", "background.js"), "utf8");
+  assert.match(bg, /const PROBE_LIEPIN_BUDGET_MS = \d+;/);
+  assert.match(bg, /case "followup-hr-probe":/);
+  const probeAt = bg.indexOf('case "followup-hr-probe":');
+  const probeBody = bg.slice(probeAt, bg.indexOf('case "followup-chat-open":', probeAt));
+  assert.match(probeBody, /\.sort\(\(a, b\) => \(a === "liepin" \? 1 : 0\) - \(b === "liepin" \? 1 : 0\)\)/, "猎聘必须排最后扫");
+  assert.match(probeBody, /liepinBudgetMs: PROBE_LIEPIN_BUDGET_MS/);
+  assert.match(probeBody, /platformErrors: out\.platformErrors \|\| \{\}/);
+  assert.match(probeBody, /platformCounts: out\.platformCounts \|\| \{\}/);
+  // 猎聘匹配阶段：到预算就停（记 liepin-timeout），目标职位全对上就早停
+  assert.match(bg, /if \(liepinDeadline && Date\.now\(\) > liepinDeadline\) \{/);
+  assert.match(bg, /if \(hitBudget\) platformErrors\[key\] = "liepin-timeout";/);
+  assert.match(bg, /if \(liepinJobIds\.size > 0 && matched\.size >= liepinJobIds\.size\) break;/);
+});
