@@ -1821,7 +1821,7 @@
   /** 把聊天页的确认标记回传给 career-ops 弹窗；成功后按钮变成已标记态。 */
   function markFollowupIssue(kind) {
     if (followupMarkBusy) return;
-    if (kind !== "unfollowed" && kind !== "replied") return;
+    if (kind !== "unfollowed" && kind !== "replied" && kind !== "system") return;
     const key = (() => {
       try {
         return site && typeof site.chatKey === "function" ? site.chatKey() || "" : "";
@@ -1841,21 +1841,24 @@
       followupMarked = kind;
       followupMarkedKey = key;
       if (kind === "unfollowed") showToast("已标记未跟进");
+      if (kind === "system") showToast("已标记系统消息");
       renderChatBar();
     });
   }
 
   /**
-   * 聊天操作行右侧的「未跟进」「返回」按钮（仅从 career-ops 打开时显示）：
-   *   • 未跟进：只在当前会话就是检查结果那一行时出现（职位 URL 对得上才给标）；
+   * 聊天操作行右侧的「未跟进」「系统消息」「返回」按钮（仅从 career-ops 打开时显示）：
+   *   • 未跟进 / 系统消息：只在当前会话就是检查结果那一行时出现（职位 URL 对得上才给标）；
    *   • 返回：有来源标签页就显示，点了切回 career-ops。
    */
   function renderChatFollowupOps(refs, key, canMark, fromPanel) {
     const ops = refs.ops;
     let unfollowBtn = ops.querySelector('button[data-career-action="followup-unfollow"]');
+    let systemBtn = ops.querySelector('button[data-career-action="followup-system"]');
     let returnBtn = ops.querySelector('button[data-career-action="followup-return"]');
     if (!fromPanel) {
       if (unfollowBtn) unfollowBtn.remove();
+      if (systemBtn) systemBtn.remove();
       if (returnBtn) returnBtn.remove();
       return;
     }
@@ -1876,12 +1879,43 @@
     }
     if (!canMark) {
       if (unfollowBtn) unfollowBtn.remove();
+      if (systemBtn) systemBtn.remove();
       if (ops.lastElementChild !== returnBtn) ops.appendChild(returnBtn);
       return;
     }
     const marked = followupMarkedKey === key ? followupMarked : "";
-    // 已回复：状态胶囊已显示「已回复」，不必再留「未跟进」按钮（先把旧按钮清掉，别重建）。
+    // 已回复：状态胶囊已显示「已回复」，不必再留标记按钮（先把旧按钮清掉，别重建）。
     if (marked === "replied") {
+      if (unfollowBtn) unfollowBtn.remove();
+      if (systemBtn) systemBtn.remove();
+      if (ops.lastElementChild !== returnBtn) ops.appendChild(returnBtn);
+      return;
+    }
+    if (!systemBtn) {
+      systemBtn = makeButton({ text: "系统消息", css: CARD_UNFOLLOW_BTN_CSS });
+      systemBtn.type = "button";
+      systemBtn.dataset.careerAction = "followup-system";
+      systemBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        markFollowupIssue("system");
+      });
+      ops.insertBefore(systemBtn, returnBtn);
+    }
+    const systemDone = marked === "system";
+    const systemText = systemDone ? "已标记系统消息 ✓" : "系统消息";
+    const systemCss = systemDone ? CARD_UNFOLLOW_DONE_CSS : CARD_UNFOLLOW_BTN_CSS;
+    if (systemBtn.textContent !== systemText) systemBtn.textContent = systemText;
+    if (systemBtn.dataset.careerCss !== systemCss) {
+      systemBtn.dataset.careerCss = systemCss;
+      systemBtn.style.cssText = systemCss;
+    }
+    if (systemBtn.disabled !== (systemDone || followupMarkBusy)) systemBtn.disabled = systemDone || followupMarkBusy;
+    const systemTitle = "已核对聊天：最后一条是平台系统消息，不是 HR 回复";
+    if (systemBtn.title !== systemTitle) systemBtn.title = systemTitle;
+    if (systemBtn.previousElementSibling !== unfollowBtn) ops.insertBefore(systemBtn, returnBtn);
+    // 已标系统消息：不用再留「未跟进」按钮（先把旧按钮清掉，别重建）。
+    if (systemDone) {
       if (unfollowBtn) unfollowBtn.remove();
       if (ops.lastElementChild !== returnBtn) ops.appendChild(returnBtn);
       return;
@@ -1895,7 +1929,7 @@
         ev.stopPropagation();
         markFollowupIssue("unfollowed");
       });
-      ops.insertBefore(unfollowBtn, returnBtn);
+      ops.insertBefore(unfollowBtn, systemBtn);
     }
     const done = marked === "unfollowed";
     const text = done ? "已标记未跟进 ✓" : "未跟进";
@@ -1908,7 +1942,7 @@
     if (unfollowBtn.disabled !== (done || followupMarkBusy)) unfollowBtn.disabled = done || followupMarkBusy;
     const title = "已核对聊天：对方还没回复，先不改状态";
     if (unfollowBtn.title !== title) unfollowBtn.title = title;
-    if (unfollowBtn.nextElementSibling !== returnBtn) ops.insertBefore(unfollowBtn, returnBtn);
+    if (unfollowBtn.nextElementSibling !== systemBtn) ops.insertBefore(unfollowBtn, systemBtn);
     if (ops.lastElementChild !== returnBtn) ops.appendChild(returnBtn);
   }
 

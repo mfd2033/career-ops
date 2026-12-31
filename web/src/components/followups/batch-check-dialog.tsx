@@ -61,7 +61,14 @@ type Session = {
 
 type UnrecItem = { entry: CadenceEntry; date: string; text: string; contact: string };
 type RepliedItem = { entry: CadenceEntry; date: string; text: string; contact: string };
-type IssueItem = { entry: CadenceEntry; platform: string; kind: "unsupported" | "failed"; reasonKey: string };
+type IssueItem = {
+  entry: CadenceEntry;
+  platform: string;
+  kind: "unsupported" | "failed";
+  reasonKey: string;
+  /** 扩展扫回来的最后一条消息原文（没扫到时为空串） */
+  text: string;
+};
 
 function latestFollowupDate(entry: CadenceEntry): string | null {
   const dates = (entry.followups ?? []).map((f) => f.date).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
@@ -96,7 +103,7 @@ export function BatchCheckDialog({
   // 或 已回复（调 /api/status 改 Responded）；标记存进 localStorage，下次检查同一职位
   // （同一失败原因）不再重复提示，弹窗里归入「已手动确认」
   const [issueMarks, setIssueMarks] = useState<
-    Record<number, { kind: "unfollowed" | "replied" | "system"; company: string; reasonKey: string }>
+    Record<number, { kind: "unfollowed" | "replied" | "system"; company: string; reasonKey: string; systemText?: string }>
   >({});
   const [issueBusy, setIssueBusy] = useState<number | null>(null);
   const [issueError, setIssueError] = useState<string | null>(null);
@@ -271,11 +278,24 @@ export function BatchCheckDialog({
           platform,
           kind: platform === "51job" ? "unsupported" : "failed",
           reasonKey: platform === "51job" ? "followups.batch.check.unsupportedReason" : "followups.batch.check.jobIdReason",
+          text: c.text ?? "",
         });
       } else if (platformFailed) {
-        issues.push({ entry: row.entry, platform, kind: "failed", reasonKey: "followups.batch.check.extensionReason" });
+        issues.push({
+          entry: row.entry,
+          platform,
+          kind: "failed",
+          reasonKey: "followups.batch.check.extensionReason",
+          text: c.text ?? "",
+        });
       } else if (c.kind === "unknown") {
-        issues.push({ entry: row.entry, platform, kind: "failed", reasonKey: "followups.batch.check.unknownReason" });
+        issues.push({
+          entry: row.entry,
+          platform,
+          kind: "failed",
+          reasonKey: "followups.batch.check.unknownReason",
+          text: c.text ?? "",
+        });
       } else {
         none.push(row.entry);
       }
@@ -435,9 +455,10 @@ export function BatchCheckDialog({
     kind: "unfollowed" | "replied" | "system",
     company: string,
     reasonKey: string,
+    systemText?: string,
   ) => {
     setIssueMarks((prev) => {
-      const next = withIssueMark(prev, num, kind, company, reasonKey);
+      const next = withIssueMark(prev, num, kind, company, reasonKey, systemText);
       writeIssueMarks(next);
       return next;
     });
@@ -450,7 +471,8 @@ export function BatchCheckDialog({
       if (event !== "followup-issue-mark" || !data || typeof data !== "object") return;
       const d = data as { num?: unknown; kind?: unknown; company?: unknown; reasonKey?: unknown };
       const num = Number(d.num);
-      const kind = d.kind === "replied" ? "replied" : d.kind === "unfollowed" ? "unfollowed" : null;
+      const kind =
+        d.kind === "replied" ? "replied" : d.kind === "unfollowed" ? "unfollowed" : d.kind === "system" ? "system" : null;
       if (!Number.isInteger(num) || !kind) return;
       const company = typeof d.company === "string" ? d.company : "";
       const reasonKey = typeof d.reasonKey === "string" ? d.reasonKey : "";
@@ -458,7 +480,9 @@ export function BatchCheckDialog({
       onToast(
         kind === "replied"
           ? t("followups.batch.check.respondedToast", { n: 1 })
-          : t("followups.batch.check.markedUnfollowedToast"),
+          : kind === "system"
+            ? t("followups.batch.check.markedSystemToast")
+            : t("followups.batch.check.markedUnfollowedToast"),
       );
       if (kind === "replied") onChanged();
     });
@@ -508,6 +532,14 @@ export function BatchCheckDialog({
     } finally {
       setIssueBusy(null);
     }
+  };
+
+  // 「不支持 / 失败」行其实是平台系统消息：划掉并记住；扫到了最后一条原文就收进本机系统消息库，
+  // 以后任意职位遇到同一句直接归「无新情况」
+  const markIssueSystem = (item: IssueItem) => {
+    const text = normalizeSystemText(item.text);
+    saveIssueMark(item.entry.num, "system", item.entry.company, item.reasonKey, text || undefined);
+    onToast(t("followups.batch.check.markedSystemToast"));
   };
 
   const platformBadge = (platform: string) => <PlatformTag platform={platform} />;
@@ -801,7 +833,8 @@ export function BatchCheckDialog({
                               </Badge>
                             </div>
                             <div className="mt-0.5 text-[11px] text-faint">{t(x.reasonKey)}</div>
-                            {/* 有网页聊天窗口的平台：标记挪到聊天窗口里直接点（状态胶囊改「已回复」+ 未跟进按钮）；
+                            {/* 有网页聊天窗口的平台：未跟进 / 已回复挪到聊天窗口里直接点（状态胶囊改「已回复」+ 未跟进按钮），
+                                「系统消息」留在这里：聊天看过后有点开对话的是平台通知，直接划掉并把原文收进系统消息库；
                                 前程无忧网页端没有聊天，仍在这里手动标。 */}
                             {x.platform === "51job" && (
                               <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -826,6 +859,16 @@ export function BatchCheckDialog({
                                 )}
                               </div>
                             )}
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => markIssueSystem(x)}
+                                disabled={issueBusy != null}
+                                className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
+                              >
+                                {t("followups.batch.check.markSystem")}
+                              </button>
+                            </div>
                           </div>
                           <ChatJumpButton
                             entry={x.entry}
@@ -851,7 +894,9 @@ export function BatchCheckDialog({
                               `${m.company} · ${t(
                                 m.kind === "replied"
                                   ? "followups.batch.check.markReplied"
-                                  : "followups.batch.check.markUnfollowed",
+                                  : m.kind === "system"
+                                    ? "followups.batch.check.markSystem"
+                                    : "followups.batch.check.markUnfollowed",
                               )}`,
                           )
                           .join(", "),

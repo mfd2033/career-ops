@@ -39,11 +39,17 @@ export function parseIssueMarks(raw) {
     if (!Number.isInteger(num) || !value || typeof value !== "object") continue;
     const kind = value.kind;
     if (!MARK_KINDS.has(kind)) continue;
-    out[num] = {
+    const mark = {
       kind,
       company: typeof value.company === "string" ? value.company : "",
       reasonKey: typeof value.reasonKey === "string" ? value.reasonKey : "",
     };
+    // 「不支持 / 失败」行标成系统消息时：reasonKey 仍是失败原因（同一原因下次不再提示），
+    // 最后一条消息原文单独放 systemText 进系统消息库
+    if (kind === "system" && typeof value.systemText === "string" && value.systemText.trim()) {
+      mark.systemText = value.systemText;
+    }
+    out[num] = mark;
   }
   return out;
 }
@@ -67,17 +73,17 @@ export function writeIssueMarks(marks) {
 }
 
 /** 记下一条手动确认，返回新 map（不修改入参）。非法输入原样返回已解析的旧 map。 */
-export function withIssueMark(marks, num, kind, company, reasonKey) {
+export function withIssueMark(marks, num, kind, company, reasonKey, systemText) {
   const base = parseIssueMarks(marks);
   if (!Number.isInteger(num) || !MARK_KINDS.has(kind)) return base;
-  return {
-    ...base,
-    [num]: {
-      kind,
-      company: String(company ?? ""),
-      reasonKey: String(reasonKey ?? ""),
-    },
+  const mark = {
+    kind,
+    company: String(company ?? ""),
+    reasonKey: String(reasonKey ?? ""),
   };
+  const text = normalizeSystemText(systemText);
+  if (kind === "system" && text) mark.systemText = text;
+  return { ...base, [num]: mark };
 }
 
 /**
@@ -97,8 +103,10 @@ export function learnedSystemTexts(marks) {
   const parsed = parseIssueMarks(marks);
   for (const mark of Object.values(parsed)) {
     if (mark.kind !== "system") continue;
-    const text = normalizeSystemText(mark.reasonKey);
-    if (text) out.add(text);
+    // 「对方已回复」行标系统消息：原文放在 reasonKey；「不支持 / 失败」行标系统消息：
+    // 原文放 systemText，reasonKey 是失败原因 key（不是文案，不进库）
+    const text = normalizeSystemText(mark.systemText || mark.reasonKey);
+    if (text && !/^followups\./.test(text)) out.add(text);
   }
   return out;
 }

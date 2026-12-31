@@ -311,12 +311,14 @@ export function classifyChatCheck(rows, sessions, options) {
     };
     const normalizedText = String(base.text || "").replace(/\s+/g, " ").trim();
     if (normalizedText && learned.has(normalizedText)) return { ...base, kind: "none" };
-    if (!date || !from) return { ...base, kind: "unknown" };
     // 平台系统提示/附件卡片/撤回提示（如「不支持此消息查看…」「你撤回了一条消息」）不分方向，
-    // 都不是一句人发的跟进或回复，交给用户核对
+    // 也不是一句人发的跟进或回复：扩展对系统通知本来就不标发送方，所以必须在「缺发送方 /
+    // 缺日期」之前判，否则能看明白的系统消息（投递流水、简历已查看等）会被误报成检查失败。
+    // 看不到内容的（App 查看提示、附件、撤回）仍归 unknown 交给用户核对。
     if (isSystemNoticeText(base.text)) {
       return { ...base, kind: isOpaqueSystemNotice(base.text) ? "unknown" : "none" };
     }
+    if (!date || !from) return { ...base, kind: "unknown" };
     if (from === "hr") {
       // 已回复 / 面试中：不用再改状态，归入「无新情况」，免得重复报或把面试中回退成已回复
       if (isAlreadyRepliedStatus(row.status)) return { ...base, kind: "none" };

@@ -2796,7 +2796,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // career-ops 标签页（web-bridge 转成页面事件，弹窗落 localStorage 并划掉该行）。
         const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
         const ctx = tabId != null ? chatFollowupByTab.get(tabId) : null;
-        const kind = msg && msg.kind === "replied" ? "replied" : msg && msg.kind === "unfollowed" ? "unfollowed" : "";
+        const kind =
+          msg && msg.kind === "replied"
+            ? "replied"
+            : msg && msg.kind === "unfollowed"
+              ? "unfollowed"
+              : msg && msg.kind === "system"
+                ? "system"
+                : "";
         if (!ctx || typeof ctx.webTabId !== "number" || ctx.num == null || !kind) {
           sendResponse({ ok: false, error: "no-context" });
           break;
