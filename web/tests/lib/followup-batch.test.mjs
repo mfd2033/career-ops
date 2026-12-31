@@ -1,6 +1,9 @@
 // 批量检查 / 批量自动跟进 纯逻辑：配置校验、职位编号提取、同一 HR 归组与预演派生、聊天核对分类。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   BATCH_FOLLOWUP_DEFAULTS,
   BATCH_INTERVAL_OPTIONS,
@@ -159,4 +162,92 @@ test("聊天记录补录备注与同 HR 放弃备注带来源前缀", () => {
   assert.equal(buildBackfillNotes("你好  在吗"), "聊天记录补录：你好 在吗");
   assert.equal(buildBackfillNotes("  "), "聊天记录补录（核对聊天记录发现）");
   assert.equal(buildSameHrDiscardNote(2103), "同一HR保留 #2103，其余标已放弃");
+});
+
+// ── 接线守卫：批量操作条 / 弹窗 / 扩展消息 / 中英文案键 ─────────────────────
+
+const here = dirname(fileURLToPath(import.meta.url));
+const webSrc = (rel) => readFileSync(join(here, "../../src", rel), "utf8");
+const repoFile = (rel) => readFileSync(join(here, "../../..", rel), "utf8");
+
+test("跟进页接线：勾选列、批量操作条、两个批量弹窗都挂上了", () => {
+  const view = webSrc("components/followups/followups-view.tsx");
+  assert.match(view, /import \{ BatchCheckDialog \} from "@\/components\/followups\/batch-check-dialog"/);
+  assert.match(view, /import \{ BatchAutoDialog \} from "@\/components\/followups\/batch-auto-dialog"/);
+  assert.match(view, /data-row-check|selectRowAria|batch\.selectRowAria/);
+  assert.match(view, /followups\.batch\.checkAll/);
+  assert.match(view, /followups\.batch\.autoSelected/);
+  assert.match(view, /followups\.batch\.row51Title/);
+  assert.match(view, /<BatchCheckDialog/);
+  assert.match(view, /<BatchAutoDialog/);
+  // 展开行 colSpan 跟着多出来的勾选列 +1
+  assert.match(view, /colSpan=\{COLUMNS\.length \+ 5\}/);
+});
+
+test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/log，改已回复走 /api/status", () => {
+  const dlg = webSrc("components/followups/batch-check-dialog.tsx");
+  assert.match(dlg, /type: "followup-chat-check"/);
+  assert.match(dlg, /\/api\/followups\/log/);
+  assert.match(dlg, /\/api\/status/);
+  assert.match(dlg, /classifyChatCheck\(/);
+  assert.match(dlg, /buildBackfillNotes\(/);
+  assert.match(dlg, /CHAT_REPLIED_STATUS_NOTE/);
+  // 弹窗不超过视口、滚动条隐藏
+  assert.match(dlg, /max-h-\[calc\(100dvh-2rem\)\]/);
+  assert.match(dlg, /hide-scrollbar/);
+});
+
+test("批量自动跟进弹窗接线：探测 HR 身份 → followup-send 逐条发 → 回填记录 / 放弃写 Discarded", () => {
+  const dlg = webSrc("components/followups/batch-auto-dialog.tsx");
+  assert.match(dlg, /type: "followup-hr-probe"/);
+  assert.match(dlg, /type: "followup-send"/);
+  assert.match(dlg, /\/api\/status/);
+  assert.match(dlg, /status: "Discarded"/);
+  assert.match(dlg, /\/api\/followups\/log/);
+  assert.match(dlg, /buildBatchPlan\(/);
+  assert.match(dlg, /buildSameHrDiscardNote\(/);
+  assert.match(dlg, /\/config#followup/);
+  // 没有默认折叠：不出现「展开其余 N 条」一类的收起交互
+  assert.doesNotMatch(dlg, /展开其余/);
+  // 弹窗不超过视口、滚动条隐藏
+  assert.match(dlg, /max-h-\[calc\(100dvh-2rem\)\]/);
+  assert.match(dlg, /hide-scrollbar/);
+});
+
+test("配置页接线：新增批量自动跟进设置卡片，读写 /api/followups/batch-config", () => {
+  const form = webSrc("components/config-form.tsx");
+  assert.match(form, /<BatchFollowupSettings \/>/);
+  const comp = webSrc("components/followups/batch-followup-settings.tsx");
+  assert.match(comp, /\/api\/followups\/batch-config/);
+  assert.match(comp, /BATCH_INTERVAL_OPTIONS/);
+});
+
+test("扩展接线：后台有 followup-chat-check / followup-hr-probe，且三站扫描器都在", () => {
+  const bg = repoFile("extension/background.js");
+  assert.match(bg, /case "followup-chat-check":/);
+  assert.match(bg, /case "followup-hr-probe":/);
+  assert.match(bg, /function extScanBoss\(\)/);
+  assert.match(bg, /function extScanZhaopin\(\)/);
+  assert.match(bg, /function extScanLiepin\(\)/);
+  assert.match(bg, /function ensureLiepinDrawerOpen\(/);
+  // 扩展里三站扫的是消息列表摘要（不点进会话、不发消息）
+  assert.match(bg, /\.friend-content/);
+  assert.match(bg, /\.im-session-item/);
+  assert.match(bg, /\.im-ui-contact-list-item/);
+});
+
+test("文案：followups.batch.* 键在 en 与 zh 两块一一对应", () => {
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  const zhAt = cluster.indexOf("export const zh: Dict = {");
+  assert.ok(zhAt > 0, "找不到 zh 块");
+  const enPart = cluster.slice(0, zhAt);
+  const zhPart = cluster.slice(zhAt);
+  const keysOf = (text) => new Set([...text.matchAll(/"(followups\.batch\.[a-zA-Z0-9_.]+)":/g)].map((m) => m[1]));
+  const enKeys = keysOf(enPart);
+  const zhKeys = keysOf(zhPart);
+  assert.ok(enKeys.size > 50, `batch 文案键太少：${enKeys.size}`);
+  const missingZh = [...enKeys].filter((k) => !zhKeys.has(k));
+  const missingEn = [...zhKeys].filter((k) => !enKeys.has(k));
+  assert.deepEqual(missingZh, [], `zh 缺键: ${missingZh.join(", ")}`);
+  assert.deepEqual(missingEn, [], `en 缺键: ${missingEn.join(", ")}`);
 });

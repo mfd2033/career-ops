@@ -34,8 +34,8 @@ test("组件接线：跟进页表格挂上了跟进时机列（列头走 i18n，
   assert.match(view, /import \{[^}]*\bFollowupTimingBadge\b[^}]*\} from "@\/components\/followups\/followup-timing-badge"/);
   assert.match(view, /t\("followups\.col\.timing"\)/);
   assert.match(view, /<FollowupTimingBadge postingUrl=\{e\.postingUrl\} \/>/);
-  // 展开行 colSpan 随新列 +1（COLUMNS 之外还有展开箭头/报告号/跟进时机/操作 4 列）
-  assert.match(view, /colSpan=\{COLUMNS\.length \+ 4\}/);
+  // 展开行 colSpan：COLUMNS 之外还有勾选框/展开箭头/报告号/跟进时机/操作 5 列
+  assert.match(view, /colSpan=\{COLUMNS\.length \+ 5\}/);
 });
 
 test("组件接线：今日页待跟进卡片挂上了跟进时机徽章", () => {

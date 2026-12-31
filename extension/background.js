@@ -1765,6 +1765,550 @@ function requestLiepinJobPreview(tabId, oppositeImId) {
   return run;
 }
 
+// ---- 批量检查聊天记录 / 同一 HR 身份探测（followup-chat-check / followup-hr-probe） ----
+// 只读三站「消息列表」的会话摘要（不点进会话、不发任何消息）：
+//   BOSS  /web/geek/chat            .friend-content 行 + window.chatStore（encryptJobId / encryptBossId）
+//   智联  i.zhaopin.com/im          .im-session-item 行 + Vue $props.session（jobNumber / staffName / id）
+//   猎聘  c.liepin.com 我的沟通抽屉  .im-ui-contact-list-item 行 + data-tlg-ext 的 to_imid，职位靠 job-preview 对
+// 会话摘要：{ platform, jobId, hrId, hrName, hrKey, company, lastText, lastDate(YYYY-MM-DD), lastFrom("me"|"hr"|"") }
+// 谁发的 / 是否晚于已记录跟进 的判定在 web 侧 followup-batch.mjs 的 classifyChatCheck（纯函数，单测覆盖）。
+const FOLLOWUP_SCAN_TABS = {
+  boss: {
+    open: "https://www.zhipin.com/web/geek/chat",
+    match: (u) => /zhipin\.com\/web\/geek\/chat/i.test(u),
+  },
+  zhaopin: {
+    open: "https://i.zhaopin.com/im",
+    match: (u) => /i\.zhaopin\.com\/im/i.test(u),
+  },
+  liepin: {
+    open: "https://www.liepin.com/",
+    match: (u) => /^https?:\/\/(?:c|www)\.liepin\.com\/(\?.*)?$/i.test(u),
+  },
+};
+// 系统卡片类预览（「附件简历已发送」之类）不是一句人发的话，分不清谁发的就留给用户核对
+const SCAN_SYSTEM_CARD_RE =
+  /已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|\.pdf\b|\.docx?\b/i;
+
+function scanSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normScanText(v) {
+  return v == null ? "" : String(v).replace(/\s+/g, " ").trim();
+}
+
+/** 把某一站的原始会话行归一成统一口径（谁发的、缺日期就留空，不猜）。 */
+function normalizeScanSession(platform, raw) {
+  const lastText = normScanText(raw && raw.lastText).replace(/^\[(送达|已读|未读)\]\s*/, "");
+  const dirRaw = raw && raw.dir === "me" ? "me" : raw && raw.dir === "other" ? "other" : "";
+  let lastFrom = "";
+  if (dirRaw === "me") lastFrom = "me";
+  else if (dirRaw === "other" && lastText && !SCAN_SYSTEM_CARD_RE.test(lastText)) lastFrom = "hr";
+  const hrName = normScanText(raw && raw.hrName);
+  const company = normScanText(raw && raw.company);
+  const hrId = normScanText(raw && raw.hrId);
+  const hrKey = hrId ? `${platform}:${hrId}` : hrName ? `${platform}:name:${company}:${hrName}` : "";
+  const lastDate = raw && typeof raw.lastDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.lastDate) ? raw.lastDate : "";
+  return {
+    platform,
+    jobId: normScanText(raw && raw.jobId),
+    hrId,
+    hrName,
+    hrKey,
+    company,
+    lastText,
+    lastDate,
+    lastFrom,
+    toImId: platform === "liepin" ? normScanText(raw && raw.toImId) : "",
+  };
+}
+
+async function findOrOpenScanTab(key, created) {
+  const cfg = FOLLOWUP_SCAN_TABS[key];
+  const tabs = await chrome.tabs.query({});
+  const hit = (tabs || []).find((t) => t && t.url && cfg.match(t.url));
+  if (hit && typeof hit.id === "number") return hit.id;
+  const tab = await chrome.tabs.create({ url: cfg.open, active: false });
+  created.push(tab.id);
+  const deadline = Date.now() + 25000;
+  while (Date.now() < deadline) {
+    await scanSleep(500);
+    const cur = await chrome.tabs.get(tab.id).catch(() => null);
+    if (cur && cur.status === "complete" && cur.url) break;
+  }
+  await scanSleep(1800); // SPA 首屏渲染
+  return tab.id;
+}
+
+async function runScanScript(tabId, func) {
+  const res = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func });
+  return res && res[0] ? res[0].result : { ok: false, error: "no-result" };
+}
+
+// ---- 三站 MAIN-world 提取器（executeScript 序列化执行：函数内不能引用外部变量） ----
+
+function extScanBoss() {
+  try {
+    const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const iso = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    const parseDate = (raw) => {
+      const s = norm(raw);
+      if (!s) return "";
+      if (/^\d{1,2}:\d{2}$/.test(s) || /^今天/.test(s)) return iso(now);
+      if (/^昨天/.test(s)) return iso(new Date(now.getTime() - 86400000));
+      if (/^前天/.test(s)) return iso(new Date(now.getTime() - 2 * 86400000));
+      let m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+      if (m) return m[1] + "-" + pad(m[2]) + "-" + pad(m[3]);
+      m = s.match(/^(\d{1,2})[-/.月](\d{1,2})/);
+      if (m) return iso(new Date(now.getFullYear(), Number(m[1]) - 1, Number(m[2])));
+      const wm = s.match(/^(?:星期|周)([一二三四五六日天])/);
+      if (wm) {
+        const map = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 };
+        let back = (now.getDay() - map[wm[1]] + 7) % 7;
+        if (back === 0) back = 7;
+        return iso(new Date(now.getTime() - back * 86400000));
+      }
+      const rm = s.match(/^(\d+)\s*(分钟|小时|天)前/);
+      if (rm) {
+        const n = Number(rm[1]);
+        const ms = rm[2] === "分钟" ? n * 60000 : rm[2] === "小时" ? n * 3600000 : n * 86400000;
+        return iso(new Date(now.getTime() - ms));
+      }
+      return "";
+    };
+    // chatStore → 与 boss-chat-list 相同口径的合并（拿 encryptJobId / encryptBossId）
+    const store = window.chatStore || {};
+    const rawInfos = store.friendInfos;
+    const infoList = [];
+    const infoMap = new Map();
+    if (rawInfos) {
+      if (typeof rawInfos.forEach === "function" && typeof rawInfos.get === "function") {
+        rawInfos.forEach((v, k) => {
+          if (v && typeof v === "object") {
+            infoList.push(v);
+            infoMap.set(String(k), v);
+          }
+        });
+      } else if (typeof rawInfos === "object") {
+        Object.keys(rawInfos).forEach((k) => {
+          const v = rawInfos[k];
+          if (v && typeof v === "object") {
+            infoList.push(v);
+            infoMap.set(String(k), v);
+          }
+        });
+      }
+    }
+    const rawFriends = Array.isArray(store.friends)
+      ? store.friends
+      : store.friends && typeof store.friends === "object"
+        ? Object.values(store.friends)
+        : [];
+    const infoForFriend = (f) => {
+      if (!f || typeof f !== "object") return null;
+      const keys = [f.encryptFriendId, f.encryptUserId, f.friendId, f.userId, f.uid, f.id];
+      for (const k of keys) {
+        if (k != null && infoMap.has(String(k))) return infoMap.get(String(k));
+      }
+      if (f.encryptJobId) return f;
+      return null;
+    };
+    let entries = rawFriends.map((f) => {
+      if (f && typeof f === "object") return Object.assign({}, f, infoForFriend(f) || {});
+      const info = f != null ? infoMap.get(String(f)) : null;
+      return info || {};
+    });
+    if (!entries.some((e) => e && e.encryptJobId)) entries = infoList.slice();
+    for (const info of infoList) {
+      if (info && info.encryptJobId && !entries.some((e) => e && e.encryptJobId === info.encryptJobId && e.name === info.name)) {
+        entries.push(info);
+      }
+    }
+    const list = entries.filter((e) => e && typeof e === "object");
+    const rows = Array.from(document.querySelectorAll(".friend-content"));
+    const out = [];
+    for (const row of rows) {
+      const name = norm((row.querySelector(".name-text") || {}).textContent);
+      let company = "";
+      const nameBox = row.querySelector(".name-box");
+      if (nameBox) {
+        for (const sp of nameBox.children) {
+          if (sp.classList && sp.classList.contains("name-text")) continue;
+          if (sp.tagName === "I") break;
+          const tx = norm(sp.textContent);
+          if (tx) {
+            company = tx;
+            break;
+          }
+        }
+      }
+      const lastEl = row.querySelector(".last-msg-text");
+      const lastText = norm(lastEl ? lastEl.textContent : "");
+      const timeEl = row.querySelector(".time");
+      // 我方发出的消息带 .message-status（[送达]/[已读]），对方消息没有
+      const statusEl = row.querySelector(".message-status");
+      const lastHit = (e) => {
+        const tt = norm(e && e.lastText);
+        return !!(tt && lastText && (tt === lastText || tt.includes(lastText) || lastText.includes(tt)));
+      };
+      let hit = null;
+      const byNC = list.filter((e) => (!name || norm(e.name) === name) && (!company || norm(e.brandName) === company));
+      if (byNC.length) hit = (lastText && byNC.find(lastHit)) || byNC[0];
+      if (!hit && name) {
+        const byN = list.filter((e) => norm(e.name) === name);
+        if (byN.length) hit = (lastText && byN.find(lastHit)) || byN[0];
+      }
+      if (!hit && company) hit = list.find((e) => norm(e.brandName) === company) || null;
+      out.push({
+        platform: "boss",
+        jobId: hit && hit.encryptJobId ? String(hit.encryptJobId) : "",
+        hrId: hit ? String(hit.encryptBossId || hit.bossId || hit.encryptUserId || "") : "",
+        hrName: name,
+        company,
+        lastText,
+        lastDate: parseDate(timeEl ? timeEl.textContent : ""),
+        dir: lastText ? (statusEl ? "me" : "other") : "",
+      });
+    }
+    return { ok: true, sessions: out, empty: rows.length === 0 };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+function extScanZhaopin() {
+  try {
+    const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const iso = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    const parseDate = (raw) => {
+      const s = norm(raw);
+      if (!s) return "";
+      if (/^\d{1,2}:\d{2}$/.test(s) || /^今天/.test(s)) return iso(now);
+      if (/^昨天/.test(s)) return iso(new Date(now.getTime() - 86400000));
+      if (/^前天/.test(s)) return iso(new Date(now.getTime() - 2 * 86400000));
+      let m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+      if (m) return m[1] + "-" + pad(m[2]) + "-" + pad(m[3]);
+      m = s.match(/^(\d{1,2})[-/.月](\d{1,2})/);
+      if (m) return iso(new Date(now.getFullYear(), Number(m[1]) - 1, Number(m[2])));
+      const wm = s.match(/^(?:星期|周)([一二三四五六日天])/);
+      if (wm) {
+        const map = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 0, 天: 0 };
+        let back = (now.getDay() - map[wm[1]] + 7) % 7;
+        if (back === 0) back = 7;
+        return iso(new Date(now.getTime() - back * 86400000));
+      }
+      const rm = s.match(/^(\d+)\s*(分钟|小时|天)前/);
+      if (rm) {
+        const n = Number(rm[1]);
+        const ms = rm[2] === "分钟" ? n * 60000 : rm[2] === "小时" ? n * 3600000 : n * 86400000;
+        return iso(new Date(now.getTime() - ms));
+      }
+      return "";
+    };
+    // 与 zhaopin-session-list 相同的 Vue $props.session 读取（拿 jobNumber / staffName / 身份 id）
+    const readSession = (node) => {
+      if (!node || typeof node !== "object") return null;
+      const vmKey = Object.keys(node).find((k) => k.indexOf("__vue__") === 0);
+      const vm = vmKey ? node[vmKey] : null;
+      if (!vm) return null;
+      const queue = [[vm, 0]];
+      const seen = new Set();
+      while (queue.length) {
+        const item = queue.shift();
+        const v = item[0];
+        const depth = item[1];
+        if (!v || typeof v !== "object" || seen.has(v) || depth > 4) continue;
+        seen.add(v);
+        const p = v.$props;
+        if (p && typeof p === "object") {
+          const cand = p.session && typeof p.session === "object" ? p.session : p.jobNumber || p.sessionid ? p : null;
+          if (cand && (cand.jobNumber || cand.sessionid)) return cand;
+        }
+        const d = v.$data;
+        if (d && typeof d === "object") {
+          const cand = d.session && typeof d.session === "object" ? d.session : d.jobNumber || d.sessionid ? d : null;
+          if (cand && (cand.jobNumber || cand.sessionid)) return cand;
+        }
+        for (const c of v.$children || []) queue.push([c, depth + 1]);
+      }
+      return null;
+    };
+    const probeNodes = (item) => {
+      const out = [item];
+      let level = [item];
+      for (let depth = 0; depth < 2; depth++) {
+        const next = [];
+        for (const el of level) {
+          if (!el || !el.children) continue;
+          for (const child of el.children) {
+            next.push(child);
+            if (out.length < 24) out.push(child);
+          }
+        }
+        level = next.slice(0, 12);
+      }
+      return out;
+    };
+    const findSession = (item) => {
+      for (const node of probeNodes(item)) {
+        const s = readSession(node);
+        if (s) return s;
+      }
+      let p = item.parentElement;
+      for (let i = 0; p && i < 2; i++, p = p.parentElement) {
+        const s = readSession(p);
+        if (s) return s;
+      }
+      return null;
+    };
+    const ink = (el) => {
+      let t = "";
+      for (const n of el.childNodes) {
+        if (n.nodeType === 3) t += n.textContent || "";
+        else if (n.nodeType === 1) {
+          if (n.hasAttribute && n.hasAttribute("data-career-msg")) continue;
+          t += ink(n);
+        }
+      }
+      return t;
+    };
+    const TIME_RE =
+      /^(\d{1,2}:\d{2}|今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}[-/.月]\d{1,2}日?|\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d+\s*(分钟|小时|天)前)(\s+\d{1,2}:\d{2})?$/;
+    const items = Array.from(document.querySelectorAll(".im-session-item"));
+    const out = [];
+    for (const item of items) {
+      const s = findSession(item) || {};
+      const pick = (keys) => {
+        for (const k of keys) {
+          if (s[k] != null && s[k] !== "") return s[k];
+        }
+        return "";
+      };
+      const jobId = String(pick(["jobNumber", "jobNo", "positionNumber"]) || "");
+      const hrName = String(pick(["staffName", "name", "hrName"]) || "");
+      const hrId = String(
+        pick(["staffId", "hrId", "hrUserId", "oppositeImId", "toUserId", "encryptStaffId", "imId", "userId"]) || "",
+      );
+      const company = String(pick(["companyName", "company"]) || "");
+      let timeText = "";
+      let preview = "";
+      const line = item.querySelector(".im-session-item__preview-row");
+      if (line) {
+        let timeEl = null;
+        for (const child of line.children) {
+          if (child.hasAttribute && child.hasAttribute("data-career-msg")) continue;
+          const tx = norm(ink(child));
+          if (!tx) continue;
+          const cls = typeof child.className === "string" ? child.className : "";
+          if (TIME_RE.test(tx) || /(^|[\s_-])time([\s_-]|$)/i.test(cls)) timeEl = child;
+        }
+        if (timeEl) timeText = norm(ink(timeEl));
+        let lineText = "";
+        for (const child of line.children) {
+          if (child === timeEl) continue;
+          if (child.hasAttribute && child.hasAttribute("data-career-msg")) continue;
+          const tx = norm(ink(child));
+          if (tx) lineText += " " + tx;
+        }
+        preview = norm(lineText);
+      }
+      const fromMe = /^\[(送达|已读|未读)\]/.test(preview);
+      const lastText = preview.replace(/^\[(送达|已读|未读)\]\s*/, "");
+      out.push({
+        platform: "zhaopin",
+        jobId,
+        hrId,
+        hrName,
+        company,
+        lastText,
+        lastDate: parseDate(timeText),
+        dir: lastText ? (fromMe ? "me" : "other") : "",
+      });
+    }
+    return { ok: true, sessions: out, empty: items.length === 0 };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+function extScanLiepin() {
+  try {
+    const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const iso = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    const parseDate = (raw) => {
+      const s = norm(raw);
+      if (!s) return "";
+      if (/^\d{1,2}:\d{2}$/.test(s) || /^今天/.test(s)) return iso(now);
+      if (/^昨天/.test(s)) return iso(new Date(now.getTime() - 86400000));
+      if (/^前天/.test(s)) return iso(new Date(now.getTime() - 2 * 86400000));
+      let m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+      if (m) return m[1] + "-" + pad(m[2]) + "-" + pad(m[3]);
+      m = s.match(/^(\d{1,2})[-/.月](\d{1,2})/);
+      if (m) return iso(new Date(now.getFullYear(), Number(m[1]) - 1, Number(m[2])));
+      const rm = s.match(/^(\d+)\s*(分钟|小时|天)前/);
+      if (rm) {
+        const n = Number(rm[1]);
+        const ms = rm[2] === "分钟" ? n * 60000 : rm[2] === "小时" ? n * 3600000 : n * 86400000;
+        return iso(new Date(now.getTime() - ms));
+      }
+      return "";
+    };
+    const rows = Array.from(document.querySelectorAll(".im-ui-contact-list-item"));
+    const out = [];
+    for (const row of rows) {
+      const extEl = row.hasAttribute("data-tlg-ext") ? row : row.querySelector("[data-tlg-ext]");
+      const rawExt = extEl ? extEl.getAttribute("data-tlg-ext") : "";
+      let toImId = "";
+      try {
+        const parsed = JSON.parse(decodeURIComponent(String(rawExt || "")));
+        toImId = String(parsed.to_imid || parsed.toImId || "");
+      } catch (e1) {
+        try {
+          const parsed = JSON.parse(String(rawExt || ""));
+          toImId = String(parsed.to_imid || parsed.toImId || "");
+        } catch (e2) {
+          toImId = "";
+        }
+      }
+      const name = norm((row.querySelector(".im-ui-contact-title-name") || {}).textContent);
+      const sub = norm((row.querySelector(".im-ui-contact-title-sub") || {}).textContent);
+      const parts = sub.split("·");
+      const company = parts.length > 1 ? parts.slice(1).join("·") : "";
+      const timeEl = row.querySelector(".contact-time");
+      const msgEl = row.querySelector(".im-ui-last-message");
+      let status = "";
+      let lastText = "";
+      if (msgEl) {
+        const stEl = msgEl.querySelector(".im-ui-message-read-status");
+        status = norm(stEl ? stEl.textContent : "");
+        const copy = msgEl.cloneNode(true);
+        const st2 = copy.querySelector(".im-ui-message-read-status");
+        if (st2) st2.remove();
+        lastText = norm(copy.textContent);
+      }
+      out.push({
+        platform: "liepin",
+        toImId,
+        hrName: name,
+        company,
+        lastText,
+        lastDate: parseDate(timeEl ? timeEl.textContent : ""),
+        // [未读]/[已读] 是「我方发出那条」的回执标记；没有标记的是对方消息或系统卡片
+        dir: lastText ? (status ? "me" : "other") : "",
+      });
+    }
+    return { ok: true, sessions: out, empty: rows.length === 0 };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+/** 猎聘的「我的沟通」是首页上的抽屉：还没展开就点开等列表出现（最多 3 次尝试）。 */
+async function ensureLiepinDrawerOpen(tabId) {
+  const count = async () =>
+    chrome.scripting
+      .executeScript({
+        target: { tabId },
+        func: () => document.querySelectorAll(".im-ui-contact-list-item").length,
+      })
+      .then((r) => (r && r[0] && typeof r[0].result === "number" ? r[0].result : 0))
+      .catch(() => 0);
+  if ((await count()) > 0) return true;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        func: () => {
+          const els = Array.from(document.querySelectorAll(".im-ui-basic-entry, .im-ui-basic-entry-title"));
+          const hit = els.find((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          if (hit) hit.click();
+        },
+      })
+      .catch(() => null);
+    for (let i = 0; i < 6; i++) {
+      await scanSleep(500);
+      if ((await count()) > 0) return true;
+    }
+  }
+  return false;
+}
+
+async function scanFollowupPlatforms(platforms) {
+  const sessions = [];
+  const platformErrors = {};
+  const created = [];
+  try {
+    for (const key of platforms) {
+      try {
+        const tabId = await findOrOpenScanTab(key, created);
+        let res;
+        if (key === "boss") res = await runScanScript(tabId, extScanBoss);
+        else if (key === "zhaopin") res = await runScanScript(tabId, extScanZhaopin);
+        else if (key === "liepin") {
+          const opened = await ensureLiepinDrawerOpen(tabId);
+          if (!opened) {
+            platformErrors.liepin = "drawer-unavailable";
+            continue;
+          }
+          res = await runScanScript(tabId, extScanLiepin);
+        } else continue;
+        if (!res || res.ok !== true) {
+          platformErrors[key] = (res && res.error) || "scan-failed";
+          continue;
+        }
+        const rawList = Array.isArray(res.sessions) ? res.sessions : [];
+        if (res.empty || rawList.length === 0) {
+          platformErrors[key] = "no-sessions";
+          continue;
+        }
+        for (const raw of rawList) {
+          const s = normalizeScanSession(key, raw);
+          if (key === "liepin") {
+            if (!s.toImId) continue;
+            const job = await requestLiepinJobPreview(tabId, s.toImId).catch(() => null);
+            if (!job || !job.jobId) continue; // 职位对不上的会话跳过（不据此下结论）
+            s.jobId = Number(job.jobKind) === 1 ? String(job.jobId) : `19${job.jobId}`;
+            s.hrId = s.toImId;
+            s.hrKey = `liepin:${s.toImId}`;
+            delete s.toImId;
+          }
+          sessions.push(s);
+        }
+      } catch (e) {
+        platformErrors[key] = String((e && e.message) || e || "scan-failed");
+      }
+    }
+  } finally {
+    for (const id of created) {
+      try {
+        await chrome.tabs.remove(id);
+      } catch {
+        /* 已关闭就算了 */
+      }
+    }
+  }
+  return { ok: true, sessions, platformErrors };
+}
+
+function scanPlatformsOf(rows) {
+  const out = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const p = String((r && r.platform) || "").toLowerCase();
+    if ((p === "boss" || p === "zhaopin" || p === "liepin") && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
 // ---- message routing ------------------------------------------------------
 
 const selectionByTab = new Map(); // tabId → string[] (selected posting URLs)
@@ -1999,6 +2543,51 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse(await sendFollowup(msg, sender));
         } catch (err) {
           sendResponse({ ok: false, status: "failed", reason: "exception", detail: (err && err.message) || String(err) });
+        }
+        break;
+      }
+      case "followup-chat-check": {
+        // 批量检查聊天记录：只读三站消息列表的会话摘要（谁发的 / 日期 / 原文 / HR 身份），
+        // 不点进会话、不发消息；判定留给 web 侧纯函数。某站读不到 → platformErrors 记下原因，
+        // 由 web 把该站行呈现为「检查失败」，不伪装成「没有沟通」。
+        try {
+          const out = await scanFollowupPlatforms(scanPlatformsOf(msg && msg.rows));
+          sendResponse(out);
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: (err && err.message) || String(err),
+            sessions: [],
+            platformErrors: {},
+          });
+        }
+        break;
+      }
+      case "followup-hr-probe": {
+        // 批量自动跟进预演前：按职位编号取招聘者的稳定身份（hrKey），用于判断同一 HR 重复。
+        // 读不到 → 该行没有 hrKey，web 回落到「同公司只发一条」而不是瞎猜。
+        try {
+          const rows = Array.isArray(msg && msg.rows) ? msg.rows : [];
+          const out = await scanFollowupPlatforms(scanPlatformsOf(rows));
+          const byKey = new Map();
+          for (const s of out.sessions) {
+            if (!s || !s.platform || !s.jobId) continue;
+            const k = `${s.platform}:${String(s.jobId).toLowerCase()}`;
+            if (!byKey.has(k)) byKey.set(k, []);
+            byKey.get(k).push(s);
+          }
+          const probe = [];
+          for (const r of rows) {
+            if (!r || typeof r.num !== "number") continue;
+            const k = `${String(r.platform || "").toLowerCase()}:${String(r.jobId || "").toLowerCase()}`;
+            for (const s of byKey.get(k) || []) {
+              if (!s.hrKey) continue;
+              probe.push({ num: r.num, hrId: s.hrId || "", hrName: s.hrName || "", hrKey: s.hrKey });
+            }
+          }
+          sendResponse({ ok: true, probe, platformErrors: out.platformErrors || {} });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err), probe: [], platformErrors: {} });
         }
         break;
       }
