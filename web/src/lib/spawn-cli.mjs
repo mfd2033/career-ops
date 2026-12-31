@@ -186,7 +186,9 @@ export function spawnHeadlessCli(binPath, args, options) {
 
 /** 这个入口是不是码道 CLI（真 exe 或它的 .cmd 包装器）。 */
 function isCodeartsBinary(binPath) {
-  const base = path.basename(String(binPath ?? "")).toLowerCase();
+  // 码道 CLI 是 Windows 程序，路径可能带反斜杠；POSIX 的 path.basename 只认
+  // 正斜杠，不先归一就会把整条 Windows 路径当成文件名，漏掉 KERNEL_* 环境注入。
+  const base = path.basename(String(binPath ?? "").replace(/\\/g, "/")).toLowerCase();
   return base === "codearts.exe" || base === "codearts.cmd" || base === "codearts";
 }
 

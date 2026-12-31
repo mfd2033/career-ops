@@ -171,6 +171,8 @@ test("spawnHeadlessCli：qwenwork 入口拿到缓存的 OPENAI_*，宿主 proces
     '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({k:process.env.OPENAI_API_KEY||"",b:process.env.OPENAI_BASE_URL||"",m:process.env.OPENAI_MODEL||"",h:process.env.QWEN_HOME||""}));\n',
     "utf8",
   );
+  // POSIX 下直接 spawn shebang 脚本需要可执行位（Windows 由 spawnTargetFor 交给 node）。
+  if (process.platform !== "win32") fs.chmodSync(cli, 0o755);
   const hostKey = process.env.OPENAI_API_KEY;
   const hostHome = process.env.QWEN_HOME;
   __setQwenworkPreparedForTest({
@@ -268,6 +270,7 @@ test("spawnHeadlessCli：按 CAREER_OPS_QWENWORK_ACCOUNT 选择对应账号的�
     '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({k:process.env.OPENAI_API_KEY||""}));\n',
     "utf8",
   );
+  if (process.platform !== "win32") fs.chmodSync(cli, 0o755);
   __setQwenworkPreparedForTest(null, "qw-1");
   __setQwenworkPreparedForTest(null, "qw-2");
   __setQwenworkPreparedForTest({
