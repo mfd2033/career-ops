@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CadenceSettings } from "@/components/followups/cadence-settings";
+import { BatchFollowupSettings } from "@/components/followups/batch-followup-settings";
 import { JdRulesSettings } from "@/components/jd-rules-settings";
 import { MarketModeSettings } from "@/components/market-mode-settings";
 import { KeyVaultCard } from "@/components/key-vault-card";
@@ -2053,6 +2054,7 @@ export function ConfigForm() {
         {/* ⑤ 跟进节奏（▣ 卡片内保存）：6 天数字段两组并排 */}
         <Section id="followup" title={t("config.navFollowup")} desc={t("config.secFollowupDesc")} enter={flashId === "followup"}>
           <CadenceSettings />
+          <BatchFollowupSettings />
         </Section>
 
         {/* ⑥ Agent 技能（— 只读）：知情展示，不拦截任何功能 */}

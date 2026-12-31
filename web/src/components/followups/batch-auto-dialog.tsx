@@ -1,0 +1,817 @@
+"use client";
+
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { ExternalLink, Loader2, Pause, Play, Square, X, Zap, Check } from "lucide-react";
+import { PlatformTag } from "@/components/followups/platform-tag";
+import { AUTO_SEND_SITES, placeholderTokens, toSingleLine } from "@/lib/followup-auto.mjs";
+import { suggestScriptIndex } from "@/lib/followup-scripts.mjs";
+import { extRequest } from "@/lib/ext-bridge";
+import { platformKeyFor } from "@/lib/followup-platform.mjs";
+import {
+  BATCH_FOLLOWUP_DEFAULTS,
+  buildBatchPlan,
+  buildSameHrDiscardNote,
+  groupByHr,
+  jobIdFromPostingUrl,
+  normalizeBatchConfig,
+} from "@/lib/followup-batch.mjs";
+import { type CadenceEntry, localISODate } from "@/lib/followups";
+import { cn } from "@/lib/cn";
+import { useI18n } from "@/lib/i18n/context";
+
+// 批量自动跟进（跟进页批量操作条 → 批量自动跟进）。
+// 流程与原型一致：
+//   1) 准备：读批量配置（间隔 / 上限）+ 每行按同一套 suggestScriptIndex 取话术 + 扩展探测招聘者身份（followup-hr-probe）；
+//   2) 预演：同一 HR 重复的行让你选保留哪条（其余标「已放弃」），手填占位符 / 认不出 HR 的同公司重复 / 超上限的跳过；
+//   3) 发送：先把其余行写成 Discarded，再按间隔逐条走既有 followup-send（一次一条），成功 / 不确定都回填记录，
+//      失败不重试，可暂停 / 停止。
+
+const PROBE_TIMEOUT_MS = 60_000;
+const SEND_TIMEOUT_MS = 30_000;
+const SITE_IDS = new Set(AUTO_SEND_SITES.map((s) => s.id));
+
+/** 与 AutoFollowupDialog 同一份原因码 → i18n 键映射。 */
+const REASON_CODES = [
+  "no-url",
+  "no-tab",
+  "no-input",
+  "no-send",
+  "unknown-target",
+  "input-not-registered",
+  "unverified",
+  "input-not-cleared",
+  "no-echo",
+  "input-rejected",
+  "no-content-script",
+  "empty-text",
+  "exception",
+  "ext-bridge-timeout",
+];
+
+type BatchConfig = { intervalMinSeconds: number; intervalMaxSeconds: number; maxPerBatch: number };
+
+type UiRow = {
+  entry: CadenceEntry;
+  num: number;
+  company: string;
+  role: string;
+  score: string;
+  days: number;
+  platform: string;
+  url: string;
+  hrKey: string;
+  hrName: string;
+  message: string;
+  missing: string[];
+};
+
+type PlanSkip = { row: UiRow; reason: string; tokens?: string[]; keptNum?: number };
+type PlanDiscard = { row: UiRow; keepNum: number };
+type Plan = { sendable: UiRow[]; discarded: PlanDiscard[]; skipped: PlanSkip[] };
+
+type ProgressItem = {
+  row: UiRow;
+  status: "queued" | "sending" | "sent" | "uncertain" | "failed" | "stopped";
+  reasonCode?: string;
+  reasonText?: string;
+  detail?: string;
+};
+
+type RunState = {
+  items: ProgressItem[];
+  discarded: PlanDiscard[];
+  skipped: { row: UiRow; reasonText: string }[];
+  paused: boolean;
+  stopped: boolean;
+  finished: boolean;
+};
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export function BatchAutoDialog({
+  entries,
+  onClose,
+  onChanged,
+}: {
+  entries: CadenceEntry[];
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const { t } = useI18n();
+  const [phase, setPhase] = useState<"preparing" | "preview" | "sending">("preparing");
+  const [rows, setRows] = useState<UiRow[]>([]);
+  const [config, setConfig] = useState<BatchConfig>({ ...BATCH_FOLLOWUP_DEFAULTS });
+  const [keepByHr, setKeepByHr] = useState<Record<string, number>>({});
+  const [discardByHr, setDiscardByHr] = useState<Record<string, boolean>>({});
+  const [, force] = useReducer((x: number) => x + 1, 0);
+  const runRef = useRef<RunState | null>(null);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      if (runRef.current) runRef.current.stopped = true;
+    };
+  }, []);
+
+  // 准备：配置 + 话术 + HR 身份，三件事并行；失败都不阻塞（配置回落默认、探测失败按认不出 HR 处理）
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let cfg: BatchConfig = { ...BATCH_FOLLOWUP_DEFAULTS };
+      try {
+        const r = await fetch("/api/followups/batch-config");
+        if (r.ok) {
+          const j = (await r.json()) as { config?: unknown };
+          cfg = normalizeBatchConfig(j?.config);
+        }
+      } catch {
+        /* 配置读不到用默认 */
+      }
+
+      const prepped = await Promise.all(
+        entries.map(async (entry) => {
+          let message = "";
+          let missing: string[] = [];
+          try {
+            const r = await fetch(`/api/followups/scripts?num=${entry.num}`);
+            const j = (await r.json().catch(() => null)) as { available?: boolean; scripts?: unknown[] } | null;
+            if (j?.available && Array.isArray(j.scripts)) {
+              const scripts = j.scripts as { lines?: { text?: string }[] }[];
+              const idx = suggestScriptIndex(j.scripts as never[], entry);
+              const script = idx >= 0 ? scripts[idx] : null;
+              message = toSingleLine((script?.lines ?? []).map((l) => l.text ?? "").join("\n"));
+              missing = placeholderTokens(message);
+            }
+          } catch {
+            /* 取不到话术 → 下面按缺话术跳过 */
+          }
+          if (!message) missing = ["{话术}"];
+          const url = entry.postingUrl ?? "";
+          const platform = platformKeyFor(url || null);
+          return {
+            entry,
+            num: entry.num,
+            company: entry.company,
+            role: entry.role,
+            score: entry.score || "—",
+            days: entry.daysSinceApplication,
+            platform,
+            url,
+            hrKey: "",
+            hrName: "",
+            message,
+            missing,
+          } as UiRow;
+        }),
+      );
+
+      const probeMap = new Map<number, { hrKey: string; hrName: string }>();
+      const probeRows = prepped
+        .filter((r) => SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url))
+        .map((r) => ({ num: r.num, platform: r.platform, jobId: jobIdFromPostingUrl(r.url) as string, url: r.url }));
+      if (probeRows.length) {
+        try {
+          const res = await extRequest({ type: "followup-hr-probe", rows: probeRows }, PROBE_TIMEOUT_MS);
+          if (res.ok === true && Array.isArray(res.probe)) {
+            for (const p of res.probe as { num?: number; hrKey?: string; hrName?: string }[]) {
+              if (typeof p?.num === "number" && typeof p?.hrKey === "string" && p.hrKey) {
+                probeMap.set(p.num, { hrKey: p.hrKey, hrName: typeof p.hrName === "string" ? p.hrName : "" });
+              }
+            }
+          }
+        } catch {
+          /* 探测失败：全部按认不出 HR，回落到同公司只发一条 */
+        }
+      }
+      if (cancelled) return;
+      const withHr = prepped.map((r) => {
+        const hit = probeMap.get(r.num);
+        return hit ? { ...r, hrKey: hit.hrKey, hrName: hit.hrName } : r;
+      });
+      const grouped = groupByHr(withHr);
+      const keep: Record<string, number> = {};
+      const disc: Record<string, boolean> = {};
+      for (const g of grouped.groups) {
+        keep[g.key] = g.rows[0].num;
+        disc[g.key] = true;
+      }
+      setConfig(cfg);
+      setRows(withHr);
+      setKeepByHr(keep);
+      setDiscardByHr(disc);
+      setPhase("preview");
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const hrGroups = useMemo(() => {
+    const grouped = groupByHr(rows);
+    return grouped.groups.map((g) => ({ ...g, rows: g.rows as UiRow[] }));
+  }, [rows]);
+
+  const plan = useMemo<Plan>(() => {
+    const capable = rows.filter((r) => SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url));
+    const incapable: PlanSkip[] = rows
+      .filter((r) => !(SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url)))
+      .map((row) => ({ row, reason: "unsupported" }));
+    const manualMissing: Record<number, string[]> = {};
+    for (const r of rows) if (r.missing.length) manualMissing[r.num] = r.missing;
+    const base = buildBatchPlan(capable, {
+      keepByHr,
+      discardRestByHr: discardByHr,
+      manualMissing,
+      maxPerBatch: config.maxPerBatch,
+    });
+    return {
+      sendable: base.sendable as UiRow[],
+      discarded: base.discarded as PlanDiscard[],
+      skipped: [...(base.skipped as PlanSkip[]), ...incapable],
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, keepByHr, discardByHr, config.maxPerBatch]);
+
+  const skipReasonText = (s: PlanSkip) => {
+    switch (s.reason) {
+      case "manual-placeholder":
+        return t("followups.batch.auto.skip.manual", { tokens: (s.tokens ?? []).join(" ") });
+      case "over-limit":
+        return t("followups.batch.auto.skip.overLimit", { max: config.maxPerBatch });
+      case "hr-kept-other":
+        return t("followups.batch.auto.skip.hrKeptOther");
+      case "same-company-unknown-hr":
+        return t("followups.batch.auto.skip.sameCompanyUnknownHr");
+      case "unsupported":
+        return t("followups.batch.auto.skip.unsupported");
+      default:
+        return s.reason;
+    }
+  };
+
+  const reasonTextFor = (code?: string) =>
+    t(code && REASON_CODES.includes(code) ? `followups.autoReason.${code}` : "followups.autoReason.unknown");
+
+  const startSend = async () => {
+    if (!plan.sendable.length || runRef.current) return;
+    const run: RunState = {
+      items: plan.sendable.map((row) => ({ row, status: "queued" as const })),
+      discarded: [],
+      skipped: plan.skipped.map((s) => ({ row: s.row, reasonText: skipReasonText(s) })),
+      paused: false,
+      stopped: false,
+      finished: false,
+    };
+    runRef.current = run;
+    setPhase("sending");
+    force();
+
+    // 1) 同一 HR 其余行标「已放弃」（真实写 /api/status，status-log 留痕）
+    for (const d of plan.discarded) {
+      if (!aliveRef.current) {
+        run.stopped = true;
+        break;
+      }
+      try {
+        const res = await fetch("/api/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ n: String(d.row.num), status: "Discarded", note: buildSameHrDiscardNote(d.keepNum) }),
+        });
+        if (res.ok) run.discarded.push(d);
+        else run.skipped.push({ row: d.row, reasonText: t("followups.batch.auto.skip.discardFailed") });
+      } catch {
+        run.skipped.push({ row: d.row, reasonText: t("followups.batch.auto.skip.discardFailed") });
+      }
+      force();
+    }
+
+    // 2) 逐条发送：一次一条，成功 / 不确定都回填记录；失败不重试
+    for (let i = 0; i < run.items.length; i++) {
+      const item = run.items[i];
+      while (run.paused && !run.stopped) await sleep(250);
+      if (run.stopped || !aliveRef.current) break;
+      item.status = "sending";
+      force();
+
+      let res: Record<string, unknown>;
+      try {
+        res = await extRequest({ type: "followup-send", url: item.row.url, text: item.row.message }, SEND_TIMEOUT_MS);
+      } catch {
+        res = { ok: false, error: "ext-bridge-timeout" };
+      }
+      const status = typeof res.status === "string" ? res.status : "";
+      const sent = res.ok === true && status === "sent";
+      const uncertain = status === "uncertain";
+      if (sent || uncertain) {
+        const contact = typeof res.contact === "string" ? res.contact : "";
+        let logged = false;
+        try {
+          const lr = await fetch("/api/followups/log", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              appNum: item.row.num,
+              company: item.row.company,
+              role: item.row.role,
+              date: localISODate(),
+              channel: "Platform",
+              contact,
+              notes: item.row.message,
+            }),
+          });
+          logged = lr.ok;
+        } catch {
+          logged = false;
+        }
+        if (logged) {
+          item.status = sent ? "sent" : "uncertain";
+          if (uncertain) item.reasonText = t("followups.batch.progress.reasonUnverified");
+        } else {
+          item.status = "uncertain";
+          item.reasonText = t("followups.batch.progress.logFailed");
+        }
+      } else {
+        item.status = "failed";
+        const code = typeof res.reason === "string" ? res.reason : typeof res.error === "string" ? res.error : "";
+        item.reasonCode = code;
+        item.detail = typeof res.detail === "string" ? res.detail : undefined;
+      }
+      force();
+
+      const hasMore = run.items.slice(i + 1).some((x) => x.status === "queued");
+      if (hasMore && !run.stopped) {
+        const min = config.intervalMinSeconds;
+        const max = Math.max(min, config.intervalMaxSeconds);
+        const waitMs = (min + Math.random() * (max - min)) * 1000;
+        const until = Date.now() + waitMs;
+        while (Date.now() < until && !run.stopped && aliveRef.current) await sleep(250);
+      }
+    }
+
+    for (const it of run.items) if (it.status === "queued") it.status = "stopped";
+    run.finished = true;
+    force();
+    onChanged();
+  };
+
+  const togglePause = () => {
+    const run = runRef.current;
+    if (!run || run.finished) return;
+    run.paused = !run.paused;
+    force();
+  };
+
+  const stopSend = () => {
+    const run = runRef.current;
+    if (!run || run.finished) return;
+    run.stopped = true;
+    run.paused = false;
+    force();
+  };
+
+  const sendingLocked = phase === "sending" && !!runRef.current && !runRef.current.finished;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !sendingLocked) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, sendingLocked]);
+
+  const backdropClose = () => {
+    if (!sendingLocked) onClose();
+  };
+
+  const wrapClass =
+    "fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4";
+  const modalClass =
+    "hide-scrollbar max-h-[calc(100dvh-2rem)] w-full max-w-2xl overflow-y-auto rounded-2xl border border-border bg-surface p-5 shadow-xl";
+
+  if (phase === "preparing") {
+    return (
+      <div className={wrapClass} onMouseDown={(e) => e.target === e.currentTarget && backdropClose()}>
+        <div role="dialog" aria-modal="true" aria-label={t("followups.batch.auto.title")} className={modalClass}>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="font-display text-lg">{t("followups.batch.auto.title")}</h2>
+              <p className="mt-0.5 flex items-center gap-2 text-sm text-muted">
+                <Loader2 className="size-3.5 animate-spin" /> {t("followups.batch.auto.probing")}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("followups.close")}
+              className="cursor-pointer rounded p-1 text-faint transition hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+          <p className="mt-3 rounded-md border-l-2 border-faint bg-surface-hover px-2.5 py-1.5 text-[11px] leading-relaxed text-muted">
+            {t("followups.batch.auto.probeHint")}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === "preview") {
+    const selectedCount = rows.length;
+    const subParts = [
+      t("followups.batch.selected", { n: selectedCount }),
+      t("followups.batch.auto.willSend", { n: plan.sendable.length }),
+      ...(plan.discarded.length ? [t("followups.batch.auto.willDiscard", { n: plan.discarded.length })] : []),
+      t("followups.batch.auto.willSkip", { n: plan.skipped.length }),
+    ];
+    return (
+      <div className={wrapClass} onMouseDown={(e) => e.target === e.currentTarget && backdropClose()}>
+        <div role="dialog" aria-modal="true" aria-label={t("followups.batch.auto.title")} className={modalClass}>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="font-display text-lg">{t("followups.batch.auto.title")}</h2>
+              <p className="mt-0.5 text-sm text-muted">{subParts.join(" · ")}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("followups.close")}
+              className="cursor-pointer rounded p-1 text-faint transition hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+
+          {hrGroups.length > 0 && (
+            <>
+              <p className="mt-3 text-[11px] font-semibold text-muted">
+                {t("followups.batch.auto.hrHeading", { n: hrGroups.length })}
+              </p>
+              {hrGroups.map((g) => {
+                const keepNum = Object.prototype.hasOwnProperty.call(keepByHr, g.key) ? keepByHr[g.key] : g.rows[0].num;
+                const discardRest = discardByHr[g.key] !== false;
+                return (
+                  <div key={g.key} className="mt-1.5 rounded-lg border border-border border-l-[3px] border-l-brand bg-surface/70 px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-sm">
+                      <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-text">
+                        同一 HR
+                      </span>
+                      <b>{g.hrName || "—"}</b>
+                      <span className="flex flex-wrap items-center gap-1 text-xs text-faint">
+                        · {g.company} <PlatformTag platform={g.platform} /> · {t("followups.batch.auto.hrMeta", { n: g.rows.length })}
+                      </span>
+                    </div>
+                    {g.rows.map((r) => {
+                      const on = r.num === keepNum;
+                      return (
+                        <label
+                          key={r.num}
+                          className={cn(
+                            "mt-1.5 flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm",
+                            on ? "border-brand bg-brand-soft" : "border-border bg-surface hover:bg-surface-hover",
+                          )}
+                        >
+                          <input
+                            type="radio"
+                            name={`keep-${g.key}`}
+                            checked={on}
+                            onChange={() => setKeepByHr((prev) => ({ ...prev, [g.key]: r.num }))}
+                            className="size-3.5 accent-brand"
+                          />
+                          <span className="min-w-0">
+                            <a
+                              href={r.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={t("followups.batch.auto.jobAria")}
+                              className="inline-flex items-center gap-0.5 font-semibold text-brand-text underline decoration-dotted underline-offset-2 hover:decoration-solid"
+                            >
+                              {r.role}
+                              <ExternalLink className="size-3" aria-hidden />
+                            </a>{" "}
+                            <span className="text-xs text-faint">
+                              {t("followups.batch.auto.hrRowMeta", { num: r.num, score: r.score, days: r.days })}
+                            </span>
+                          </span>
+                          <span className={cn("ml-auto whitespace-nowrap text-[11px]", on ? "font-medium text-brand-text" : "text-faint")}>
+                            {on ? t("followups.batch.auto.keepHint") : t("followups.batch.auto.otherDiscardHint")}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    <label className="mt-1.5 flex cursor-pointer items-center gap-1.5 text-xs text-muted">
+                      <input
+                        type="checkbox"
+                        checked={discardRest}
+                        onChange={(e) => setDiscardByHr((prev) => ({ ...prev, [g.key]: e.target.checked }))}
+                        className="size-3.5 accent-brand"
+                      />
+                      {t("followups.batch.auto.discardRest", { n: g.rows.length - 1 })}
+                    </label>
+                  </div>
+                );
+              })}
+            </>
+          )}
+
+          {plan.skipped.length > 0 && (
+            <>
+              <p className="mt-3 text-[11px] font-semibold text-muted">
+                {t("followups.batch.auto.skippedHeading", { n: plan.skipped.length })}
+              </p>
+              <div className="mt-1.5 flex flex-col gap-1.5">
+                {plan.skipped.map((s) => (
+                  <div
+                    key={s.row.num}
+                    className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm"
+                  >
+                    <span className="min-w-0">
+                      <b>{s.row.company}</b>{" "}
+                      <span className="text-faint">
+                        {s.row.role} · #{s.row.num}
+                      </span>{" "}
+                      <span className="text-amber-700 dark:text-amber-300">{skipReasonText(s)}</span>
+                    </span>
+                    <span className="ml-auto">
+                      <PlatformTag platform={s.row.platform} />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          <p className="mt-3 text-[11px] font-semibold text-muted">
+            {t("followups.batch.auto.sendHeading", { n: plan.sendable.length })}
+          </p>
+          {plan.sendable.length ? (
+            <div className="mt-1.5 flex flex-col gap-1.5">
+              {plan.sendable.map((r) => (
+                <div
+                  key={r.num}
+                  className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm"
+                >
+                  <span className="min-w-0">
+                    <b>{r.company}</b>{" "}
+                    <span className="text-faint">
+                      {r.role} · #{r.num}
+                    </span>
+                  </span>
+                  <PlatformTag platform={r.platform} />
+                  <details className="ml-auto text-[11px] open:ml-0 open:basis-full">
+                    <summary className="cursor-pointer list-none text-brand-text [&::-webkit-details-marker]:hidden">
+                      {t("followups.batch.auto.script")}
+                    </summary>
+                    <div className="mt-1.5 rounded-lg bg-surface-hover px-2.5 py-2 text-xs leading-relaxed text-foreground">
+                      {r.message}
+                    </div>
+                  </details>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-1.5 rounded-lg border border-dashed border-border px-3 py-4 text-center text-sm text-faint">
+              {t("followups.batch.auto.sendEmpty")}
+            </div>
+          )}
+
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+            <span className="mr-auto text-[11px] text-faint">
+              {t("followups.batch.auto.intervalFooter", {
+                min: config.intervalMinSeconds,
+                maxSeconds: config.intervalMaxSeconds,
+                limit: config.maxPerBatch,
+              })}{" "}
+              <a
+                href="/config#followup"
+                className="text-brand-text underline decoration-dotted underline-offset-2 hover:decoration-solid"
+              >
+                {t("followups.batch.auto.config")}
+              </a>
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-md px-3 py-2 text-sm text-muted transition hover:text-foreground"
+            >
+              {t("followups.cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={() => void startSend()}
+              disabled={plan.sendable.length === 0}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-brand px-3 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:pointer-events-none disabled:opacity-45"
+            >
+              <Zap className="size-3.5" />
+              {plan.discarded.length
+                ? t("followups.batch.auto.startWithDiscard", { n: plan.sendable.length, m: plan.discarded.length })
+                : t("followups.batch.auto.start", { n: plan.sendable.length })}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------- 进度 ----------
+  const run = runRef.current;
+  if (!run) return null;
+  const counts = { sent: 0, uncertain: 0, failed: 0, queued: 0, sending: 0, stopped: 0 };
+  for (const it of run.items) counts[it.status] += 1;
+  const total = run.items.length;
+  const done = counts.sent + counts.uncertain + counts.failed;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const discardedCount = run.discarded.length;
+  const skippedCount = run.skipped.length;
+
+  const subParts = [
+    t("followups.batch.progress.done", { done, total }),
+    t("followups.batch.progress.sentCount", { n: counts.sent }),
+    t("followups.batch.progress.uncertainCount", { n: counts.uncertain }),
+    t("followups.batch.progress.failedCount", { n: counts.failed }),
+    t("followups.batch.progress.skippedCount", { n: skippedCount }),
+    ...(discardedCount ? [t("followups.batch.progress.discardedCount", { n: discardedCount })] : []),
+  ];
+
+  const statusOf = (it: ProgressItem) => {
+    switch (it.status) {
+      case "sent":
+        return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-emerald-700 dark:text-emerald-400"><Check className="size-3.5" />{t("followups.batch.progress.status.sent")}</span>;
+      case "uncertain":
+        return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-amber-700 dark:text-amber-300">{t("followups.batch.progress.status.uncertain")}</span>;
+      case "failed":
+        return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-red-600 dark:text-red-400"><X className="size-3.5" />{t("followups.batch.progress.status.failed")}</span>;
+      case "stopped":
+        return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-faint"><Square className="size-3" />{t("followups.batch.progress.status.stopped")}</span>;
+      case "sending":
+        return <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium text-brand-text"><Loader2 className="size-3.5 animate-spin" />{t("followups.batch.progress.status.sending")}</span>;
+      default:
+        return <span className="whitespace-nowrap text-xs text-faint">{run.paused ? t("followups.batch.progress.status.pausedQueued") : t("followups.batch.progress.status.queued")}</span>;
+    }
+  };
+
+  const summaryParts: string[] = [];
+  if (counts.sent) summaryParts.push(t("followups.batch.progress.summarySent", { n: counts.sent }));
+  if (counts.uncertain) summaryParts.push(t("followups.batch.progress.summaryUncertain", { n: counts.uncertain }));
+  if (counts.failed) summaryParts.push(t("followups.batch.progress.summaryFailed", { n: counts.failed }));
+  if (counts.stopped) summaryParts.push(t("followups.batch.progress.summaryStopped", { n: counts.stopped }));
+  if (discardedCount) summaryParts.push(t("followups.batch.progress.summaryDiscarded", { n: discardedCount }));
+
+  return (
+    <div className={wrapClass} onMouseDown={(e) => e.target === e.currentTarget && backdropClose()}>
+      <div role="dialog" aria-modal="true" aria-label={t("followups.batch.progress.title")} className={modalClass}>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="font-display text-lg">{t("followups.batch.progress.title")}</h2>
+            <p className="mt-0.5 text-sm text-muted">{subParts.join(" · ")}</p>
+          </div>
+          {run.finished && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("followups.close")}
+              className="cursor-pointer rounded p-1 text-faint transition hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
+          <div className="h-full rounded-full bg-brand transition-[width] duration-200" style={{ width: `${pct}%` }} />
+        </div>
+
+        <div className="mt-3 flex flex-col gap-1.5">
+          {run.items.map((it) => (
+            <div key={it.row.num} className="flex items-start justify-between gap-3 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm">
+              <span className="min-w-0">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <b>{it.row.company}</b>
+                  <span className="text-faint">
+                    {it.row.role} · #{it.row.num}
+                  </span>
+                  <PlatformTag platform={it.row.platform} />
+                </span>
+                {it.status === "sent" && (
+                  <span className="mt-0.5 block text-[11px] text-faint">{t("followups.batch.progress.sentNote")}</span>
+                )}
+                {(it.status === "uncertain" || it.status === "failed") && (
+                  <span className="mt-0.5 block text-[11px] text-faint">
+                    {it.status === "uncertain" ? it.reasonText : reasonTextFor(it.reasonCode)}
+                    {" "}
+                    <a
+                      href={it.row.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-brand-text underline decoration-dotted underline-offset-2"
+                    >
+                      {t("followups.batch.progress.openChat")}
+                    </a>
+                  </span>
+                )}
+                {it.status === "failed" && it.detail && it.detail !== it.reasonCode && (
+                  <span className="mt-0.5 block break-words font-mono text-[11px] text-faint">{it.detail}</span>
+                )}
+              </span>
+              {statusOf(it)}
+            </div>
+          ))}
+        </div>
+
+        {discardedCount > 0 && (
+          <>
+            <p className="mt-3 text-[11px] font-semibold text-muted">
+              {t("followups.batch.progress.discardedHeading", { n: discardedCount })}
+            </p>
+            <div className="mt-1.5 flex flex-col gap-1.5">
+              {run.discarded.map((d) => (
+                <div key={d.row.num} className="flex items-start justify-between gap-3 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm">
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <b>{d.row.company}</b>
+                      <span className="text-faint">
+                        {d.row.role} · #{d.row.num}
+                      </span>
+                      <PlatformTag platform={d.row.platform} />
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-faint">{t("followups.batch.progress.discardNote")}</span>
+                  </span>
+                  <span className="whitespace-nowrap text-xs text-faint">{t("followups.batch.progress.discardedTag")}</span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {skippedCount > 0 && (
+          <>
+            <p className="mt-3 text-[11px] font-semibold text-muted">
+              {t("followups.batch.auto.skippedHeading", { n: skippedCount })}
+            </p>
+            <div className="mt-1.5 flex flex-col gap-1.5">
+              {run.skipped.map((s) => (
+                <div key={s.row.num} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm">
+                  <span className="min-w-0">
+                    <b>{s.row.company}</b>{" "}
+                    <span className="text-faint">
+                      {s.row.role} · #{s.row.num}
+                    </span>{" "}
+                    <span className="text-amber-700 dark:text-amber-300">{s.reasonText}</span>
+                  </span>
+                  <span className="whitespace-nowrap text-xs text-faint">{t("followups.batch.progress.skippedTag")}</span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {run.finished && (
+          <div className="mt-3 rounded-lg border border-border bg-surface-hover px-2.5 py-2 text-xs leading-relaxed text-muted">
+            {t("followups.batch.progress.summaryPrefix")}
+            {summaryParts.join(t("followups.batch.progress.listSep"))}
+            {t("followups.batch.progress.summaryTail", { n: skippedCount })}
+          </div>
+        )}
+
+        <p className="mt-3 text-[11px] leading-relaxed text-faint">
+          {run.finished ? "" : run.paused ? t("followups.batch.progress.hintPaused") : t("followups.batch.progress.hintRunning")}
+        </p>
+
+        <div className="mt-3 flex items-center justify-end gap-2">
+          {run.finished ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className="cursor-pointer rounded-md bg-brand px-3 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200"
+            >
+              {t("followups.batch.progress.finishing")}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={togglePause}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover"
+              >
+                {run.paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+                {run.paused ? t("followups.batch.progress.resume") : t("followups.batch.progress.pause")}
+              </button>
+              <button
+                type="button"
+                onClick={stopSend}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-muted transition hover:text-foreground"
+              >
+                <Square className="size-3.5" />
+                {t("followups.batch.progress.stop")}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

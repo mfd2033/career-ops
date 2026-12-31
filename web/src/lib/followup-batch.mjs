@@ -1,0 +1,265 @@
+// 跟进页「批量检查聊天记录」与「批量自动跟进」的纯口径（node --test 直接测）。
+//
+// 这里只做不依赖网络 / 页面 DOM 的决策：
+//   • 批量自动跟进的配置默认值与校验（发送间隔、单批上限，存 config/profile.yml → followup_batch）；
+//   • 同一 HR 归组与「留哪条、其余标已放弃」的派生（预演窗与进度窗共用同一份结果）；
+//   • 聊天记录核对结果的分类（未记录的跟进 / 对方已回复 / 无新情况 / 认不出）；
+//   • 从职位链接取平台职位编号（扩展按编号把会话对回 tracker 行）。
+// 真正的读消息列表、发消息在扩展侧；写记录 / 改状态走既有 API。
+
+/** 批量自动跟进的默认配置；与 config/profile.yml → followup_batch 同键。 */
+export const BATCH_FOLLOWUP_DEFAULTS = Object.freeze({
+  intervalMinSeconds: 30,
+  intervalMaxSeconds: 60,
+  maxPerBatch: 20,
+});
+
+/** 配置页下拉框的顺序与范围（秒）；区间 [min, max] 随机等待。 */
+export const BATCH_INTERVAL_OPTIONS = Object.freeze([
+  [30, 60],
+  [60, 90],
+  [90, 180],
+]);
+
+const BATCH_LIMITS = { minInterval: 5, maxInterval: 600, minBatch: 1, maxBatch: 200 };
+
+/** 任意来源（profile.yml / API body）→ 合法配置；不合法字段回落到默认值。 */
+export function normalizeBatchConfig(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const int = (v, fallback) => {
+    const n = Number(v);
+    return Number.isInteger(n) ? n : fallback;
+  };
+  let min = int(src.intervalMinSeconds, BATCH_FOLLOWUP_DEFAULTS.intervalMinSeconds);
+  let max = int(src.intervalMaxSeconds, BATCH_FOLLOWUP_DEFAULTS.intervalMaxSeconds);
+  const limit = int(src.maxPerBatch, BATCH_FOLLOWUP_DEFAULTS.maxPerBatch);
+  if (min < BATCH_LIMITS.minInterval || min > BATCH_LIMITS.maxInterval) min = BATCH_FOLLOWUP_DEFAULTS.intervalMinSeconds;
+  if (max < BATCH_LIMITS.minInterval || max > BATCH_LIMITS.maxInterval) max = BATCH_FOLLOWUP_DEFAULTS.intervalMaxSeconds;
+  if (max < min) [min, max] = [BATCH_FOLLOWUP_DEFAULTS.intervalMinSeconds, BATCH_FOLLOWUP_DEFAULTS.intervalMaxSeconds];
+  const maxPerBatch =
+    limit >= BATCH_LIMITS.minBatch && limit <= BATCH_LIMITS.maxBatch ? limit : BATCH_FOLLOWUP_DEFAULTS.maxPerBatch;
+  return { intervalMinSeconds: min, intervalMaxSeconds: max, maxPerBatch };
+}
+
+/** POST 用严格校验：任何一项不合法都整批拒绝，不静默回默认。 */
+export function validateBatchConfig(input) {
+  const src = input && typeof input === "object" ? input : {};
+  const keys = ["intervalMinSeconds", "intervalMaxSeconds", "maxPerBatch"];
+  for (const key of keys) {
+    const n = Number(src[key]);
+    if (!Number.isInteger(n)) return { ok: false, error: `${key} must be an integer` };
+  }
+  const { intervalMinSeconds: min, intervalMaxSeconds: max, maxPerBatch } = src;
+  if (min < BATCH_LIMITS.minInterval || max > BATCH_LIMITS.maxInterval) {
+    return { ok: false, error: `interval must be between ${BATCH_LIMITS.minInterval} and ${BATCH_LIMITS.maxInterval} seconds` };
+  }
+  if (max < min) return { ok: false, error: "intervalMaxSeconds must be >= intervalMinSeconds" };
+  if (maxPerBatch < BATCH_LIMITS.minBatch || maxPerBatch > BATCH_LIMITS.maxBatch) {
+    return { ok: false, error: `maxPerBatch must be between ${BATCH_LIMITS.minBatch} and ${BATCH_LIMITS.maxBatch}` };
+  }
+  return { ok: true, config: { intervalMinSeconds: min, intervalMaxSeconds: max, maxPerBatch } };
+}
+
+/**
+ * 从职位链接里取平台职位编号（与扩展返回的会话 jobId 对账）：
+ *   BOSS:   /job_detail/<encryptJobId>.html
+ *   猎聘:   /job/<数字>.shtml 或 /a/<数字>.shtml（猎头职位，编号空间不同）
+ *   智联:   jobs.zhaopin.com/<jobNumber>.htm 或 /job/<jobNumber>.htm
+ * 其余平台 / 非法链接返回 null（调用方按「不支持」处理）。
+ */
+export function jobIdFromPostingUrl(url) {
+  if (typeof url !== "string" || !url) return null;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname;
+  if (host === "zhipin.com" || host.endsWith(".zhipin.com")) {
+    const m = path.match(/\/job_detail\/([A-Za-z0-9_-]+)\.html?/);
+    return m ? m[1] : null;
+  }
+  if (host === "liepin.com" || host.endsWith(".liepin.com")) {
+    const m = path.match(/\/(?:job|a)\/(\d+)\.shtml?/);
+    return m ? m[1] : null;
+  }
+  if (host === "zhaopin.com" || host.endsWith(".zhaopin.com")) {
+    const m = path.match(/\/([A-Za-z0-9]+)\.htm?l?/);
+    if (!m) return null;
+    return m[1];
+  }
+  return null;
+}
+
+/**
+ * 选中行按 HR 身份归组。
+ * 行需带 hrKey（扩展探测得到的招聘者身份：优先平台编号，退而求其次「name:公司:姓名」）；
+ * 没有 hrKey 的行进 noHr，不按名字猜同一人。
+ */
+export function groupByHr(rows) {
+  const list = Array.isArray(rows) ? rows.filter((r) => r && typeof r === "object") : [];
+  const byHr = new Map();
+  const singles = [];
+  const noHr = [];
+  for (const row of list) {
+    const key = typeof row.hrKey === "string" ? row.hrKey.trim() : "";
+    if (!key) {
+      noHr.push(row);
+      continue;
+    }
+    if (!byHr.has(key)) byHr.set(key, []);
+    byHr.get(key).push(row);
+  }
+  const groups = [];
+  for (const [key, groupRows] of byHr) {
+    if (groupRows.length === 1) {
+      singles.push(groupRows[0]);
+      continue;
+    }
+    const first = groupRows[0];
+    groups.push({
+      key,
+      hrName: first.hrName || "",
+      company: first.company || "",
+      platform: first.platform || "",
+      rows: groupRows,
+    });
+  }
+  return { groups, singles, noHr };
+}
+
+/**
+ * 批量自动跟进的预演派生（纯函数，UI 改单选 / 取消「其余标已放弃」都重算它）。
+ *
+ * @param rows 选中且可自动发送的 tracker 行（需含 num / company / hrKey?）
+ * @param opts.keepByHr        { [hrKey]: 保留的行号 }；缺省保留该组第一行
+ * @param opts.discardRestByHr { [hrKey]: boolean }；缺省 true（其余标已放弃）
+ * @param opts.manualMissing   { [num]: string[] } 话术里还没替换掉的手填占位符
+ * @param opts.maxPerBatch     单批上限（默认 20）
+ * @returns {{ sendable: object[], discarded: {row:object, keepNum:number}[], skipped: {row:object, reason:string, tokens?:string[], keptNum?:number}[] }}
+ */
+export function buildBatchPlan(rows, opts = {}) {
+  const list = Array.isArray(rows) ? rows.filter((r) => r && typeof r === "object") : [];
+  const keepByHr = opts.keepByHr && typeof opts.keepByHr === "object" ? opts.keepByHr : {};
+  const discardRestByHr = opts.discardRestByHr && typeof opts.discardRestByHr === "object" ? opts.discardRestByHr : {};
+  const manualMissing = opts.manualMissing && typeof opts.manualMissing === "object" ? opts.manualMissing : {};
+  const maxPerBatch =
+    Number.isInteger(opts.maxPerBatch) && opts.maxPerBatch > 0 ? opts.maxPerBatch : BATCH_FOLLOWUP_DEFAULTS.maxPerBatch;
+
+  const sendable = [];
+  const discarded = [];
+  const skipped = [];
+  const companySeen = new Set();
+
+  const trySend = (row, { noHr = false } = {}) => {
+    const tokens = Array.isArray(manualMissing[row.num]) ? manualMissing[row.num] : [];
+    if (tokens.length) {
+      skipped.push({ row, reason: "manual-placeholder", tokens });
+      return;
+    }
+    if (sendable.length >= maxPerBatch) {
+      skipped.push({ row, reason: "over-limit" });
+      return;
+    }
+    const company = String(row.company || "").trim();
+    if (noHr && company && companySeen.has(company)) {
+      skipped.push({ row, reason: "same-company-unknown-hr" });
+      return;
+    }
+    sendable.push(row);
+    if (company) companySeen.add(company);
+  };
+
+  const { groups, singles, noHr } = groupByHr(list);
+  for (const group of groups) {
+    const keepNum = Object.prototype.hasOwnProperty.call(keepByHr, group.key) ? keepByHr[group.key] : group.rows[0].num;
+    const keepRow = group.rows.find((r) => r.num === keepNum) || group.rows[0];
+    const discardRest = discardRestByHr[group.key] !== false;
+    for (const row of group.rows) {
+      if (row === keepRow) {
+        trySend(row);
+      } else if (discardRest) {
+        discarded.push({ row, keepNum: keepRow.num });
+      } else {
+        skipped.push({ row, reason: "hr-kept-other" });
+      }
+    }
+  }
+  for (const row of singles) trySend(row);
+  for (const row of noHr) trySend(row, { noHr: true });
+
+  return { sendable, discarded, skipped };
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * 把扩展扫回的会话列表（按平台 + 职位编号）对回待跟进行，得出每行结论：
+ *   unrecorded — 最后一条是我方发的，且日期晚于已记录的最后跟进日（或从未记录）
+ *   replied    — 最后一条是对方（HR）发的
+ *   none       — 没有该职位的会话，或最后一条我方消息不晚于已记录日期
+ *   unknown    — 对不上编号 / 会话缺时间或分不清谁发的（不猜）
+ *   unsupported— 平台不支持（前程无忧）或缺职位编号
+ *
+ * @param rows [{ num, platform, jobId, lastFollowupDate }]
+ * @param sessions [{ platform, jobId, hrId?, hrName?, lastText?, lastDate?, lastFrom? }]
+ */
+export function classifyChatCheck(rows, sessions) {
+  const list = Array.isArray(rows) ? rows : [];
+  const pool = Array.isArray(sessions) ? sessions : [];
+  const byKey = new Map();
+  for (const s of pool) {
+    if (!s || typeof s !== "object") continue;
+    const platform = String(s.platform || "").toLowerCase();
+    const jobId = String(s.jobId || "").toLowerCase();
+    if (!platform || !jobId) continue;
+    const key = `${platform}:${jobId}`;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(s);
+  }
+
+  return list.map((row) => {
+    const platform = String(row.platform || "").toLowerCase();
+    const jobId = String(row.jobId || "").toLowerCase();
+    if (!platform || !jobId || platform === "51job") {
+      return { num: row.num, kind: "unsupported" };
+    }
+    const hits = byKey.get(`${platform}:${jobId}`) || [];
+    if (!hits.length) return { num: row.num, kind: "none" };
+    // 同一职位理论上只有一条会话；若有多条，取最后日期最新的一条来判。
+    const session = hits
+      .slice()
+      .sort((a, b) => String(b.lastDate || "").localeCompare(String(a.lastDate || "")))[0];
+    const date = ISO_DATE.test(String(session.lastDate || "")) ? session.lastDate : null;
+    const from = session.lastFrom === "me" || session.lastFrom === "hr" ? session.lastFrom : null;
+    const base = {
+      num: row.num,
+      date,
+      text: typeof session.lastText === "string" ? session.lastText : "",
+      contact: typeof session.hrName === "string" ? session.hrName : "",
+      hrId: session.hrId || "",
+      hrKey: session.hrKey || "",
+    };
+    if (!date || !from) return { ...base, kind: "unknown" };
+    if (from === "hr") return { ...base, kind: "replied" };
+    const lastFollowup = ISO_DATE.test(String(row.lastFollowupDate || "")) ? row.lastFollowupDate : null;
+    if (lastFollowup && date <= lastFollowup) return { ...base, kind: "none" };
+    return { ...base, kind: "unrecorded" };
+  });
+}
+
+/** 聊天记录补录时写给 data/follow-ups.md 的备注（带来源前缀，便于识别与事后撤回）。 */
+export function buildBackfillNotes(text) {
+  const cleaned = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  return cleaned ? `聊天记录补录：${cleaned}` : "聊天记录补录（核对聊天记录发现）";
+}
+
+/** 同一 HR 重复时，被放弃那行的状态变更备注。 */
+export function buildSameHrDiscardNote(keepNum) {
+  return `同一HR保留 #${keepNum}，其余标已放弃`;
+}
+
+/** 聊天记录检测到对方回复时，改为已回复的状态变更备注。 */
+export const CHAT_REPLIED_STATUS_NOTE = "聊天记录检测到对方回复";

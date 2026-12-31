@@ -1,0 +1,162 @@
+// 批量检查 / 批量自动跟进 纯逻辑：配置校验、职位编号提取、同一 HR 归组与预演派生、聊天核对分类。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  BATCH_FOLLOWUP_DEFAULTS,
+  BATCH_INTERVAL_OPTIONS,
+  buildBackfillNotes,
+  buildBatchPlan,
+  buildSameHrDiscardNote,
+  classifyChatCheck,
+  groupByHr,
+  jobIdFromPostingUrl,
+  normalizeBatchConfig,
+  validateBatchConfig,
+} from "../../src/lib/followup-batch.mjs";
+
+function makeRow(num, company, extra = {}) {
+  return { num, company, role: `岗位${num}`, platform: "boss", hrKey: `boss:hr${num}`, hrName: `HR${num}`, ...extra };
+}
+
+test("normalizeBatchConfig：空/脏输入回落默认，合法值保留", () => {
+  assert.deepEqual(normalizeBatchConfig(null), BATCH_FOLLOWUP_DEFAULTS);
+  assert.deepEqual(normalizeBatchConfig({ intervalMinSeconds: "abc", maxPerBatch: 0 }), BATCH_FOLLOWUP_DEFAULTS);
+  assert.deepEqual(normalizeBatchConfig({ intervalMinSeconds: 90, intervalMaxSeconds: 60 }), BATCH_FOLLOWUP_DEFAULTS);
+  assert.deepEqual(normalizeBatchConfig({ intervalMinSeconds: 60, intervalMaxSeconds: 90, maxPerBatch: 12 }), {
+    intervalMinSeconds: 60,
+    intervalMaxSeconds: 90,
+    maxPerBatch: 12,
+  });
+});
+
+test("validateBatchConfig：严格拒绝非整数、越界、max<min", () => {
+  assert.equal(validateBatchConfig({ intervalMinSeconds: 30, intervalMaxSeconds: 60, maxPerBatch: 20 }).ok, true);
+  assert.equal(validateBatchConfig({ intervalMinSeconds: 30.5, intervalMaxSeconds: 60, maxPerBatch: 20 }).ok, false);
+  assert.equal(validateBatchConfig({ intervalMinSeconds: 1, intervalMaxSeconds: 60, maxPerBatch: 20 }).ok, false);
+  assert.equal(validateBatchConfig({ intervalMinSeconds: 90, intervalMaxSeconds: 60, maxPerBatch: 20 }).ok, false);
+  assert.equal(validateBatchConfig({ intervalMinSeconds: 30, intervalMaxSeconds: 60, maxPerBatch: 0 }).ok, false);
+  assert.equal(validateBatchConfig({ intervalMinSeconds: 30, intervalMaxSeconds: 60, maxPerBatch: 201 }).ok, false);
+  const ok = validateBatchConfig({ intervalMinSeconds: 60, intervalMaxSeconds: 90, maxPerBatch: 12 });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.config.maxPerBatch, 12);
+});
+
+test("配置页下拉的每个区间都合法且不小于默认", () => {
+  for (const [min, max] of BATCH_INTERVAL_OPTIONS) {
+    const res = validateBatchConfig({ intervalMinSeconds: min, intervalMaxSeconds: max, maxPerBatch: 20 });
+    assert.equal(res.ok, true, `${min}-${max} 应合法`);
+  }
+});
+
+test("jobIdFromPostingUrl：三站取编号，其余返回 null", () => {
+  assert.equal(jobIdFromPostingUrl("https://www.zhipin.com/job_detail/9a8b7c6d5e4f.html?lid=1"), "9a8b7c6d5e4f");
+  assert.equal(jobIdFromPostingUrl("https://www.liepin.com/job/1986192773.shtml"), "1986192773");
+  assert.equal(jobIdFromPostingUrl("https://www.liepin.com/a/1986192773.shtml"), "1986192773");
+  assert.equal(jobIdFromPostingUrl("https://jobs.zhaopin.com/CC000000000J00000000000.htm"), "CC000000000J00000000000");
+  assert.equal(jobIdFromPostingUrl("https://www.zhaopin.com/jobdetail/CC123.htm"), "CC123");
+  assert.equal(jobIdFromPostingUrl("https://jobs.51job.com/all/171865790.html"), null);
+  assert.equal(jobIdFromPostingUrl("https://example.com/job/1"), null);
+  assert.equal(jobIdFromPostingUrl("not a url"), null);
+  assert.equal(jobIdFromPostingUrl(null), null);
+});
+
+test("groupByHr：同一 hrKey 归一组，唯一 hrKey 进 singles，无 hrKey 进 noHr", () => {
+  const rows = [
+    makeRow(1, "科锐国际", { hrKey: "boss:li", hrName: "李女士" }),
+    makeRow(2, "科锐国际", { hrKey: "boss:li", hrName: "李女士" }),
+    makeRow(3, "曙光", { hrKey: "boss:zhang" }),
+    makeRow(4, "双汇", { hrKey: null }),
+  ];
+  const res = groupByHr(rows);
+  assert.equal(res.groups.length, 1);
+  assert.equal(res.groups[0].key, "boss:li");
+  assert.deepEqual(res.groups[0].rows.map((r) => r.num), [1, 2]);
+  assert.deepEqual(res.singles.map((r) => r.num), [3]);
+  assert.deepEqual(res.noHr.map((r) => r.num), [4]);
+});
+
+test("buildBatchPlan：同一 HR 默认留第一条，其余标已放弃；可改保留项", () => {
+  const rows = [
+    makeRow(1, "科锐国际", { hrKey: "boss:li" }),
+    makeRow(2, "科锐国际", { hrKey: "boss:li" }),
+    makeRow(3, "曙光", { hrKey: "boss:zhang" }),
+  ];
+  const plan = buildBatchPlan(rows);
+  assert.deepEqual(plan.sendable.map((r) => r.num), [1, 3]);
+  assert.deepEqual(plan.discarded.map((d) => [d.row.num, d.keepNum]), [[2, 1]]);
+  assert.equal(plan.skipped.length, 0);
+
+  const switched = buildBatchPlan(rows, { keepByHr: { "boss:li": 2 } });
+  assert.deepEqual(switched.sendable.map((r) => r.num), [2, 3]);
+  assert.deepEqual(switched.discarded.map((d) => [d.row.num, d.keepNum]), [[1, 2]]);
+
+  const kept = buildBatchPlan(rows, { discardRestByHr: { "boss:li": false } });
+  assert.deepEqual(kept.discarded, []);
+  assert.deepEqual(kept.skipped.map((s) => [s.row.num, s.reason]), [[2, "hr-kept-other"]]);
+});
+
+test("buildBatchPlan：手填占位符跳过、超上限跳过、认不出 HR 的同公司只发一条", () => {
+  const rows = [
+    makeRow(1, "郑州如阳"),
+    makeRow(2, "甲", { hrKey: null, company: "甲" }),
+    makeRow(3, "甲", { hrKey: null, company: "甲" }),
+    makeRow(4, "乙", { hrKey: null, company: "乙" }),
+  ];
+  const plan = buildBatchPlan(rows, { manualMissing: { 1: ["{城市}"] }, maxPerBatch: 3 });
+  assert.deepEqual(
+    plan.skipped.map((s) => [s.row.num, s.reason]),
+    [
+      [1, "manual-placeholder"],
+      [3, "same-company-unknown-hr"],
+    ],
+  );
+  assert.deepEqual(plan.sendable.map((r) => r.num), [2, 4]);
+  assert.deepEqual(plan.skipped[0].tokens, ["{城市}"]);
+
+  const capped = buildBatchPlan(rows.map((r, i) => ({ ...r, num: 10 + i, company: `公司${i}`, hrKey: `k${i}` })), {
+    maxPerBatch: 2,
+  });
+  assert.deepEqual(capped.sendable.map((r) => r.num), [10, 11]);
+  assert.deepEqual(capped.skipped.map((s) => [s.row.num, s.reason]), [
+    [12, "over-limit"],
+    [13, "over-limit"],
+  ]);
+});
+
+test("classifyChatCheck：未记录 / 已记录不再报 / 对方回复 / 认不出 / 不支持", () => {
+  const rows = [
+    { num: 1, platform: "boss", jobId: "j1", lastFollowupDate: null },
+    { num: 2, platform: "boss", jobId: "j2", lastFollowupDate: "2026-12-26" },
+    { num: 3, platform: "zhaopin", jobId: "j3", lastFollowupDate: null },
+    { num: 4, platform: "liepin", jobId: "j4", lastFollowupDate: null },
+    { num: 5, platform: "boss", jobId: "j5", lastFollowupDate: null },
+    { num: 6, platform: "boss", jobId: "j6", lastFollowupDate: null },
+    { num: 7, platform: "51job", jobId: null, lastFollowupDate: null },
+  ];
+  const sessions = [
+    { platform: "boss", jobId: "j1", hrName: "张女士", lastText: "您好，想问下进度", lastDate: "2026-12-26", lastFrom: "me" },
+    { platform: "boss", jobId: "j2", hrName: "李先生", lastText: "上次的消息", lastDate: "2026-12-26", lastFrom: "me" },
+    { platform: "zhaopin", jobId: "j3", hrName: "王女士", lastText: "简历已收到", lastDate: "2026-12-29", lastFrom: "hr" },
+    { platform: "liepin", jobId: "j4", hrName: "刘女士", lastText: "还在吗", lastDate: null, lastFrom: "me" },
+    { platform: "boss", jobId: "j5", hrName: "赵先生", lastText: "之前沟通的岗位还在招吗", lastDate: "2026-12-15", lastFrom: "me" },
+  ];
+  const out = classifyChatCheck(rows, sessions);
+  assert.deepEqual(out.map((x) => [x.num, x.kind]), [
+    [1, "unrecorded"],
+    [2, "none"],
+    [3, "replied"],
+    [4, "unknown"],
+    [5, "unrecorded"],
+    [6, "none"],
+    [7, "unsupported"],
+  ]);
+  assert.equal(out[0].contact, "张女士");
+  assert.equal(out[0].date, "2026-12-26");
+  assert.equal(out[0].text, "您好，想问下进度");
+});
+
+test("聊天记录补录备注与同 HR 放弃备注带来源前缀", () => {
+  assert.equal(buildBackfillNotes("你好  在吗"), "聊天记录补录：你好 在吗");
+  assert.equal(buildBackfillNotes("  "), "聊天记录补录（核对聊天记录发现）");
+  assert.equal(buildSameHrDiscardNote(2103), "同一HR保留 #2103，其余标已放弃");
+});

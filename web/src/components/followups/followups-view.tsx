@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Ban, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, Search, Trash2, Zap } from "lucide-react";
+import { ArrowLeft, Ban, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, ScanSearch, Search, Trash2, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { fieldCls } from "@/components/ui/field-styles";
 import { CompanyLogo } from "@/components/company-logo";
 import { AutoFollowupDialog } from "@/components/followups/auto-followup-dialog";
+import { BatchAutoDialog } from "@/components/followups/batch-auto-dialog";
+import { BatchCheckDialog } from "@/components/followups/batch-check-dialog";
 import { ChatJumpButton } from "@/components/followups/chat-jump-button";
 import { LogDialog } from "@/components/followups/log-dialog";
 import { NextDateDialog } from "@/components/followups/next-date-dialog";
@@ -148,6 +150,17 @@ export function FollowupsView() {
   const [autoFor, setAutoFor] = useState<CadenceEntry | null>(null);
   const [pinFor, setPinFor] = useState<CadenceEntry | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // 批量操作：勾选当前筛选列表里的职位 → 批量检查聊天记录 / 批量自动跟进
+  const [selectedNums, setSelectedNums] = useState<Set<number>>(new Set());
+  const [checkScope, setCheckScope] = useState<{ mode: "selected" | "all"; entries: CadenceEntry[] } | null>(null);
+  const [autoEntries, setAutoEntries] = useState<CadenceEntry[] | null>(null);
+  const [batchToast, setBatchToast] = useState<string | null>(null);
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!batchToast) return;
+    const timer = setTimeout(() => setBatchToast(null), 5000);
+    return () => clearTimeout(timer);
+  }, [batchToast]);
   // Inline status edit (ADR-0077): the undo toast. The write itself is always
   // real (POST /api/status), undo included — status-log records both legs.
   const [statusToast, setStatusToast] = useState<{
@@ -270,6 +283,57 @@ export function FollowupsView() {
       return ((av as number) - (bv as number)) * dir;
     });
   }, [entries, tab, q, sortKey, dir]);
+
+  // 批量操作口径：只在当前筛选出的列表里选；前程无忧（聊天只在手机 App）不可批量检查 / 自动跟进。
+  const canBatchCheck = (e: CadenceEntry) => platformKeyFor(e.postingUrl) !== "51job";
+  const checkableFiltered = useMemo(() => filtered.filter(canBatchCheck), [filtered]);
+  const selectedEntries = useMemo(
+    () => checkableFiltered.filter((e) => selectedNums.has(e.num)),
+    [checkableFiltered, selectedNums],
+  );
+  // 列表变了（换 tab / 搜索 / 平台筛选 / refetch 后行离开）→ 把已不在可勾选范围里的选择清掉
+  useEffect(() => {
+    const visible = new Set(checkableFiltered.map((e) => e.num));
+    setSelectedNums((prev) => {
+      if (!prev.size) return prev;
+      let changed = false;
+      for (const n of prev) {
+        if (!visible.has(n)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set<number>();
+      for (const n of prev) if (visible.has(n)) next.add(n);
+      return next;
+    });
+  }, [checkableFiltered]);
+  useEffect(() => {
+    const el = selectAllRef.current;
+    if (el) el.indeterminate = selectedEntries.length > 0 && selectedEntries.length < checkableFiltered.length;
+  });
+
+  const toggleSelect = (num: number) =>
+    setSelectedNums((prev) => {
+      const next = new Set(prev);
+      if (next.has(num)) next.delete(num);
+      else next.add(num);
+      return next;
+    });
+
+  const openBatchCheck = () => {
+    const entriesForCheck = selectedEntries.length ? selectedEntries : checkableFiltered;
+    if (!entriesForCheck.length) {
+      setBatchToast(t("followups.batch.check.nothingCheckable"));
+      return;
+    }
+    setCheckScope({ mode: selectedEntries.length ? "selected" : "all", entries: entriesForCheck });
+  };
+  const openBatchAuto = () => {
+    if (!selectedEntries.length) return;
+    setAutoEntries(selectedEntries);
+  };
 
   // 冻结确认 = 真实写 Discarded（唯一写门：POST /api/status → set-status.mjs，
   // status-log 留痕）；成功后 refetch 让行自然离开列表，10s 内可撤销。
@@ -474,6 +538,71 @@ export function FollowupsView() {
         </div>
       )}
 
+      {/* 批量操作条：左侧全选 + 已选数；右侧「检查聊天记录」「批量自动跟进」 */}
+      {data?.available && filtered.length > 0 && (
+        <div
+          className={cn(
+            "mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2",
+            selectedEntries.length ? "border-brand bg-brand-soft" : "border-border bg-surface/55",
+          )}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                checked={checkableFiltered.length > 0 && selectedEntries.length === checkableFiltered.length}
+                onChange={(e) =>
+                  setSelectedNums(e.target.checked ? new Set(checkableFiltered.map((x) => x.num)) : new Set())
+                }
+                disabled={checkableFiltered.length === 0}
+                aria-label={t("followups.batch.selectAllAria")}
+                className="size-3.5 accent-brand disabled:opacity-35"
+              />
+              <span className={selectedEntries.length ? "font-medium text-foreground" : undefined}>
+                {t("followups.batch.selected", { n: selectedEntries.length })}
+              </span>
+            </label>
+            {selectedEntries.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setSelectedNums(new Set())}
+                className="cursor-pointer text-xs text-brand-text underline decoration-dotted underline-offset-2 transition-colors hover:decoration-solid"
+              >
+                {t("followups.batch.clear")}
+              </button>
+            ) : (
+              <span className="text-faint">{t("followups.batch.hint")}</span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openBatchCheck}
+              disabled={checkableFiltered.length === 0}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <ScanSearch className="size-3.5" aria-hidden />
+              {selectedEntries.length
+                ? t("followups.batch.checkSelected", { n: selectedEntries.length })
+                : t("followups.batch.checkAll", { n: checkableFiltered.length })}
+            </button>
+            <button
+              type="button"
+              onClick={openBatchAuto}
+              disabled={selectedEntries.length === 0}
+              title={selectedEntries.length ? undefined : t("followups.batch.autoDisabledTitle")}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-brand px-2.5 py-1.5 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Zap className="size-3.5" aria-hidden />
+              {selectedEntries.length
+                ? t("followups.batch.autoSelected", { n: selectedEntries.length })
+                : t("followups.batch.auto")}
+            </button>
+          </div>
+        </div>
+      )}
+
       {actionError && <p className="mt-3 text-xs text-red-500">{actionError}</p>}
 
       {!data ? null : !data.available ? (
@@ -505,6 +634,7 @@ export function FollowupsView() {
           <table className="w-full min-w-[1020px] text-sm">
             <thead className="bg-surface/60 text-left text-xs uppercase tracking-wide text-faint">
               <tr>
+                <th className="w-7 px-2 py-2.5" aria-label={t("followups.batch.selectAllAria")} />
                  <th className="w-8 px-2 py-2.5" aria-label={t("followups.expandColAria")} />
                  {/* 报告号列：纯展示，不参与排序（tracker# 即报告文件名前缀），置于公司列前。 */}
                  <th className="whitespace-nowrap px-2.5 py-2.5 font-medium">{t("followups.col.reportNo")}</th>
@@ -556,6 +686,9 @@ export function FollowupsView() {
                   key={e.num}
                   entry={e}
                   expanded={expanded.has(e.num)}
+                  selected={selectedNums.has(e.num)}
+                  selectable={canBatchCheck(e)}
+                  onToggleSelect={() => toggleSelect(e.num)}
                   onToggle={() => toggleExpand(e.num)}
                   onAuto={() => setAutoFor(e)}
                   onLog={() => setDialogFor(e)}
@@ -573,6 +706,27 @@ export function FollowupsView() {
 
       {dialogFor && <LogDialog entry={dialogFor} onClose={() => setDialogFor(null)} onLogged={refetch} />}
       {autoFor && <AutoFollowupDialog entry={autoFor} onClose={() => setAutoFor(null)} onLogged={refetch} />}
+      {checkScope && (
+        <BatchCheckDialog
+          scope={{ mode: checkScope.mode, rows: checkScope.entries }}
+          onClose={() => setCheckScope(null)}
+          onChanged={refetch}
+          onToast={(message) => setBatchToast(message)}
+        />
+      )}
+      {autoEntries && (
+        <BatchAutoDialog entries={autoEntries} onClose={() => setAutoEntries(null)} onChanged={refetch} />
+      )}
+      {batchToast && (
+        <div className="fixed inset-x-0 bottom-6 z-40 flex justify-center px-4">
+          <div
+            role="status"
+            className="inline-flex items-center rounded-full border border-border bg-surface px-4 py-2 text-sm shadow-lg"
+          >
+            <span className="text-emerald-700 dark:text-emerald-400">{batchToast}</span>
+          </div>
+        </div>
+      )}
       {pinFor && <NextDateDialog entry={pinFor} onClose={() => setPinFor(null)} onChanged={refetch} />}
       {freezeFor && (
         <FreezeDialog
@@ -681,6 +835,9 @@ function NarrativeCard({ meta, entries }: { meta: CadenceMetadata; entries: Cade
 function FollowupRow({
   entry: e,
   expanded,
+  selected,
+  selectable,
+  onToggleSelect,
   onToggle,
   onAuto,
   onLog,
@@ -692,6 +849,9 @@ function FollowupRow({
 }: {
   entry: CadenceEntry;
   expanded: boolean;
+  selected: boolean;
+  selectable: boolean;
+  onToggleSelect: () => void;
   onToggle: () => void;
   onAuto: () => void;
   onLog: () => void;
@@ -705,7 +865,18 @@ function FollowupRow({
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
     <>
-      <tr className="group transition-colors hover:bg-surface/40">
+      <tr className={cn("group transition-colors hover:bg-surface/40", selected && "bg-brand-soft/40")}>
+        <td className="w-7 px-2 py-3">
+          <input
+            type="checkbox"
+            checked={selected}
+            disabled={!selectable}
+            onChange={onToggleSelect}
+            title={selectable ? undefined : t("followups.batch.row51Title")}
+            aria-label={t("followups.batch.selectRowAria", { company: e.company })}
+            className="size-3.5 accent-brand disabled:cursor-not-allowed disabled:opacity-35"
+          />
+        </td>
         <td className="px-2 py-3">
           <button
             type="button"
@@ -853,7 +1024,7 @@ function FollowupRow({
       </tr>
       {expanded && (
         <tr className="bg-surface/30">
-          <td colSpan={COLUMNS.length + 4} className="px-4 py-3">
+          <td colSpan={COLUMNS.length + 5} className="px-4 py-3">
             <HistoryPanel entry={e} onRemove={onRemove} />
           </td>
         </tr>
