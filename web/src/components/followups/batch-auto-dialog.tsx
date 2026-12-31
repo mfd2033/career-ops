@@ -6,7 +6,7 @@ import { PlatformTag } from "@/components/followups/platform-tag";
 import { AUTO_SEND_SITES, placeholderTokens, toSingleLine } from "@/lib/followup-auto.mjs";
 import { suggestScriptIndex } from "@/lib/followup-scripts.mjs";
 import { extRequest } from "@/lib/ext-bridge";
-import { platformKeyFor } from "@/lib/followup-platform.mjs";
+import { platformKeyFor, platformLabelFor } from "@/lib/followup-platform.mjs";
 import {
   BATCH_FOLLOWUP_DEFAULTS,
   buildBatchPlan,
@@ -85,6 +85,104 @@ type PlanSkip = { row: UiRow; reason: string; tokens?: string[]; keptNum?: numbe
 type PlanDiscard = { row: UiRow; keepNum: number };
 type Plan = { sendable: UiRow[]; discarded: PlanDiscard[]; skipped: PlanSkip[] };
 
+type ProbeHit = {
+  hrKey: string;
+  hrName: string;
+  lastText: string;
+  lastFrom: string;
+  rejected: boolean;
+  offline: boolean;
+};
+
+/** 身份探测的结果状态：探测器整体失败（超时/扩展没响应）与各站扫描失败分开记，弹窗据此提示原因。 */
+type ProbeDiag = {
+  failed: boolean;
+  error: string;
+  platformErrors: Record<string, string>;
+  platformCounts: Record<string, number>;
+};
+
+const EMPTY_PROBE_DIAG: ProbeDiag = { failed: false, error: "", platformErrors: {}, platformCounts: {} };
+
+const stringRecord = (v: unknown): Record<string, string> => {
+  const out: Record<string, string> = {};
+  if (!v || typeof v !== "object") return out;
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof val === "string" && val) out[k] = val;
+  }
+  return out;
+};
+
+const numberRecord = (v: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (!v || typeof v !== "object") return out;
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof val === "number" && Number.isFinite(val)) out[k] = val;
+  }
+  return out;
+};
+
+/** 向扩展探一次招聘者身份；不抛异常，失败写进 diag（failed=整体失败，platformErrors=各站失败原因）。 */
+async function probeRecruiters(baseRows: UiRow[]): Promise<{ map: Map<number, ProbeHit>; diag: ProbeDiag }> {
+  const map = new Map<number, ProbeHit>();
+  const diag: ProbeDiag = { failed: false, error: "", platformErrors: {}, platformCounts: {} };
+  const probeRows = baseRows
+    .filter((r) => SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url))
+    .map((r) => ({ num: r.num, platform: r.platform, jobId: jobIdFromPostingUrl(r.url) as string, url: r.url }));
+  if (!probeRows.length) return { map, diag };
+  try {
+    const res = await extRequest({ type: "followup-hr-probe", rows: probeRows }, PROBE_TIMEOUT_MS);
+    if (res.ok === true && Array.isArray(res.probe)) {
+      diag.platformErrors = stringRecord(res.platformErrors);
+      diag.platformCounts = numberRecord(res.platformCounts);
+      for (const p of res.probe as {
+        num?: number;
+        hrKey?: string;
+        hrName?: string;
+        lastText?: string;
+        lastFrom?: string;
+        rejected?: boolean;
+        offline?: boolean;
+      }[]) {
+        if (typeof p?.num !== "number") continue;
+        const lastText = typeof p.lastText === "string" ? p.lastText : "";
+        const lastFrom = typeof p.lastFrom === "string" ? p.lastFrom : "";
+        map.set(p.num, {
+          hrKey: typeof p.hrKey === "string" ? p.hrKey : "",
+          hrName: typeof p.hrName === "string" ? p.hrName : "",
+          lastText,
+          lastFrom,
+          rejected: p.rejected === true || (lastFrom === "hr" && isHrRejectionText(lastText)),
+          offline: p.offline === true,
+        });
+      }
+    } else {
+      diag.failed = true;
+      diag.error = typeof res.error === "string" ? res.error : "";
+    }
+  } catch {
+    diag.failed = true;
+    diag.error = "ext-bridge-timeout";
+  }
+  return { map, diag };
+}
+
+/** 把探测结果并回基础行；没有命中的行保持 hrKey 为空（回落到同公司只发一条）。 */
+function applyProbeResult(baseRows: UiRow[], map: Map<number, ProbeHit>): UiRow[] {
+  return baseRows.map((r) => {
+    const hit = map.get(r.num);
+    if (!hit) return { ...r, hrKey: "", hrName: "", blockedReason: undefined };
+    const blockedReason = hit.rejected ? "hr-rejected" : hit.offline ? "job-offline" : undefined;
+    return {
+      ...r,
+      hrKey: hit.hrKey,
+      hrName: hit.hrName,
+      lastText: hit.lastText,
+      blockedReason,
+    } as UiRow;
+  });
+}
+
 type ProgressItem = {
   row: UiRow;
   /** 所属批次下标（从 0 开始）；按 splitIntoBatches 顺序切批 */
@@ -141,6 +239,24 @@ async function markJobExpired(num: number): Promise<boolean> {
   }
 }
 
+/** 职位名称：有职位链接时新标签打开职位页（与「同一 HR」分组里的职位链接同一套样式）。 */
+function JobTitleLink({ row, className }: { row: UiRow; className?: string }) {
+  const { t } = useI18n();
+  if (!row.url) return <span className={className}>{row.role}</span>;
+  return (
+    <a
+      href={row.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={t("followups.batch.auto.jobAria")}
+      className={cn("text-brand-text underline decoration-dotted underline-offset-2 hover:decoration-solid", className)}
+    >
+      {row.role}
+      <ExternalLink className="ml-0.5 inline size-3 align-[-1px]" aria-hidden />
+    </a>
+  );
+}
+
 export function BatchAutoDialog({
   entries,
   onClose,
@@ -156,9 +272,13 @@ export function BatchAutoDialog({
   const [config, setConfig] = useState<BatchConfig>({ ...BATCH_FOLLOWUP_DEFAULTS });
   const [keepByHr, setKeepByHr] = useState<Record<string, number>>({});
   const [discardByHr, setDiscardByHr] = useState<Record<string, boolean>>({});
+  const [probeDiag, setProbeDiag] = useState<ProbeDiag>(EMPTY_PROBE_DIAG);
+  const [probeRetrying, setProbeRetrying] = useState(false);
   const [, force] = useReducer((x: number) => x + 1, 0);
   const runRef = useRef<RunState | null>(null);
   const aliveRef = useRef(true);
+  // 话术/行信息准备好、但还没并探测结果的基础行：点「重新识别」时只重跑探测，不用重新取话术
+  const baseRowsRef = useRef<UiRow[]>([]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -220,61 +340,11 @@ export function BatchAutoDialog({
         }),
       );
 
-      type ProbeHit = {
-        hrKey: string;
-        hrName: string;
-        lastText: string;
-        lastFrom: string;
-        rejected: boolean;
-        offline: boolean;
-      };
-      const probeMap = new Map<number, ProbeHit>();
-      const probeRows = prepped
-        .filter((r) => SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url))
-        .map((r) => ({ num: r.num, platform: r.platform, jobId: jobIdFromPostingUrl(r.url) as string, url: r.url }));
-      if (probeRows.length) {
-        try {
-          const res = await extRequest({ type: "followup-hr-probe", rows: probeRows }, PROBE_TIMEOUT_MS);
-          if (res.ok === true && Array.isArray(res.probe)) {
-            for (const p of res.probe as {
-              num?: number;
-              hrKey?: string;
-              hrName?: string;
-              lastText?: string;
-              lastFrom?: string;
-              rejected?: boolean;
-              offline?: boolean;
-            }[]) {
-              if (typeof p?.num !== "number") continue;
-              const lastText = typeof p.lastText === "string" ? p.lastText : "";
-              const lastFrom = typeof p.lastFrom === "string" ? p.lastFrom : "";
-              probeMap.set(p.num, {
-                hrKey: typeof p.hrKey === "string" ? p.hrKey : "",
-                hrName: typeof p.hrName === "string" ? p.hrName : "",
-                lastText,
-                lastFrom,
-                rejected: p.rejected === true || (lastFrom === "hr" && isHrRejectionText(lastText)),
-                offline: p.offline === true,
-              });
-            }
-          }
-        } catch {
-          /* 探测失败：全部按认不出 HR，回落到同公司只发一条 */
-        }
-      }
       if (cancelled) return;
-      const withHr = prepped.map((r) => {
-        const hit = probeMap.get(r.num);
-        if (!hit) return r;
-        const blockedReason = hit.rejected ? "hr-rejected" : hit.offline ? "job-offline" : undefined;
-        return {
-          ...r,
-          hrKey: hit.hrKey,
-          hrName: hit.hrName,
-          lastText: hit.lastText,
-          blockedReason,
-        } as UiRow;
-      });
+      baseRowsRef.current = prepped;
+      const { map: probeMap, diag } = await probeRecruiters(prepped);
+      if (cancelled) return;
+      const withHr = applyProbeResult(prepped, probeMap);
       const grouped = groupByHr(withHr);
       const keep: Record<string, number> = {};
       const disc: Record<string, boolean> = {};
@@ -283,6 +353,7 @@ export function BatchAutoDialog({
         disc[g.key] = true;
       }
       setConfig(cfg);
+      setProbeDiag(diag);
       setRows(withHr);
       setKeepByHr(keep);
       setDiscardByHr(disc);
@@ -330,6 +401,45 @@ export function BatchAutoDialog({
     [plan.sendable, config.maxPerBatch],
   );
 
+  /** 只重跑招聘者身份探测（不再重新取话术），成功后重建同一 HR 分组与跳过原因。 */
+  const retryProbe = async () => {
+    if (probeRetrying) return;
+    const base = baseRowsRef.current;
+    if (!base.length) return;
+    setProbeRetrying(true);
+    try {
+      const { map, diag } = await probeRecruiters(base);
+      if (!aliveRef.current) return;
+      const withHr = applyProbeResult(base, map);
+      const grouped = groupByHr(withHr);
+      const keep: Record<string, number> = {};
+      const disc: Record<string, boolean> = {};
+      for (const g of grouped.groups) {
+        keep[g.key] = g.rows[0].num;
+        disc[g.key] = true;
+      }
+      setProbeDiag(diag);
+      setRows(withHr);
+      setKeepByHr(keep);
+      setDiscardByHr(disc);
+    } finally {
+      if (aliveRef.current) setProbeRetrying(false);
+    }
+  };
+
+  /** 认不出 HR 的跳过原因：探测整体失败 / 该行所在平台没扫到 / 扫到了但确实没有聊天会话，三种文案分开。 */
+  const unknownHrSkipText = (row: UiRow) => {
+    if (probeDiag.failed) {
+      return t("followups.batch.auto.skip.sameCompanyProbeTimeout");
+    }
+    if (probeDiag.platformErrors[row.platform]) {
+      return t("followups.batch.auto.skip.sameCompanyProbeFailed", {
+        platform: platformLabelFor(row.platform, row.platform),
+      });
+    }
+    return t("followups.batch.auto.skip.sameCompanyUnknownHr");
+  };
+
   const skipReasonText = (s: PlanSkip) => {
     switch (s.reason) {
       case "manual-placeholder":
@@ -337,7 +447,7 @@ export function BatchAutoDialog({
       case "hr-kept-other":
         return t("followups.batch.auto.skip.hrKeptOther");
       case "same-company-unknown-hr":
-        return t("followups.batch.auto.skip.sameCompanyUnknownHr");
+        return unknownHrSkipText(s.row);
       case "hr-rejected":
         return t("followups.batch.auto.skip.hrRejected");
       case "job-offline":
@@ -579,6 +689,13 @@ export function BatchAutoDialog({
       ...(plan.discarded.length ? [t("followups.batch.auto.willDiscard", { n: plan.discarded.length })] : []),
       t("followups.batch.auto.willSkip", { n: plan.skipped.length }),
     ];
+    // 只有探测整体失败或某站没扫到、且确实有行因此认不出 HR 时才出提示条；全识别到时完全不显示
+    const capableRows = rows.filter((r) => SITE_IDS.has(r.platform) && r.url && jobIdFromPostingUrl(r.url));
+    const affectedPlatforms = Array.from(new Set(capableRows.map((r) => r.platform)))
+      .filter((p) => probeDiag.platformErrors[p])
+      .map((p) => ({ platform: p, n: capableRows.filter((r) => r.platform === p && !r.hrKey).length }))
+      .filter((x) => x.n > 0);
+    const showProbeNotice = probeDiag.failed || affectedPlatforms.length > 0;
     return (
       <div className={wrapClass} onMouseDown={(e) => e.target === e.currentTarget && backdropClose()}>
         <div role="dialog" aria-modal="true" aria-label={t("followups.batch.auto.title")} className={modalClass}>
@@ -596,6 +713,51 @@ export function BatchAutoDialog({
               <X className="size-4" />
             </button>
           </div>
+
+          {showProbeNotice && (
+            <div
+              className={cn(
+                "mt-3 flex items-center gap-2.5 rounded-lg border border-l-[3px] px-3 py-2 text-xs leading-relaxed",
+                probeDiag.failed
+                  ? "border-red-500/35 border-l-red-500 bg-red-500/10"
+                  : "border-amber-500/35 border-l-amber-500 bg-amber-500/10",
+              )}
+            >
+              <div className="min-w-0 flex-1">
+                {probeDiag.failed ? (
+                  <>
+                    {t(
+                      probeDiag.error === "ext-bridge-timeout"
+                        ? "followups.batch.auto.probeFailedTimeout"
+                        : "followups.batch.auto.probeFailed",
+                    )}
+                  </>
+                ) : (
+                  affectedPlatforms.map((x, i) => (
+                    <div key={x.platform}>
+                      {i > 0 && " · "}
+                      <b>{platformLabelFor(x.platform, x.platform)}</b>{" "}
+                      {t("followups.batch.auto.probePlatformFailed", { n: x.n })}
+                    </div>
+                  ))
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void retryProbe()}
+                disabled={probeRetrying}
+                className="inline-flex flex-none cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-border bg-surface-hover px-2.5 py-1 text-xs text-foreground transition hover:border-brand hover:text-brand-text disabled:pointer-events-none disabled:opacity-55"
+              >
+                {probeRetrying ? (
+                  <>
+                    <Loader2 className="size-3 animate-spin" /> {t("followups.batch.auto.probeRetrying")}
+                  </>
+                ) : (
+                  t("followups.batch.auto.probeRetry")
+                )}
+              </button>
+            </div>
+          )}
 
           {hrGroups.length > 0 && (
             <>
@@ -683,7 +845,7 @@ export function BatchAutoDialog({
                     <span className="min-w-0">
                       <b>{s.row.company}</b>{" "}
                       <span className="text-faint">
-                        {s.row.role} · #{s.row.num}
+                        <JobTitleLink row={s.row} /> · #{s.row.num}
                       </span>{" "}
                       <span className="text-amber-700 dark:text-amber-300">{skipReasonText(s)}</span>
                     </span>
@@ -731,7 +893,7 @@ export function BatchAutoDialog({
                       <span className="min-w-0">
                         <b>{r.company}</b>{" "}
                         <span className="text-faint">
-                          {r.role} · #{r.num}
+                          <JobTitleLink row={r} /> · #{r.num}
                         </span>
                       </span>
                       <PlatformTag platform={r.platform} />
@@ -960,7 +1122,7 @@ export function BatchAutoDialog({
                       <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <b>{it.row.company}</b>
                         <span className="text-faint">
-                          {it.row.role} · #{it.row.num}
+                          <JobTitleLink row={it.row} /> · #{it.row.num}
                         </span>
                         <PlatformTag platform={it.row.platform} />
                       </span>
@@ -1015,7 +1177,7 @@ export function BatchAutoDialog({
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <b>{d.row.company}</b>
                       <span className="text-faint">
-                        {d.row.role} · #{d.row.num}
+                        <JobTitleLink row={d.row} /> · #{d.row.num}
                       </span>
                       <PlatformTag platform={d.row.platform} />
                     </span>
@@ -1039,7 +1201,7 @@ export function BatchAutoDialog({
                   <span className="min-w-0">
                     <b>{s.row.company}</b>{" "}
                     <span className="text-faint">
-                      {s.row.role} · #{s.row.num}
+                      <JobTitleLink row={s.row} /> · #{s.row.num}
                     </span>{" "}
                     <span className="text-amber-700 dark:text-amber-300">{s.reasonText}</span>
                   </span>

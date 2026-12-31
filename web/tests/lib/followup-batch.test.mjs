@@ -912,3 +912,43 @@ test("批量自动跟进进度窗：显示预计结束时间与预计还需，�
     assert.ok(cluster.slice(zhAt).includes(`"followups.batch.progress.${key}"`), `zh 缺 ${key}`);
   }
 });
+
+test("批量自动跟进预演：探测失败/某站没扫到才提示原因并可重新识别，全认出时不显示", () => {
+  const dlg = webSrc("components/followups/batch-auto-dialog.tsx");
+  // 扩展返回的 platformErrors / platformCounts 收进 probeDiag；整体失败（超时/扩展没响应）也单独记
+  assert.match(dlg, /diag\.platformErrors = stringRecord\(res\.platformErrors\)/);
+  assert.match(dlg, /diag\.platformCounts = numberRecord\(res\.platformCounts\)/);
+  assert.match(dlg, /diag\.failed = true/);
+  // 只有整体失败、或某站没扫到且确有行因此认不出 HR 时才出提示条
+  assert.match(dlg, /const showProbeNotice = probeDiag\.failed \|\| affectedPlatforms\.length > 0/);
+  assert.match(dlg, /\{showProbeNotice && \(/);
+  assert.match(dlg, /followups\.batch\.auto\.probePlatformFailed/);
+  assert.match(dlg, /followups\.batch\.auto\.probeFailedTimeout/);
+  assert.match(dlg, /followups\.batch\.auto\.probeFailed"/);
+  // 「重新识别」只重跑探测，沿用已备好的基础行（不重新取话术），成功后重建分组
+  assert.match(dlg, /const retryProbe = async \(\) => \{/);
+  assert.match(dlg, /const base = baseRowsRef\.current;/);
+  assert.match(dlg, /baseRowsRef\.current = prepped/);
+  assert.match(dlg, /onClick=\{\(\) => void retryProbe\(\)\}/);
+  assert.match(dlg, /followups\.batch\.auto\.probeRetry/);
+  assert.match(dlg, /followups\.batch\.auto\.probeRetrying/);
+  // 认不出 HR 的跳过原因分三种：探测整体失败 / 该平台没扫到 / 没有聊天会话
+  assert.match(dlg, /const unknownHrSkipText = \(row: UiRow\) => \{/);
+  assert.match(dlg, /sameCompanyProbeTimeout/);
+  assert.match(dlg, /sameCompanyProbeFailed/);
+  assert.match(dlg, /sameCompanyUnknownHr/);
+
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  assert.ok(cluster.includes("没有聊天会话 · 先按同公司只发一条"), "旧文案要改成明确说没聊天会话");
+  assert.ok(cluster.includes("身份没取到（{platform}没扫到）· 先按同公司只发一条"), "缺平台没扫到的跳过文案");
+  assert.ok(cluster.includes("身份没取到（探测超时）· 先按同公司只发一条"), "缺探测超时的跳过文案");
+  assert.ok(cluster.includes("重新识别"), "缺重新识别按钮文案");
+});
+
+test("批量自动跟进：职位名称可点击跳转职位页（跳过/待发送/进度/放弃/跳过列表共用 JobTitleLink）", () => {
+  const dlg = webSrc("components/followups/batch-auto-dialog.tsx");
+  assert.match(dlg, /function JobTitleLink\(\{ row, className \}/);
+  assert.match(dlg, /href=\{row\.url\}/);
+  assert.match(dlg, /target="_blank"/);
+  assert.ok((dlg.match(/<JobTitleLink row=/g) || []).length >= 5, "各处行列表的职位名都要可点");
+});
