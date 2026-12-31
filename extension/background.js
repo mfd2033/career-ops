@@ -1802,8 +1802,18 @@ const FOLLOWUP_SCAN_TABS = {
 };
 // 系统卡片类预览（「附件简历已发送」之类）不是一句人发的话，分不清谁发的就留给用户核对
 // 「撤回了一条消息」也是系统提示（不是一句真话），谁撤的都不能当成跟进或回复
+// 智联等平台的投递流水/催促提示（「你投递了 研发部经理」「HR还未回复，再主动沟通一下吧~」）同理；
+// 与 web/src/lib/followup-batch.mjs 的 SYSTEM_NOTICE_RE 同口径
 const SCAN_SYSTEM_CARD_RE =
-  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|系统消息|撤回了一条消息|\.pdf\b|\.docx?\b/i;
+  /不支持此消息查看|查看消息内容|请登录[^，。]{0,20}(?:APP|App|app)|(?:前往|打开|下载)[^，。]{0,10}(?:APP|App|app)[^，。]{0,10}查看|已发送附件简历|已接收简历|对方已同意|附件简历已发送|已交换电话|已交换微信|请求简历|对方已查看|发送了简历|优先沟通|系统消息|撤回了一条消息|\.pdf\b|\.docx?\b|更换了与招聘者沟通的职位|(?:HR|hr|招聘者|对方)还未?回复[，,\s]*再主动沟通|再主动沟通一下吧|简历已被?查看|已成功投递|投递成功/i;
+// 「你投递了 XX」开头是平台自动记的投递流水；带问号或疑问词（你投递了哪个岗位？）当人话
+const SCAN_APPLIED_LOG_RE = /^(?:你|您)(?:已|成功|已成功)?投递(?:了|成功|该|此|本|完|的?职位)/;
+function isScanSystemNotice(text) {
+  const s = normScanText(text);
+  if (!s) return false;
+  if (SCAN_SYSTEM_CARD_RE.test(s)) return true;
+  return SCAN_APPLIED_LOG_RE.test(s) && !/[?？]|哪|什么|怎么|如何|吗|呢/.test(s);
+}
 
 function scanSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1819,7 +1829,7 @@ function normalizeScanSession(platform, raw) {
   const dirRaw = raw && raw.dir === "me" ? "me" : raw && raw.dir === "other" ? "other" : "";
   let lastFrom = "";
   if (dirRaw === "me") lastFrom = "me";
-  else if (dirRaw === "other" && lastText && !SCAN_SYSTEM_CARD_RE.test(lastText)) lastFrom = "hr";
+  else if (dirRaw === "other" && lastText && !isScanSystemNotice(lastText)) lastFrom = "hr";
   const hrName = normScanText(raw && raw.hrName);
   const company = normScanText(raw && raw.company);
   const hrId = normScanText(raw && raw.hrId);

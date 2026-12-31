@@ -19,6 +19,7 @@ import {
   initCheckProgress,
   isAlreadyRepliedStatus,
   isSystemNoticeText,
+  SYSTEM_NOTICE_RE,
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
@@ -211,6 +212,49 @@ test("系统提示语不算「对方已回复」：猎聘 App 查看提示 / 附
   assert.equal(isSystemNoticeText("方便的话明天下午两点电话聊一下"), false);
   assert.equal(isSystemNoticeText(""), false);
   assert.equal(isSystemNoticeText(null), false);
+});
+
+test("智联平台系统消息不算「对方已回复」：投递流水 / 更换沟通职位 / 催促提示归 unknown，HR 问句照常算回复", () => {
+  const systemTexts = [
+    "你投递了 研发部经理",
+    "你投递了 高级产品经理",
+    "你更换了与招聘者沟通的职位",
+    "HR还未回复，再主动沟通一下吧~",
+    "您已成功投递该职位",
+    "你投递的产品设计经理 简历已查看",
+  ];
+  for (const text of systemTexts) {
+    assert.equal(isSystemNoticeText(text), true, `应是系统消息：${text}`);
+  }
+  // HR 真发的话不能被误伤
+  for (const text of ["你投递了哪个岗位？", "你投递了哪个岗位", "你投递的简历我看到了", "你好，方便聊一下吗"]) {
+    assert.equal(isSystemNoticeText(text), false, `不该当系统消息：${text}`);
+  }
+
+  const rows = [
+    { num: 1, platform: "zhaopin", jobId: "j1", lastFollowupDate: null },
+    { num: 2, platform: "zhaopin", jobId: "j2", lastFollowupDate: null },
+    { num: 3, platform: "zhaopin", jobId: "j3", lastFollowupDate: null },
+  ];
+  const sessions = [
+    { platform: "zhaopin", jobId: "j1", hrName: "孙雪梅", lastText: "你投递了 研发部经理", lastDate: "2026-12-29", lastFrom: "hr" },
+    { platform: "zhaopin", jobId: "j2", hrName: "杜先生", lastText: "HR还未回复，再主动沟通一下吧~", lastDate: "2026-12-10", lastFrom: "hr" },
+    { platform: "zhaopin", jobId: "j3", hrName: "金先生", lastText: "你投递了哪个岗位？", lastDate: "2026-12-11", lastFrom: "hr" },
+  ];
+  const out = classifyChatCheck(rows, sessions);
+  assert.deepEqual(out.map((x) => [x.num, x.kind]), [
+    [1, "unknown"],
+    [2, "unknown"],
+    [3, "replied"],
+  ]);
+
+  // 扩展侧 SCAN_SYSTEM_CARD_RE 与 web 侧 SYSTEM_NOTICE_RE 必须同口径
+  const bg = repoFile("extension/background.js");
+  const extMatch = bg.match(/const SCAN_SYSTEM_CARD_RE =\s*\/([^\n]+)\/i;/);
+  assert.ok(extMatch, "找不到 SCAN_SYSTEM_CARD_RE");
+  assert.equal(extMatch[1], SYSTEM_NOTICE_RE.source, "扩展与 web 侧的系统消息正则已不一致");
+  assert.match(bg, /const SCAN_APPLIED_LOG_RE = \/\^\(\?:你\|您\)/);
+  assert.match(bg, /!isScanSystemNotice\(lastText\)/);
 });
 
 test("检查名单以当前跟进列表为准：已不在列表里的行（已放弃 / 已拒绝）剔掉，取不到最新列表时不过滤", () => {
