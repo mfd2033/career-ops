@@ -264,13 +264,17 @@ export function BatchCheckDialog({
       );
       const remainingUnrec = buckets.unrec.filter((x) => !nextHandled.has(x.entry.num)).length;
       const remainingReplied = buckets.replied.filter((x) => !nextHandled.has(x.entry.num)).length;
-      if (!failed && remainingUnrec + remainingReplied === 0) {
-        onClose();
-        return;
+      const remainingIssues = buckets.issues.filter((x) => !issueMarks[x.entry.num]).length;
+      // 窗口不自动关：处理完这一批仍留在结果里，由用户自己关。
+      // 当前页签清空了就切到还有待处理项的页签（另一类结果 → 不支持 / 失败）。
+      if (kind === "unrec" && remainingUnrec === 0) {
+        if (remainingReplied > 0) setActiveTab("replied");
+        else if (remainingIssues > 0) setActiveTab("issues");
       }
-      // 当前页签清空了就切到另一类待处理项
-      if (kind === "unrec" && remainingUnrec === 0 && remainingReplied > 0) setActiveTab("replied");
-      if (kind === "replied" && remainingReplied === 0 && remainingUnrec > 0) setActiveTab("unrecorded");
+      if (kind === "replied" && remainingReplied === 0) {
+        if (remainingUnrec > 0) setActiveTab("unrecorded");
+        else if (remainingIssues > 0) setActiveTab("issues");
+      }
     }
     if (failed) setApplyError(t("followups.batch.check.applyError"));
   };

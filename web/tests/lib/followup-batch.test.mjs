@@ -245,9 +245,15 @@ test("检查弹窗接线：调 followup-chat-check，补录走 /api/followups/lo
   assert.match(dlg, /classifyChatCheck\(/);
   assert.match(dlg, /buildBackfillNotes\(/);
   assert.match(dlg, /CHAT_REPLIED_STATUS_NOTE/);
-  // 处理完一批（补录 / 改已回复）不立刻关窗：成功的行移出列表继续处理其它结果，只剩没有待处理项才自动关
+  // 处理完一批（补录 / 改已回复）不关窗：成功的行移出列表，窗口留给用户自己关；
+  // 当前页签清空了就切到还有待处理项的页签（另一类结果 → 不支持 / 失败）
   assert.match(dlg, /const finishApplied = \(kind: "unrec" \| "replied", doneNums: number\[\], failed: boolean\) => \{/);
-  assert.match(dlg, /if \(!failed && remainingUnrec \+ remainingReplied === 0\) \{\s*onClose\(\);/);
+  const faStart = dlg.indexOf("const finishApplied");
+  const faEnd = dlg.indexOf("const applyBackfill", faStart);
+  const faBody = dlg.slice(faStart, faEnd);
+  assert.doesNotMatch(faBody, /onClose\(\)/, "补录 / 改为已回复后不得自动关窗");
+  assert.match(faBody, /if \(kind === "unrec" && remainingUnrec === 0\) \{/);
+  assert.match(faBody, /else if \(remainingIssues > 0\) setActiveTab\("issues"\);/);
   assert.match(dlg, /setHandled\(nextHandled\)/);
   assert.match(dlg, /followups\.batch\.check\.allHandled/);
   // 检查结果每条可跳转到对应聊天窗口核对（复用既有 ChatJumpButton）
