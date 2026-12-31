@@ -24,16 +24,22 @@ const EXT_PING_TIMEOUT_MS = 1500;
 const CHAT_OPEN_TIMEOUT_MS = 30_000;
 const TOAST_MS = 4000;
 
+/** 从检查结果打开聊天时带上去的行上下文：聊天页据此显示「未跟进」并回传确认标记。 */
+export type ChatCheckMark = { num: number; company: string; reasonKey: string };
+
 export function ChatJumpButton({
   entry,
   variant = "icon",
   onNotify,
+  checkMark,
 }: {
   entry: CadenceEntry;
   /** icon = 首页待跟进卡片；row = 跟进页表格行内操作 */
   variant?: "icon" | "row";
   /** 有它时把提示交给调用方显示（弹窗里自身 z-index 在遮罩下面，看不见） */
   onNotify?: (text: string) => void;
+  /** 只有从「不支持 / 失败」行点进聊天时传：允许在聊天窗口里直接标记未跟进 / 已回复 */
+  checkMark?: ChatCheckMark;
 }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -74,7 +80,10 @@ export function ChatJumpButton({
         showToast(t("followups.chatFallback"));
         return;
       }
-      const res = await extRequest({ type: "followup-chat-open", url }, CHAT_OPEN_TIMEOUT_MS);
+      const followup = checkMark
+        ? { num: checkMark.num, company: checkMark.company, reasonKey: checkMark.reasonKey, url }
+        : undefined;
+      const res = await extRequest({ type: "followup-chat-open", url, followup }, CHAT_OPEN_TIMEOUT_MS);
       if (res.ok === true && res.status === "opened") {
         showToast(t("followups.chatOpened", { site: t(`delivery.platform.${site.id}`) }));
         return;

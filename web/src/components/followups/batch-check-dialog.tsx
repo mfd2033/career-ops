@@ -429,6 +429,28 @@ export function BatchCheckDialog({
     });
   };
 
+  // 聊天窗口里直接点了「未跟进」或把状态改成「已回复」：扩展经 web-bridge 回传标记，
+  // 弹窗立刻划掉该行并落本机标记（与在这里手动点按钮的效果一致）。
+  useEffect(() => {
+    const off = onExtEvent((event, data) => {
+      if (event !== "followup-issue-mark" || !data || typeof data !== "object") return;
+      const d = data as { num?: unknown; kind?: unknown; company?: unknown; reasonKey?: unknown };
+      const num = Number(d.num);
+      const kind = d.kind === "replied" ? "replied" : d.kind === "unfollowed" ? "unfollowed" : null;
+      if (!Number.isInteger(num) || !kind) return;
+      const company = typeof d.company === "string" ? d.company : "";
+      const reasonKey = typeof d.reasonKey === "string" ? d.reasonKey : "";
+      saveIssueMark(num, kind, company, reasonKey);
+      onToast(
+        kind === "replied"
+          ? t("followups.batch.check.respondedToast", { n: 1 })
+          : t("followups.batch.check.markedUnfollowedToast"),
+      );
+      if (kind === "replied") onChanged();
+    });
+    return off;
+  }, [onToast, onChanged, t]);
+
   const markIssue = async (item: IssueItem, kind: "unfollowed" | "replied") => {
     const num = item.entry.num;
     if (issueBusy != null) return;
@@ -744,29 +766,42 @@ export function BatchCheckDialog({
                               </Badge>
                             </div>
                             <div className="mt-0.5 text-[11px] text-faint">{t(x.reasonKey)}</div>
-                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => markIssue(x, "unfollowed")}
-                                disabled={issueBusy != null}
-                                className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
-                              >
-                                {t("followups.batch.check.markUnfollowed")}
-                              </button>
-                              {!isSettledRow(x.entry) && (
+                            {/* 有网页聊天窗口的平台：标记挪到聊天窗口里直接点（状态胶囊改「已回复」+ 未跟进按钮）；
+                                前程无忧网页端没有聊天，仍在这里手动标。 */}
+                            {x.platform === "51job" && (
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => void markIssue(x, "replied")}
+                                  onClick={() => markIssue(x, "unfollowed")}
                                   disabled={issueBusy != null}
-                                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
+                                  className="cursor-pointer rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
                                 >
-                                  {issueBusy === x.entry.num && <Loader2 className="size-3 animate-spin" />}
-                                  {t("followups.batch.check.markReplied")}
+                                  {t("followups.batch.check.markUnfollowed")}
                                 </button>
-                              )}
-                            </div>
+                                {!isSettledRow(x.entry) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void markIssue(x, "replied")}
+                                    disabled={issueBusy != null}
+                                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-45"
+                                  >
+                                    {issueBusy === x.entry.num && <Loader2 className="size-3 animate-spin" />}
+                                    {t("followups.batch.check.markReplied")}
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
-                          <ChatJumpButton entry={x.entry} variant="row" onNotify={onToast} />
+                          <ChatJumpButton
+                            entry={x.entry}
+                            variant="row"
+                            onNotify={onToast}
+                            checkMark={
+                              x.platform === "51job"
+                                ? undefined
+                                : { num: x.entry.num, company: x.entry.company, reasonKey: x.reasonKey }
+                            }
+                          />
                         </div>
                       ))}
                     </>

@@ -65,6 +65,16 @@
       }
       return undefined;
     }
+    // 聊天页点的「未跟进 / 已回复」标记：转给页面（弹窗落标记并划掉该行）。
+    if (msg && msg.type === "followup-issue-mark") {
+      try {
+        window.postMessage({ tag: `${TAG}:evt`, event: "followup-issue-mark", data: msg.mark || null }, "*");
+      } catch {
+        /* page tearing down - drop the event */
+      }
+      sendResponse({ ok: true });
+      return true;
+    }
     if (!msg || msg.type !== "career-navigate" || typeof msg.path !== "string") return undefined;
     const id = ++navSeq;
     let settled = false;

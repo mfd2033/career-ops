@@ -1060,6 +1060,16 @@
   const CARD_EVAL_BTN_CSS =
     "padding:3px 8px 3px 10px;border:none;border-radius:0;cursor:pointer;font-size:12px;font-weight:600;" +
     "background:#00c68d;color:#fff;font-family:system-ui,sans-serif;";
+  // 聊天操作行里从 career-ops 检查结果带入的两颗按钮：未跟进（中性）与返回（暖色强调）。
+  const CARD_UNFOLLOW_BTN_CSS =
+    "padding:3px 10px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;line-height:1.5;" +
+    "font-family:system-ui,sans-serif;border:1px solid #d5dae1;background:#fff;color:#1f2329;";
+  const CARD_UNFOLLOW_DONE_CSS =
+    "padding:3px 10px;border-radius:6px;font-size:12px;font-weight:600;line-height:1.5;" +
+    "font-family:system-ui,sans-serif;border:1px solid #9fe3cd;background:#e9faf4;color:#047857;cursor:default;";
+  const CARD_RETURN_BTN_CSS =
+    "padding:3px 10px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;line-height:1.5;" +
+    "font-family:system-ui,sans-serif;border:1px solid #f0b27a;background:#fff7ee;color:#b45309;";
 
   // 完整评估不再全局单飞：服务端全局并发池满员时 FIFO 入队（ADR-0014），第二张
   // 卡的「评估」照常派发，卡片凭 /api/active-runs 出「评估中 / 排队中」胶囊。
@@ -1157,7 +1167,11 @@
         if (!key) return;
         const company = ctx && typeof ctx.getCompany === "function" ? ctx.getCompany() : "";
         toggleStatusMenu(el, chip.raw, (raw) => {
-          writeCardStatus(key, raw, { undoable: true, company });
+          writeCardStatus(key, raw, {
+            undoable: true,
+            company,
+            onSuccess: ctx && typeof ctx.onStatusChanged === "function" ? () => ctx.onStatusChanged(raw) : null,
+          });
         });
       });
       return el;
@@ -1410,6 +1424,13 @@
         applyAllInjections();
         showErrorBox((res && res.error) || "状态更新失败：本地 web 服务可能未运行");
         return;
+      }
+      if (typeof opts.onSuccess === "function") {
+        try {
+          opts.onSuccess();
+        } catch {
+          /* 写回成功后的附属动作失败不影响状态本身 */
+        }
       }
       if (!opts.undoable || !prevRaw) return;
       const prev = PANEL.statusLabel(prevRaw);
@@ -1736,12 +1757,159 @@
   let chatStateKey = ""; // 当前命中 evaluated 的键（状态胶囊写回用）
   let chatResolution = null; // 当前会话解析结果（按钮回调用）
   let chatResolveRetryTimer = null;
+  // 聊天标签页的来源上下文：从 career-ops 打开的才显示「返回」；从检查结果行
+  // 进来的还带行号与失败原因，才能显示「未跟进」并回传标记。
+  let followupCtx = null; // { fromPanel, canMark, url } | null
+  let followupCtxLoaded = false;
+  let followupCtxPending = false;
+  let followupMarkBusy = false;
+  let followupMarked = ""; // "" | "unfollowed" | "replied"
+  let followupMarkedKey = ""; // 标记对应的会话 key，切会话不沿用
 
   function removeChatBar() {
     if (chatRefs && chatRefs.row && chatRefs.row.parentNode) chatRefs.row.remove();
     chatRefs = null;
     chatResolution = null;
     chatStateKey = "";
+  }
+
+  /** 向 SW 取本标签页的来源上下文（每个标签页只取一次，SW 变更时再重置）。 */
+  function refreshFollowupContext(force) {
+    if (invalidated) return;
+    if (!force && (followupCtxLoaded || followupCtxPending)) return;
+    followupCtxPending = true;
+    sendMsg({ type: "followup-chat-context" }, (res) => {
+      followupCtxPending = false;
+      if (invalidated) return;
+      if (res && res.ok) {
+        followupCtx = {
+          fromPanel: !!res.fromPanel,
+          canMark: !!res.canMark,
+          url: typeof res.url === "string" ? res.url : "",
+          company: typeof res.company === "string" ? res.company : "",
+        };
+        followupCtxLoaded = true;
+        renderChatBar();
+      } else {
+        followupCtxLoaded = false;
+      }
+    });
+  }
+
+  /** 移除操作行里的快评 / 评估按钮（完整评估后不再显示）。 */
+  function removeEvalOps(ops) {
+    ops
+      .querySelectorAll(
+        'button[data-career-action="quick"], button[data-career-action="eval"], button[data-career-action="eval-menu"]',
+      )
+      .forEach((btn) => {
+        const parent = btn.parentElement;
+        btn.remove();
+        if (parent && parent !== ops && parent.tagName === "SPAN" && !parent.firstChild) parent.remove();
+      });
+  }
+
+  /** 当前会话是不是从检查结果打开的那一行：职位链接对得上，或公司名对得上。 */
+  function chatMatchesFollowup(res) {
+    if (!followupCtx || !followupCtx.fromPanel || !followupCtx.canMark || !res) return false;
+    if (followupCtx.url && res.keys && res.keys.indexOf(normalizeUrl(followupCtx.url)) >= 0) return true;
+    const want = String(followupCtx.company || "").replace(/\s+/g, "").toLowerCase();
+    const got = String(res.company || "").replace(/\s+/g, "").toLowerCase();
+    return !!(want && got && (want === got || want.includes(got) || got.includes(want)));
+  }
+
+  /** 把聊天页的确认标记回传给 career-ops 弹窗；成功后按钮变成已标记态。 */
+  function markFollowupIssue(kind) {
+    if (followupMarkBusy) return;
+    if (kind !== "unfollowed" && kind !== "replied") return;
+    const key = (() => {
+      try {
+        return site && typeof site.chatKey === "function" ? site.chatKey() || "" : "";
+      } catch {
+        return "";
+      }
+    })();
+    followupMarkBusy = true;
+    sendMsg({ type: "followup-issue-mark", kind }, (res) => {
+      followupMarkBusy = false;
+      if (invalidated) return;
+      if (!res || res.ok !== true) {
+        showErrorBox((res && res.error) || "标记没有送到 career-ops 页面");
+        renderChatBar();
+        return;
+      }
+      followupMarked = kind;
+      followupMarkedKey = key;
+      if (kind === "unfollowed") showToast("已标记未跟进");
+      renderChatBar();
+    });
+  }
+
+  /**
+   * 聊天操作行右侧的「未跟进」「返回」按钮（仅从 career-ops 打开时显示）：
+   *   • 未跟进：只在当前会话就是检查结果那一行时出现（职位 URL 对得上才给标）；
+   *   • 返回：有来源标签页就显示，点了切回 career-ops。
+   */
+  function renderChatFollowupOps(refs, key, canMark, fromPanel) {
+    const ops = refs.ops;
+    let unfollowBtn = ops.querySelector('button[data-career-action="followup-unfollow"]');
+    let returnBtn = ops.querySelector('button[data-career-action="followup-return"]');
+    if (!fromPanel) {
+      if (unfollowBtn) unfollowBtn.remove();
+      if (returnBtn) returnBtn.remove();
+      return;
+    }
+    if (!returnBtn) {
+      returnBtn = makeButton({ text: "返回", css: CARD_RETURN_BTN_CSS });
+      returnBtn.type = "button";
+      returnBtn.dataset.careerAction = "followup-return";
+      returnBtn.title = "返回 career-ops 跟进页";
+      returnBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        sendMsg({ type: "followup-return-panel" }, (res) => {
+          if (invalidated) return;
+          if (!res || res.ok !== true) showErrorBox((res && res.error) || "返回 career-ops 失败");
+        });
+      });
+      ops.appendChild(returnBtn);
+    }
+    if (!canMark) {
+      if (unfollowBtn) unfollowBtn.remove();
+      if (ops.lastElementChild !== returnBtn) ops.appendChild(returnBtn);
+      return;
+    }
+    const marked = followupMarkedKey === key ? followupMarked : "";
+    // 已回复：状态胶囊已显示「已回复」，不必再留「未跟进」按钮（先把旧按钮清掉，别重建）。
+    if (marked === "replied") {
+      if (unfollowBtn) unfollowBtn.remove();
+      if (ops.lastElementChild !== returnBtn) ops.appendChild(returnBtn);
+      return;
+    }
+    if (!unfollowBtn) {
+      unfollowBtn = makeButton({ text: "未跟进", css: CARD_UNFOLLOW_BTN_CSS });
+      unfollowBtn.type = "button";
+      unfollowBtn.dataset.careerAction = "followup-unfollow";
+      unfollowBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        markFollowupIssue("unfollowed");
+      });
+      ops.insertBefore(unfollowBtn, returnBtn);
+    }
+    const done = marked === "unfollowed";
+    const text = done ? "已标记未跟进 ✓" : "未跟进";
+    const css = done ? CARD_UNFOLLOW_DONE_CSS : CARD_UNFOLLOW_BTN_CSS;
+    if (unfollowBtn.textContent !== text) unfollowBtn.textContent = text;
+    if (unfollowBtn.dataset.careerCss !== css) {
+      unfollowBtn.dataset.careerCss = css;
+      unfollowBtn.style.cssText = css;
+    }
+    if (unfollowBtn.disabled !== (done || followupMarkBusy)) unfollowBtn.disabled = done || followupMarkBusy;
+    const title = "已核对聊天：对方还没回复，先不改状态";
+    if (unfollowBtn.title !== title) unfollowBtn.title = title;
+    if (unfollowBtn.nextElementSibling !== returnBtn) ops.insertBefore(unfollowBtn, returnBtn);
+    if (ops.lastElementChild !== returnBtn) ops.appendChild(returnBtn);
   }
 
   /** 把操作行放到站点指定的位置（节点复用，位置/样式幂等）。 */
@@ -1903,9 +2071,36 @@
       removeChatBar();
       return;
     }
+    refreshFollowupContext(false);
+    const fromPanel = !!(followupCtx && followupCtx.fromPanel);
     const res = chatResolved.get(key);
     if (!res) {
-      removeChatBar();
+      if (!fromPanel) {
+        removeChatBar();
+        scheduleChatResolve(key);
+        return;
+      }
+      // 还没解析到当前会话的职位：不显示胶囊与评估入口，只挂来源按钮（返回），
+      // 保证从 career-ops 打开的聊天页总有「返回」可点。
+      const refs = ensureChatRow(mount);
+      if (!refs) {
+        removeChatBar();
+        return;
+      }
+      chatResolution = null;
+      chatStateKey = "";
+      if (CHIPS && typeof CHIPS.chipFingerprint === "function") {
+        const emptyFp = CHIPS.chipFingerprint({ status: null, score: null });
+        if (refs.info.dataset.careerFp !== emptyFp) {
+          refs.info.dataset.careerFp = emptyFp;
+          refs.info.textContent = "";
+        }
+      } else if (refs.info.firstChild) {
+        refs.info.textContent = "";
+      }
+      removeEvalOps(refs.ops);
+      renderChatFollowupOps(refs, key, false, true);
+      if (refs.ops.style.display !== "flex") refs.ops.style.display = "flex";
       scheduleChatResolve(key);
       return;
     }
@@ -1917,8 +2112,12 @@
     chatResolution = res;
     const st = chatStateFor(res);
     chatStateKey = st.fullKey;
+    // 只有当前会话就是检查结果里的那一行才给标记，避免把别的会话误记成未跟进 / 已回复。
+    const canMark = chatMatchesFollowup(res);
     if (!CHIPS || typeof CHIPS.chatBarView !== "function") {
-      refs.ops.textContent = "";
+      removeEvalOps(refs.ops);
+      renderChatFollowupOps(refs, key, canMark, fromPanel);
+      refs.ops.style.display = fromPanel ? "flex" : "none";
       return;
     }
     // 评估刚派发、任务还没进池的窗口用乐观 running 撑起「评估中 ↗」胶囊。
@@ -1944,40 +2143,48 @@
     const ctx = {
       getKey: () => chatStateKey,
       getCompany: () => (chatResolution && chatResolution.company) || "",
+      // 聊天操作行把当前职位改成「已回复」时，若它正是检查结果那一行，顺带回传确认标记。
+      onStatusChanged: (raw) => {
+        if (raw === "Responded" && canMark) markFollowupIssue("replied");
+      },
     };
     renderChipsInto(refs.info, view.chips, ctx);
-    if (!view.showOps) {
-      if (refs.ops.firstChild) refs.ops.textContent = "";
+    if (!view.showOps) removeEvalOps(refs.ops);
+    if (view.showOps) {
+      if (refs.ops.style.display !== "flex") refs.ops.style.display = "flex";
+      let quickBtn = refs.ops.querySelector('button[data-career-action="quick"]');
+      if (!quickBtn) {
+        quickBtn = makeButton({ text: "快评", css: CARD_QUICK_BTN_CSS });
+        quickBtn.dataset.careerAction = "quick";
+        quickBtn.title = "快评：抓取本职位 JD 秒出分数，不生成报告";
+        quickBtn.addEventListener("click", onChatQuick);
+        refs.ops.appendChild(quickBtn);
+      }
+      ensureEvalSplit(
+        refs.ops,
+        "eval",
+        (ev) => onChatEval(ev, null),
+        (choice) => onChatEval(null, choice),
+      );
+      const evalBtn = refs.ops.querySelector('button[data-career-action="eval"]');
+      // 只在值变化时写 DOM：本函数被 MutationObserver 高频调用，重复写 textContent /
+      // disabled 会制造新的 mutation，形成「观察 → 重绘 → 观察」的死循环把页面卡死。
+      if (quickBtn.disabled !== view.quickBtn.disabled) quickBtn.disabled = view.quickBtn.disabled;
+      if (quickBtn.textContent !== view.quickBtn.text) quickBtn.textContent = view.quickBtn.text;
+      if (evalBtn) {
+        const evalToggle = refs.ops.querySelector('button[data-career-action="eval-menu"]');
+        if (evalBtn.disabled !== view.evalBtn.disabled || (evalToggle && evalToggle.disabled !== view.evalBtn.disabled)) {
+          setEvalSplitDisabled(evalBtn, view.evalBtn.disabled);
+        }
+        if (evalBtn.textContent !== view.evalBtn.text) evalBtn.textContent = view.evalBtn.text;
+      }
+    }
+    renderChatFollowupOps(refs, key, canMark, fromPanel);
+    if (!view.showOps && !fromPanel) {
       if (refs.ops.style.display !== "none") refs.ops.style.display = "none";
       return;
     }
     if (refs.ops.style.display !== "flex") refs.ops.style.display = "flex";
-    let quickBtn = refs.ops.querySelector('button[data-career-action="quick"]');
-    if (!quickBtn) {
-      quickBtn = makeButton({ text: "快评", css: CARD_QUICK_BTN_CSS });
-      quickBtn.dataset.careerAction = "quick";
-      quickBtn.title = "快评：抓取本职位 JD 秒出分数，不生成报告";
-      quickBtn.addEventListener("click", onChatQuick);
-      refs.ops.appendChild(quickBtn);
-    }
-    ensureEvalSplit(
-      refs.ops,
-      "eval",
-      (ev) => onChatEval(ev, null),
-      (choice) => onChatEval(null, choice),
-    );
-    const evalBtn = refs.ops.querySelector('button[data-career-action="eval"]');
-    // 只在值变化时写 DOM：本函数被 MutationObserver 高频调用，重复写 textContent /
-    // disabled 会制造新的 mutation，形成「观察 → 重绘 → 观察」的死循环把页面卡死。
-    if (quickBtn.disabled !== view.quickBtn.disabled) quickBtn.disabled = view.quickBtn.disabled;
-    if (quickBtn.textContent !== view.quickBtn.text) quickBtn.textContent = view.quickBtn.text;
-    if (evalBtn) {
-      const evalToggle = refs.ops.querySelector('button[data-career-action="eval-menu"]');
-      if (evalBtn.disabled !== view.evalBtn.disabled || (evalToggle && evalToggle.disabled !== view.evalBtn.disabled)) {
-        setEvalSplitDisabled(evalBtn, view.evalBtn.disabled);
-      }
-      if (evalBtn.textContent !== view.evalBtn.text) evalBtn.textContent = view.evalBtn.text;
-    }
   }
 
   /** 聊天操作行的「快评」：与列表卡同一套 JD 抓取 + 快评消息。 */
@@ -4246,6 +4453,15 @@
     // 上下文已失效(扩展重载后):丢弃消息,不再调 sendResponse —— 背景端
     // sendMessage 会拿 lastError 并已 catch,静默即可。
     if (invalidated) return;
+    if (msg && msg.type === "followup-context-changed") {
+      // 复用的已有聊天标签页：SW 刚记下来源上下文，重取一次让「返回 / 未跟进」出现。
+      followupCtxLoaded = false;
+      followupMarked = "";
+      followupMarkedKey = "";
+      refreshFollowupContext(true);
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg && msg.type === "start-scan") {
       // background 驱动的扩展采集入口(ADR-0007 E2/E5)。scan-pure 缺失(旧版本
       // 缓存)时静默拒绝,不进采集循环。

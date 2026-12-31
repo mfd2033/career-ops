@@ -793,6 +793,7 @@ async function probeDeadDrives() {
  *      driveSource 判为「已在驱动中」而静默不打开任何 tab。
  */
 chrome.tabs.onRemoved.addListener((tabId) => {
+  chatFollowupByTab.delete(tabId);
   if (exploreTabId != null && tabId === exploreTabId) {
     const drives = [...activeDrives].map(([key, entry]) => ({ key, tabId: entry.tabId }));
     const abort = WRAPUP.decideAfterExploreGone({ drives });
@@ -1478,6 +1479,10 @@ async function sendFollowup(msg, sender) {
 // 前程无忧网页端没有聊天，不走扩展，由 web 侧直接弹二维码。
 
 const FOLLOWUP_CHAT_HOSTS = ["zhipin.com", "liepin.com", "zhaopin.com"];
+// 从 career-ops 页面打开的聊天标签页 → 来源面板：返回按钮切回来源标签页；
+// 从检查结果进来的还带行号与失败原因，聊天页的「未跟进」/「已回复」标记据此回传。
+// { webTabId, num, company, reasonKey }（非检查入口 num 为 null，只显示「返回」）。
+const chatFollowupByTab = new Map();
 
 function isFollowupChatUrl(raw) {
   let parsed;
@@ -1508,9 +1513,16 @@ async function settleAfterChatEntry(tabId) {
   await new Promise((resolve) => setTimeout(resolve, 600));
 }
 
-async function openFollowupChat(msg) {
+async function openFollowupChat(msg, sender) {
   const url = typeof (msg && msg.url) === "string" ? msg.url.trim() : "";
   if (!isFollowupChatUrl(url)) return { ok: false, status: "failed", reason: "unsupported-site" };
+  // 发起方（career-ops 标签页）：后面「返回」按钮与标记回传都要用到它。
+  const webTabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+  const info = msg && msg.followup && typeof msg.followup === "object" ? msg.followup : null;
+  const num = info && Number.isFinite(Number(info.num)) ? Number(info.num) : null;
+  const company = info && typeof info.company === "string" ? info.company.slice(0, 80) : "";
+  const reasonKey = info && typeof info.reasonKey === "string" ? info.reasonKey.slice(0, 120) : "";
+  const rowUrl = info && typeof info.url === "string" && /^https?:\/\//i.test(info.url) ? info.url.trim() : "";
 
   // 同一职位页已开 → 提到前台复用；没开 → 新开并等加载。
   let tab = await findFollowupTab(url);
@@ -1521,6 +1533,15 @@ async function openFollowupChat(msg) {
     tab = await openFollowupTab(url);
   }
   if (!tab || typeof tab.id !== "number") return { ok: false, status: "failed", reason: "no-tab" };
+  if (webTabId != null) chatFollowupByTab.set(tab.id, { webTabId, num, company, reasonKey, url: rowUrl });
+  else chatFollowupByTab.delete(tab.id);
+  // 复用的旧标签页里内容脚本早已就位：通知它重取一次来源上下文（新标签页会自己取）。
+  try {
+    const p = chrome.tabs.sendMessage(tab.id, { type: "followup-context-changed" });
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch {
+    /* 新开的标签页还没注入内容脚本：忽略 */
+  }
 
   let lastError = null;
   let entryClicked = false;
@@ -2749,9 +2770,79 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // 💬 聊天跳转：只打开该职位的聊天窗口，不填字、不发送。与 followup-send
         // 分开，发送路径的「确认话术」门槛不因这个入口降低。
         try {
-          sendResponse(await openFollowupChat(msg));
+          sendResponse(await openFollowupChat(msg, sender));
         } catch (err) {
           sendResponse({ ok: false, status: "failed", reason: "exception", detail: (err && err.message) || String(err) });
+        }
+        break;
+      }
+      case "followup-chat-context": {
+        // 聊天页内容脚本问：这个标签页是不是从 career-ops 打开的？要不要显示
+        // 「未跟进」/「返回」按钮（只有检查结果进来的才带行号，可标记）。
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        const ctx = tabId != null ? chatFollowupByTab.get(tabId) : null;
+        const fromPanel = !!(ctx && typeof ctx.webTabId === "number");
+        sendResponse({
+          ok: true,
+          fromPanel,
+          canMark: !!(fromPanel && ctx.num != null),
+          url: fromPanel && typeof ctx.url === "string" ? ctx.url : "",
+          company: fromPanel && typeof ctx.company === "string" ? ctx.company : "",
+        });
+        break;
+      }
+      case "followup-issue-mark": {
+        // 聊天页点「未跟进」或状态胶囊选「已回复」：把确认标记回传给发起检查的
+        // career-ops 标签页（web-bridge 转成页面事件，弹窗落 localStorage 并划掉该行）。
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        const ctx = tabId != null ? chatFollowupByTab.get(tabId) : null;
+        const kind = msg && msg.kind === "replied" ? "replied" : msg && msg.kind === "unfollowed" ? "unfollowed" : "";
+        if (!ctx || typeof ctx.webTabId !== "number" || ctx.num == null || !kind) {
+          sendResponse({ ok: false, error: "no-context" });
+          break;
+        }
+        try {
+          const res = await chrome.tabs.sendMessage(ctx.webTabId, {
+            type: "followup-issue-mark",
+            mark: { num: ctx.num, kind, company: ctx.company, reasonKey: ctx.reasonKey },
+          });
+          if (res && res.ok === true) sendResponse({ ok: true });
+          else sendResponse({ ok: false, error: (res && res.error) || "panel-no-ack" });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+        break;
+      }
+      case "followup-return-panel": {
+        // 聊天页「返回」：切回发起检查的 career-ops 标签页；那个标签页已关就新开跟进页。
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        const ctx = tabId != null ? chatFollowupByTab.get(tabId) : null;
+        const webTabId = ctx && typeof ctx.webTabId === "number" ? ctx.webTabId : null;
+        let focused = false;
+        if (webTabId != null) {
+          try {
+            const tab = await chrome.tabs.get(webTabId);
+            if (tab) {
+              if (typeof tab.windowId === "number") {
+                await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+              }
+              await chrome.tabs.update(webTabId, { active: true }).catch(() => {});
+              focused = true;
+            }
+          } catch {
+            focused = false;
+          }
+        }
+        if (focused) {
+          sendResponse({ ok: true, mode: "focused" });
+          break;
+        }
+        try {
+          const port = await ensureLivePort();
+          await chrome.tabs.create({ url: `http://127.0.0.1:${port}/followups`, active: true });
+          sendResponse({ ok: true, mode: "created" });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
         }
         break;
       }
