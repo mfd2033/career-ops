@@ -18,6 +18,7 @@ import {
   JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
   normalizeBatchConfig,
+  splitIntoBatches,
 } from "@/lib/followup-batch.mjs";
 import { type CadenceEntry, localISODate } from "@/lib/followups";
 import { cn } from "@/lib/cn";
@@ -27,8 +28,9 @@ import { useI18n } from "@/lib/i18n/context";
 // 流程与原型一致：
 //   1) 准备：读批量配置（间隔 / 上限）+ 每行按同一套 suggestScriptIndex 取话术 + 扩展探测招聘者身份（followup-hr-probe）；
 //   2) 预演：同一 HR 重复的行让你选保留哪条（其余标「已放弃」），手填占位符 / 认不出 HR 的同公司重复 / 超上限的跳过；
-//   3) 发送：先把其余行写成 Discarded，再按间隔逐条走既有 followup-send（一次一条），成功 / 不确定都回填记录，
-//      失败不重试，可暂停 / 停止。
+//   3) 分批发送：全部可发送行按单批上限顺序切成若干批；先把同一 HR 其余行写成 Discarded，
+//      再按间隔逐条走既有 followup-send（一次一条），成功 / 不确定都回填记录，失败不重试；
+//      一批发完沿用同一随机间隔自动开始下一批，直到全部发完（无需用户确认），可暂停 / 停止。
 
 // 与检查聊天记录同一套扫描（智联 / 猎聘先加载全部会话，猎聘逐条 job-preview），给足 5 分钟
 const PROBE_TIMEOUT_MS = 300_000;
@@ -77,6 +79,8 @@ type Plan = { sendable: UiRow[]; discarded: PlanDiscard[]; skipped: PlanSkip[] }
 
 type ProgressItem = {
   row: UiRow;
+  /** 所属批次下标（从 0 开始）；按 splitIntoBatches 顺序切批 */
+  batch: number;
   status: "queued" | "sending" | "sent" | "uncertain" | "failed" | "stopped";
   reasonCode?: string;
   reasonText?: string;
@@ -87,6 +91,9 @@ type ProgressItem = {
 
 type RunState = {
   items: ProgressItem[];
+  totalBatches: number;
+  /** 批间等待：上一批已发完，正在自动开始下一批（显示提示用）；不在批间时 null */
+  boundary: { from: number; to: number } | null;
   discarded: PlanDiscard[];
   skipped: { row: UiRow; reasonText: string }[];
   /** 已完成发送的实测耗时（秒），用于预计剩余时间；没发过时按默认值估算。 */
@@ -249,7 +256,6 @@ export function BatchAutoDialog({
       keepByHr,
       discardRestByHr: discardByHr,
       manualMissing,
-      maxPerBatch: config.maxPerBatch,
     });
     return {
       sendable: base.sendable as UiRow[],
@@ -257,14 +263,18 @@ export function BatchAutoDialog({
       skipped: [...(base.skipped as PlanSkip[]), ...incapable],
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, keepByHr, discardByHr, config.maxPerBatch]);
+  }, [rows, keepByHr, discardByHr]);
+
+  // 全部可发送行按单批上限顺序切批：预演窗按批分组，发送时一批结束自动接下一批
+  const batches = useMemo(
+    () => splitIntoBatches(plan.sendable, config.maxPerBatch) as UiRow[][],
+    [plan.sendable, config.maxPerBatch],
+  );
 
   const skipReasonText = (s: PlanSkip) => {
     switch (s.reason) {
       case "manual-placeholder":
         return t("followups.batch.auto.skip.manual", { tokens: (s.tokens ?? []).join(" ") });
-      case "over-limit":
-        return t("followups.batch.auto.skip.overLimit", { max: config.maxPerBatch });
       case "hr-kept-other":
         return t("followups.batch.auto.skip.hrKeptOther");
       case "same-company-unknown-hr":
@@ -282,7 +292,11 @@ export function BatchAutoDialog({
   const startSend = async () => {
     if (!plan.sendable.length || runRef.current) return;
     const run: RunState = {
-      items: plan.sendable.map((row) => ({ row, status: "queued" as const })),
+      items: batches.flatMap((batchRows, batchIndex) =>
+        batchRows.map((row) => ({ row, batch: batchIndex, status: "queued" as const })),
+      ),
+      totalBatches: batches.length,
+      boundary: null,
       discarded: [],
       skipped: plan.skipped.map((s) => ({ row: s.row, reasonText: skipReasonText(s) })),
       sendDurations: [],
@@ -375,17 +389,28 @@ export function BatchAutoDialog({
       }
       force();
 
-      const hasMore = run.items.slice(i + 1).some((x) => x.status === "queued");
-      if (hasMore && !run.stopped) {
+      // 一条发完后的等待：下一批若属于新的一批，显示「正在自动开始第 N 批」提示，
+      // 沿用同一条随机间隔，到点直接开始下一条，不弹窗、不等用户确认。
+      const nextItem = run.items.slice(i + 1).find((x) => x.status === "queued");
+      if (nextItem && !run.stopped) {
+        if (nextItem.batch !== item.batch) {
+          run.boundary = { from: item.batch + 1, to: nextItem.batch + 1 };
+          force();
+        }
         const min = config.intervalMinSeconds;
         const max = Math.max(min, config.intervalMaxSeconds);
         const waitMs = (min + Math.random() * (max - min)) * 1000;
         const until = Date.now() + waitMs;
         while (Date.now() < until && !run.stopped && aliveRef.current) await sleep(250);
+        if (run.boundary) {
+          run.boundary = null;
+          force();
+        }
       }
     }
 
     for (const it of run.items) if (it.status === "queued") it.status = "stopped";
+    run.boundary = null;
     run.finished = true;
     force();
     onChanged();
@@ -468,6 +493,7 @@ export function BatchAutoDialog({
     const subParts = [
       t("followups.batch.selected", { n: selectedCount }),
       t("followups.batch.auto.willSend", { n: plan.sendable.length }),
+      ...(batches.length > 1 ? [t("followups.batch.auto.willBatch", { n: batches.length })] : []),
       ...(plan.discarded.length ? [t("followups.batch.auto.willDiscard", { n: plan.discarded.length })] : []),
       t("followups.batch.auto.willSkip", { n: plan.skipped.length }),
     ];
@@ -589,30 +615,54 @@ export function BatchAutoDialog({
           )}
 
           <p className="mt-3 text-[11px] font-semibold text-muted">
-            {t("followups.batch.auto.sendHeading", { n: plan.sendable.length })}
+            {batches.length > 1
+              ? t("followups.batch.auto.sendHeadingBatched", { n: plan.sendable.length })
+              : t("followups.batch.auto.sendHeading", { n: plan.sendable.length })}
           </p>
           {plan.sendable.length ? (
             <div className="mt-1.5 flex flex-col gap-1.5">
-              {plan.sendable.map((r) => (
-                <div
-                  key={r.num}
-                  className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm"
-                >
-                  <span className="min-w-0">
-                    <b>{r.company}</b>{" "}
-                    <span className="text-faint">
-                      {r.role} · #{r.num}
-                    </span>
-                  </span>
-                  <PlatformTag platform={r.platform} />
-                  <details className="ml-auto text-[11px] open:ml-0 open:basis-full">
-                    <summary className="cursor-pointer list-none text-brand-text [&::-webkit-details-marker]:hidden">
-                      {t("followups.batch.auto.script")}
-                    </summary>
-                    <div className="mt-1.5 rounded-lg bg-surface-hover px-2.5 py-2 text-xs leading-relaxed text-foreground">
-                      {r.message}
+              {batches.map((batchRows, batchIndex) => (
+                <div key={batchIndex} className="flex flex-col gap-1.5">
+                  {batches.length > 1 && (
+                    <div
+                      className={cn(
+                        "flex items-center justify-between gap-2 px-0.5",
+                        batchIndex > 0 && "mt-1 border-t border-dashed border-border pt-1.5",
+                      )}
+                    >
+                      <span className="text-xs font-semibold text-foreground">
+                        {t("followups.batch.auto.batchHeading", { n: batchIndex + 1 })}
+                        <span className="ml-1 font-normal text-faint">
+                          {t("followups.batch.auto.batchMeta", { n: batchRows.length })}
+                        </span>
+                      </span>
+                      <span className="whitespace-nowrap rounded-full border border-border bg-surface px-2 py-px text-[11px] text-muted">
+                        {t("followups.batch.auto.batchPending")}
+                      </span>
                     </div>
-                  </details>
+                  )}
+                  {batchRows.map((r) => (
+                    <div
+                      key={r.num}
+                      className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm"
+                    >
+                      <span className="min-w-0">
+                        <b>{r.company}</b>{" "}
+                        <span className="text-faint">
+                          {r.role} · #{r.num}
+                        </span>
+                      </span>
+                      <PlatformTag platform={r.platform} />
+                      <details className="ml-auto text-[11px] open:ml-0 open:basis-full">
+                        <summary className="cursor-pointer list-none text-brand-text [&::-webkit-details-marker]:hidden">
+                          {t("followups.batch.auto.script")}
+                        </summary>
+                        <div className="mt-1.5 rounded-lg bg-surface-hover px-2.5 py-2 text-xs leading-relaxed text-foreground">
+                          {r.message}
+                        </div>
+                      </details>
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>
@@ -629,6 +679,9 @@ export function BatchAutoDialog({
                 maxSeconds: config.intervalMaxSeconds,
                 limit: config.maxPerBatch,
               })}{" "}
+              {batches.length > 1 && (
+                <>{t("followups.batch.auto.chainHint", { n: plan.sendable.length, k: batches.length })}{" · "}</>
+              )}
               <a
                 href="/config#followup"
                 className="text-brand-text underline decoration-dotted underline-offset-2 hover:decoration-solid"
@@ -671,6 +724,13 @@ export function BatchAutoDialog({
   const discardedCount = run.discarded.length;
   const skippedCount = run.skipped.length;
   const remaining = counts.sending + counts.queued;
+  // 当前批：正在发送的那条所属批；否则第一条排队的所属批；全都结束（或已停止）时取最后一批。
+  const totalBatches = Math.max(1, run.totalBatches || 1);
+  const sendingItem = run.items.find((it) => it.status === "sending");
+  const firstQueued = run.items.find((it) => it.status === "queued");
+  const currentBatchIndex = sendingItem ? sendingItem.batch : firstQueued ? firstQueued.batch : totalBatches - 1;
+  const itemsByBatch: ProgressItem[][] = Array.from({ length: totalBatches }, () => []);
+  for (const it of run.items) itemsByBatch[Math.min(Math.max(it.batch, 0), totalBatches - 1)].push(it);
   const avgSendSeconds = run.sendDurations.length
     ? run.sendDurations.reduce((sum, v) => sum + v, 0) / run.sendDurations.length
     : undefined;
@@ -697,6 +757,10 @@ export function BatchAutoDialog({
   };
 
   const subParts = [
+    t("followups.batch.progress.batchPosition", {
+      current: (run.finished ? totalBatches - 1 : currentBatchIndex) + 1,
+      total: totalBatches,
+    }),
     t("followups.batch.progress.done", { done, total }),
     t("followups.batch.progress.sentCount", { n: counts.sent }),
     t("followups.batch.progress.uncertainCount", { n: counts.uncertain }),
@@ -767,51 +831,94 @@ export function BatchAutoDialog({
           </p>
         )}
 
+        {!run.finished && run.boundary && !run.paused && (
+          <p className="mt-2 rounded-md border-l-2 border-brand bg-brand-soft px-2.5 py-1.5 text-xs leading-relaxed text-brand-text">
+            {t("followups.batch.progress.boundaryNext", { from: run.boundary.from, to: run.boundary.to })}
+          </p>
+        )}
+        {!run.finished && run.paused && (
+          <p className="mt-2 rounded-md border-l-2 border-faint bg-surface-hover px-2.5 py-1.5 text-xs leading-relaxed text-muted">
+            {t("followups.batch.progress.pausedBatch", { batch: currentBatchIndex + 1 })}
+          </p>
+        )}
+
         <div className="mt-3 flex flex-col gap-1.5">
-          {run.items.map((it) => (
-            <div key={it.row.num} className="flex items-start justify-between gap-3 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm">
-              <span className="min-w-0">
-                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <b>{it.row.company}</b>
-                  <span className="text-faint">
-                    {it.row.role} · #{it.row.num}
+          {itemsByBatch.map((batchItems, batchIndex) => {
+            const allSettled = batchItems.every((it) => it.status !== "queued" && it.status !== "sending");
+            const anyStarted = batchItems.some((it) => it.status !== "queued");
+            const tagKind: "done" | "now" | "wait" = allSettled ? "done" : anyStarted ? "now" : "wait";
+            return (
+              <div key={batchIndex} className="flex flex-col gap-1.5">
+                <div
+                  className={cn(
+                    "flex items-center justify-between gap-2 px-0.5",
+                    totalBatches > 1 && batchIndex > 0 && "mt-1 border-t border-dashed border-border pt-1.5",
+                  )}
+                >
+                  <span className="text-xs font-semibold text-foreground">
+                    {t("followups.batch.auto.batchHeading", { n: batchIndex + 1 })}
+                    <span className="ml-1 font-normal text-faint">
+                      {t("followups.batch.auto.batchMeta", { n: batchItems.length })}
+                    </span>
                   </span>
-                  <PlatformTag platform={it.row.platform} />
-                </span>
-                {it.status === "sent" && (
-                  <span className="mt-0.5 block text-[11px] text-faint">{t("followups.batch.progress.sentNote")}</span>
-                )}
-                {(it.status === "uncertain" || it.status === "failed") && (
-                  <span className="mt-0.5 block text-[11px] text-faint">
-                    {it.status === "uncertain" ? it.reasonText : reasonTextFor(it.reasonCode)}
-                    {it.expiredMark === "marked" && (
-                      <> · {t("followups.batch.progress.expiredMarked")}</>
+                  <span
+                    className={cn(
+                      "whitespace-nowrap rounded-full px-2 py-px text-[11px]",
+                      tagKind === "done" && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+                      tagKind === "now" && "bg-brand-soft font-semibold text-brand-text",
+                      tagKind === "wait" && "border border-border bg-surface text-faint",
                     )}
-                    {it.expiredMark === "failed" && (
-                      <> · {t("followups.batch.progress.expiredMarkFailed")}</>
-                    )}
-                    {!it.expiredMark && (
-                      <>
-                        {" "}
-                        <a
-                          href={it.row.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-brand-text underline decoration-dotted underline-offset-2"
-                        >
-                          {t("followups.batch.progress.openChat")}
-                        </a>
-                      </>
-                    )}
+                  >
+                    {t(`followups.batch.progress.batchTag.${tagKind}`)}
                   </span>
-                )}
-                {it.status === "failed" && it.detail && it.detail !== it.reasonCode && (
-                  <span className="mt-0.5 block break-words font-mono text-[11px] text-faint">{it.detail}</span>
-                )}
-              </span>
-              {statusOf(it)}
-            </div>
-          ))}
+                </div>
+                {batchItems.map((it) => (
+                  <div key={it.row.num} className="flex items-start justify-between gap-3 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm">
+                    <span className="min-w-0">
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <b>{it.row.company}</b>
+                        <span className="text-faint">
+                          {it.row.role} · #{it.row.num}
+                        </span>
+                        <PlatformTag platform={it.row.platform} />
+                      </span>
+                      {it.status === "sent" && (
+                        <span className="mt-0.5 block text-[11px] text-faint">{t("followups.batch.progress.sentNote")}</span>
+                      )}
+                      {(it.status === "uncertain" || it.status === "failed") && (
+                        <span className="mt-0.5 block text-[11px] text-faint">
+                          {it.status === "uncertain" ? it.reasonText : reasonTextFor(it.reasonCode)}
+                          {it.expiredMark === "marked" && (
+                            <> · {t("followups.batch.progress.expiredMarked")}</>
+                          )}
+                          {it.expiredMark === "failed" && (
+                            <> · {t("followups.batch.progress.expiredMarkFailed")}</>
+                          )}
+                          {!it.expiredMark && (
+                            <>
+                              {" "}
+                              <a
+                                href={it.row.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-brand-text underline decoration-dotted underline-offset-2"
+                              >
+                                {t("followups.batch.progress.openChat")}
+                              </a>
+                            </>
+                          )}
+                        </span>
+                      )}
+                      {it.status === "failed" && it.detail && it.detail !== it.reasonCode && (
+                        <span className="mt-0.5 block break-words font-mono text-[11px] text-faint">{it.detail}</span>
+                      )}
+                    </span>
+                    {statusOf(it)}
+                  </div>
+                ))}
+              </div>
+            );
+          })}
         </div>
 
         {discardedCount > 0 && (
@@ -863,7 +970,7 @@ export function BatchAutoDialog({
 
         {run.finished && (
           <div className="mt-3 rounded-lg border border-border bg-surface-hover px-2.5 py-2 text-xs leading-relaxed text-muted">
-            {t("followups.batch.progress.summaryPrefix")}
+            {t("followups.batch.progress.summaryPrefix", { batches: totalBatches })}
             {summaryParts.join(t("followups.batch.progress.listSep"))}
             {t("followups.batch.progress.summaryTail", { n: skippedCount })}
           </div>

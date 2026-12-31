@@ -137,16 +137,14 @@ export function groupByHr(rows) {
  * @param opts.keepByHr        { [hrKey]: 保留的行号 }；缺省保留该组第一行
  * @param opts.discardRestByHr { [hrKey]: boolean }；缺省 true（其余标已放弃）
  * @param opts.manualMissing   { [num]: string[] } 话术里还没替换掉的手填占位符
- * @param opts.maxPerBatch     单批上限（默认 20）
  * @returns {{ sendable: object[], discarded: {row:object, keepNum:number}[], skipped: {row:object, reason:string, tokens?:string[], keptNum?:number}[] }}
+ *   单批上限不在这里截断：全部可发送行都进 sendable，由 splitIntoBatches 按顺序分批后逐批自动执行。
  */
 export function buildBatchPlan(rows, opts = {}) {
   const list = Array.isArray(rows) ? rows.filter((r) => r && typeof r === "object") : [];
   const keepByHr = opts.keepByHr && typeof opts.keepByHr === "object" ? opts.keepByHr : {};
   const discardRestByHr = opts.discardRestByHr && typeof opts.discardRestByHr === "object" ? opts.discardRestByHr : {};
   const manualMissing = opts.manualMissing && typeof opts.manualMissing === "object" ? opts.manualMissing : {};
-  const maxPerBatch =
-    Number.isInteger(opts.maxPerBatch) && opts.maxPerBatch > 0 ? opts.maxPerBatch : BATCH_FOLLOWUP_DEFAULTS.maxPerBatch;
 
   const sendable = [];
   const discarded = [];
@@ -157,10 +155,6 @@ export function buildBatchPlan(rows, opts = {}) {
     const tokens = Array.isArray(manualMissing[row.num]) ? manualMissing[row.num] : [];
     if (tokens.length) {
       skipped.push({ row, reason: "manual-placeholder", tokens });
-      return;
-    }
-    if (sendable.length >= maxPerBatch) {
-      skipped.push({ row, reason: "over-limit" });
       return;
     }
     const company = String(row.company || "").trim();
@@ -191,6 +185,19 @@ export function buildBatchPlan(rows, opts = {}) {
   for (const row of noHr) trySend(row, { noHr: true });
 
   return { sendable, discarded, skipped };
+}
+
+/**
+ * 把全部可发送行按顺序切成若干批（每批最多 maxPerBatch 条）。
+ * 批量自动跟进一批发完自动接下一批；空名单返回空数组，非法上限回落默认 20。
+ */
+export function splitIntoBatches(rows, maxPerBatch) {
+  const list = Array.isArray(rows) ? rows : [];
+  const limit =
+    Number.isInteger(maxPerBatch) && maxPerBatch > 0 ? maxPerBatch : BATCH_FOLLOWUP_DEFAULTS.maxPerBatch;
+  const batches = [];
+  for (let i = 0; i < list.length; i += limit) batches.push(list.slice(i, i + limit));
+  return batches;
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;

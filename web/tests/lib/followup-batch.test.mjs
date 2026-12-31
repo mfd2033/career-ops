@@ -26,6 +26,7 @@ import {
   jobIdFromPostingUrl,
   keepStillTracked,
   normalizeBatchConfig,
+  splitIntoBatches,
   summarizeCheckProgress,
   validateBatchConfig,
 } from "../../src/lib/followup-batch.mjs";
@@ -111,14 +112,14 @@ test("buildBatchPlan：同一 HR 默认留第一条，其余标已放弃；可�
   assert.deepEqual(kept.skipped.map((s) => [s.row.num, s.reason]), [[2, "hr-kept-other"]]);
 });
 
-test("buildBatchPlan：手填占位符跳过、超上限跳过、认不出 HR 的同公司只发一条", () => {
+test("buildBatchPlan：手填占位符跳过、认不出 HR 的同公司只发一条，超过单批上限不再跳过", () => {
   const rows = [
     makeRow(1, "郑州如阳"),
     makeRow(2, "甲", { hrKey: null, company: "甲" }),
     makeRow(3, "甲", { hrKey: null, company: "甲" }),
     makeRow(4, "乙", { hrKey: null, company: "乙" }),
   ];
-  const plan = buildBatchPlan(rows, { manualMissing: { 1: ["{城市}"] }, maxPerBatch: 3 });
+  const plan = buildBatchPlan(rows, { manualMissing: { 1: ["{城市}"] } });
   assert.deepEqual(
     plan.skipped.map((s) => [s.row.num, s.reason]),
     [
@@ -129,14 +130,29 @@ test("buildBatchPlan：手填占位符跳过、超上限跳过、认不出 HR �
   assert.deepEqual(plan.sendable.map((r) => r.num), [2, 4]);
   assert.deepEqual(plan.skipped[0].tokens, ["{城市}"]);
 
-  const capped = buildBatchPlan(rows.map((r, i) => ({ ...r, num: 10 + i, company: `公司${i}`, hrKey: `k${i}` })), {
-    maxPerBatch: 2,
-  });
-  assert.deepEqual(capped.sendable.map((r) => r.num), [10, 11]);
-  assert.deepEqual(capped.skipped.map((s) => [s.row.num, s.reason]), [
-    [12, "over-limit"],
-    [13, "over-limit"],
-  ]);
+  // 超过单批上限的行不再进跳过，全部进 sendable，由分批函数切开逐批自动执行
+  const many = Array.from({ length: 5 }, (_, i) => makeRow(10 + i, `公司${i}`, { hrKey: `k${i}` }));
+  const all = buildBatchPlan(many);
+  assert.deepEqual(all.sendable.map((r) => r.num), [10, 11, 12, 13, 14]);
+  assert.deepEqual(all.skipped, []);
+  assert.deepEqual(
+    splitIntoBatches(all.sendable, 2).map((b) => b.map((r) => r.num)),
+    [[10, 11], [12, 13], [14]],
+  );
+});
+
+test("splitIntoBatches：按单批上限顺序切批，空名单/非法上限回落默认", () => {
+  const rows = Array.from({ length: 7 }, (_, i) => makeRow(i + 1, `公司${i}`));
+  assert.deepEqual(
+    splitIntoBatches(rows, 3).map((b) => b.map((r) => r.num)),
+    [[1, 2, 3], [4, 5, 6], [7]],
+  );
+  assert.deepEqual(splitIntoBatches(rows, 20).map((b) => b.length), [7]);
+  assert.deepEqual(splitIntoBatches([], 5), []);
+  assert.deepEqual(splitIntoBatches(null, 5), []);
+  assert.deepEqual(splitIntoBatches(rows, 0).map((b) => b.length), [7], "非法上限回落默认 20");
+  const many = Array.from({ length: 45 }, (_, i) => makeRow(i + 1, `公司${i}`));
+  assert.deepEqual(splitIntoBatches(many, -3).map((b) => b.length), [20, 20, 5]);
 });
 
 test("classifyChatCheck：未记录 / 已记录不再报 / 对方回复 / 认不出 / 不支持", () => {
@@ -490,6 +506,60 @@ test("批量自动跟进弹窗接线：探测 HR 身份 → followup-send 逐条
   // 弹窗不超过视口、滚动条隐藏
   assert.match(dlg, /max-h-\[calc\(100dvh-2rem\)\]/);
   assert.match(dlg, /hide-scrollbar/);
+});
+
+test("批量自动跟进自动连发：按单批上限切批，一批发完自动接下一批，不弹确认", () => {
+  const dlg = webSrc("components/followups/batch-auto-dialog.tsx");
+  // 预演与进度共用同一份切批结果（全部可发送行，不再因上限跳过）
+  assert.match(dlg, /splitIntoBatches\(plan\.sendable, config\.maxPerBatch\)/);
+  assert.doesNotMatch(dlg, /maxPerBatch: config\.maxPerBatch/, "buildBatchPlan 不再按上限截断");
+  assert.doesNotMatch(dlg, /skip\.overLimit/);
+  // 发送条目带批号，运行态记录总批数与批间提示
+  assert.match(dlg, /batch: batchIndex/);
+  assert.match(dlg, /totalBatches: batches\.length/);
+  assert.match(dlg, /boundary: null/);
+  // 跨批时进入批间等待：沿用同一随机间隔后直接开始下一条，不中断循环、不弹确认
+  assert.match(dlg, /nextItem\.batch !== item\.batch/);
+  assert.match(dlg, /run\.boundary = \{ from: item\.batch \+ 1, to: nextItem\.batch \+ 1 \}/);
+  assert.match(dlg, /while \(Date\.now\(\) < until && !run\.stopped && aliveRef\.current\) await sleep\(250\)/);
+  // 进度窗按批分组、显示第 X / K 批与批状态
+  assert.match(dlg, /itemsByBatch/);
+  assert.match(dlg, /followups\.batch\.progress\.batchPosition/);
+  assert.match(dlg, /followups\.batch\.progress\.boundaryNext/);
+  assert.match(dlg, /followups\.batch\.progress\.pausedBatch/);
+  assert.match(dlg, /followups\.batch\.progress\.batchTag\.\$\{tagKind\}|followups\.batch\.progress\.batchTag\./);
+  assert.match(dlg, /summaryPrefix", \{ batches: totalBatches \}/);
+  // 预演窗按批分组并提示自动衔接
+  assert.match(dlg, /followups\.batch\.auto\.willBatch/);
+  assert.match(dlg, /followups\.batch\.auto\.batchHeading/);
+  assert.match(dlg, /followups\.batch\.auto\.chainHint/);
+  assert.match(dlg, /followups\.batch\.auto\.sendHeadingBatched/);
+  assert.match(dlg, /followups\.batch\.auto\.batchPending/);
+
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  const zhAt = cluster.indexOf("export const zh: Dict = {");
+  assert.ok(zhAt > 0, "找不到 zh 段");
+  const enPart = cluster.slice(0, zhAt);
+  const zhPart = cluster.slice(zhAt);
+  for (const key of [
+    "auto.willBatch",
+    "auto.batchHeading",
+    "auto.batchMeta",
+    "auto.batchPending",
+    "auto.sendHeadingBatched",
+    "auto.chainHint",
+    "progress.batchPosition",
+    "progress.batchTag.done",
+    "progress.batchTag.now",
+    "progress.batchTag.wait",
+    "progress.boundaryNext",
+    "progress.pausedBatch",
+  ]) {
+    assert.ok(enPart.includes(`"followups.batch.${key}"`), `en 缺 ${key}`);
+    assert.ok(zhPart.includes(`"followups.batch.${key}"`), `zh 缺 ${key}`);
+  }
+  assert.ok(!enPart.includes('"followups.batch.auto.skip.overLimit"'), "旧的超上限跳过文案应删除");
+  assert.ok(!zhPart.includes('"followups.batch.auto.skip.overLimit"'), "旧的超上限跳过文案应删除");
 });
 
 test("配置页接线：新增批量自动跟进设置卡片，读写 /api/followups/batch-config", () => {
