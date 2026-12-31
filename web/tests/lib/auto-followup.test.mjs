@@ -189,6 +189,23 @@ test("聊天页联系人只从会话头部读，不再全容器按位置猜", ()
   );
 });
 
+test("BOSS 聊天页会话头部（.top-info-content）能定位，联系人读得到", () => {
+  assert.ok(
+    EXT_JS.includes('[class*="top-info-content"]'),
+    "BOSS 会话头部类名必须进 CHAT_HEADER_SELECTOR，否则 readContact 恒为空",
+  );
+  assert.ok(EXT_JS.includes("P.extractJobPosterName"), "职位页兜底要能从「刘女士 安数 招聘BP」里取出刘女士");
+});
+
+test("猎聘聊天弹窗头部（.im-ui-chat-container 第 1 个子节点）能定位，联系人读得到", () => {
+  assert.ok(EXT_JS.includes('[class*="im-ui-chat-container"]'), "猎聘弹窗容器必须能结构化定位到头部");
+  assert.ok(EXT_JS.includes("posterNameIn("), "猎聘头部没有稳定 name 类名，要能按「姓 + 称呼」兜底");
+  assert.ok(
+    EXT_JS.includes("readJobPageContact(site ? site.id : null);"),
+    "聊天弹窗已开在职位页上时，runSend 也要直接读职位页招聘者兜底",
+  );
+});
+
 test("送达状态读取随「对方未读」一起下线，不再回传 readState", () => {
   assert.ok(!EXT_JS.includes("readDeliveryState"), "扩展不该再读送达状态");
   assert.ok(!EXT_JS.includes("readState"), "结果里不再带 readState");

@@ -22,6 +22,7 @@ const {
   placeholderTokens,
   fingerprint,
   isJobPosterName,
+  extractJobPosterName,
   scoreInputCandidate,
   scoreSendCandidate,
   pickInputCandidate,
@@ -296,6 +297,26 @@ test("职位页招聘者姓名只认「姓 + 称呼」", () => {
   for (const noise of ["创始人", "信息化总监", "项目经理", "孙女士HR", "交换手机号", "已认证", "高级猎头顾问张女士"]) {
     assert.equal(isJobPosterName(noise), false, `${noise} 不该被当作招聘者姓名`);
   }
+});
+
+test("职位页招聘者节点把公司 / 头衔拼在一起时，只取开头的称呼", () => {
+  assert.equal(extractJobPosterName("刘女士 安数 招聘BP"), "刘女士");
+  assert.equal(extractJobPosterName("刘女士安数招聘BP"), "刘女士");
+  assert.equal(extractJobPosterName("欧阳女士·招聘经理"), "欧阳女士");
+  assert.equal(extractJobPosterName("周先生"), "周先生");
+  assert.equal(extractJobPosterName("高级猎头顾问张女士"), "");
+  assert.equal(extractJobPosterName("创始人"), "");
+  assert.equal(extractJobPosterName(""), "");
+});
+
+test("BOSS 会话头部姓名：name-text 压过公司 / 头衔节点", () => {
+  // 真机头部：.top-info-content .name-content > span.name-text，旁边还有公司、.base-title
+  const picked = pickContactCandidate([
+    { text: "刘女士", classText: "name-content", top: 120, visible: true },
+    { text: "刘女士", classText: "name-text", top: 122, visible: true },
+    { text: "招聘BP", classText: "base-title", top: 122, visible: true },
+  ]);
+  assert.equal(picked, "刘女士");
 });
 
 test("三站职位页联系人选择器与实测位置一致", () => {

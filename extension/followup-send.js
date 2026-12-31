@@ -335,13 +335,43 @@
    * （2026-11-20 #1273/#1270 实证：读到上一个会话的孙女士）。头部找不到就留空，
    * 交给岗位页读到的招聘者姓名兜底。
    */
+  // BOSS 聊天页的会话头部是 `.chat-conversation > .top-info-content`
+  // （内部 `.name-content > span.name-text`，真机 2026-12 实测），不是 *-header 类名，
+  // 漏了它 BOSS 的 readContact 恒为空。
   const CHAT_HEADER_SELECTOR =
-    '[class*="chat-header"],[class*="dialog-header"],[class*="conversation-header"],[class*="session-header"],[class*="chat-title"],[class*="dialog-title"],[class*="contact-header"]';
+    '[class*="chat-header"],[class*="dialog-header"],[class*="conversation-header"],[class*="session-header"],[class*="chat-title"],[class*="dialog-title"],[class*="contact-header"],[class*="top-info-content"]';
 
   function chatHeaderOf(scope) {
     if (!scope) return null;
     if (typeof scope.matches === "function" && scope.matches(CHAT_HEADER_SELECTOR)) return scope;
-    return scope.querySelector(CHAT_HEADER_SELECTOR);
+    const matched = scope.querySelector(CHAT_HEADER_SELECTOR);
+    if (matched) return matched;
+    // 猎聘「我的沟通」弹窗：.im-ui-chat-container 的第 1 个元素子节点就是头部
+    // （联系人行 + 职位信息块），没有 *-header 类名（site-liepin.js 同一口径）。
+    const container =
+      typeof scope.matches === "function" && scope.matches('[class*="im-ui-chat-container"]')
+        ? scope
+        : scope.querySelector('[class*="im-ui-chat-container"]');
+    if (!container) return null;
+    for (const el of container.children) {
+      if (el.nodeType === 1) return el;
+    }
+    return null;
+  }
+
+  /** 头部里按「姓 + 称呼」找一个联系人名（猎聘弹窗头部没有稳定的 name 类名）。 */
+  function posterNameIn(root) {
+    let scanned = 0;
+    for (const node of root.querySelectorAll("*")) {
+      if (scanned++ > MAX_CONTACT_SCAN) break;
+      if (node.closest("button, a, [role='button']")) continue;
+      if (!isVisible(node)) continue;
+      const text = String(node.innerText || "").trim();
+      if (!text || text.length > 40) continue;
+      const name = P.extractJobPosterName(text);
+      if (name) return name;
+    }
+    return "";
   }
 
   function readContact(inputEl) {
@@ -349,11 +379,20 @@
     if (!scope || scope === document.body) return "";
     const header = chatHeaderOf(scope);
     if (!header) return "";
+    // 结构化兜底找到的头部（猎聘弹窗）没有自己的类名语义，先按称呼找人名，
+    // 避免把头部里带 title 类名的岗位名当成联系人。
+    const matchedHeader = typeof header.matches === "function" && header.matches(CHAT_HEADER_SELECTOR);
+    if (!matchedHeader) {
+      const byName = posterNameIn(header);
+      if (byName) return byName;
+    }
     const nodes = header.querySelectorAll('[class*="name"],[class*="nick"],[class*="title"],[class*="hr"]');
     const candidates = [];
     // 头部容器自己可能就是名字节点（例如猎聘 dialog-header-title）。
-    const own = { text: String(header.innerText || "").trim(), classText: classTextOf(header), top: header.getBoundingClientRect().top, visible: isVisible(header) };
-    if (own.text && own.text.length <= 40) candidates.push(own);
+    if (matchedHeader) {
+      const own = { text: String(header.innerText || "").trim(), classText: classTextOf(header), top: header.getBoundingClientRect().top, visible: isVisible(header) };
+      if (own.text && own.text.length <= 40) candidates.push(own);
+    }
     let scanned = 0;
     for (const node of nodes) {
       if (scanned++ > MAX_CONTACT_SCAN) break;
@@ -366,7 +405,7 @@
       const rect = node.getBoundingClientRect();
       candidates.push({ text, classText: classTextOf(node), top: rect.top, visible: isVisible(node) });
     }
-    return P.pickContactCandidate(candidates) || "";
+    return P.pickContactCandidate(candidates) || posterNameIn(header) || "";
   }
 
   /**
@@ -382,7 +421,8 @@
       for (const el of document.querySelectorAll(sel)) {
         if (!isVisible(el)) continue;
         const text = String(el.innerText || el.textContent || "").replace(/\s+/g, "").trim();
-        if (P.isJobPosterName(text)) return text;
+        const name = P.extractJobPosterName(text);
+        if (name) return name;
       }
     }
     const root = document.querySelector("main") || document.body;
@@ -395,8 +435,9 @@
       if (!isVisible(el)) continue;
       if (el.closest("a, button, [role='button']")) continue;
       const text = String(el.innerText || "").replace(/\s+/g, "").trim();
-      if (!P.isJobPosterName(text)) continue;
-      return text;
+      const name = P.extractJobPosterName(text);
+      if (!name) continue;
+      return name;
     }
     return "";
   }
@@ -466,8 +507,13 @@
       };
     }
 
-    // 先读聊天窗；读不到就用上一跳从岗位页带回来的招聘者姓名。
-    const contact = readContact(input) || String((msg && msg.jobContact) || "");
+    // 先读聊天窗；读不到就用上一跳从岗位页带回来的招聘者姓名；再读不到
+    // （猎聘聊天弹窗本来就开在职位页上，第一跳不需要点入口、不会带 jobContact）
+    // 直接读当前职位页的招聘者。
+    const contact =
+      readContact(input) ||
+      String((msg && msg.jobContact) || "") ||
+      readJobPageContact(site ? site.id : null);
     // 填字前先找一次按钮，记下它此刻是不是禁用态：BOSS 空内容时带 `disabled` 类，
     // 只有「本来就禁用」的站点才需要后面的就绪等待，免得改到另两站的行为。
     const buttonBefore = findSendButton(input);

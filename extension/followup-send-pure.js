@@ -82,6 +82,19 @@
     return s.length >= 3 && s.length <= 9 && JOB_POSTER_NAME_RE.test(s);
   }
 
+  // 职位页有些节点的文字把公司 / 头衔和称呼拼在一起（BOSS 实测「刘女士 安数 招聘BP」），
+  // 整段校验过不了就只取开头的「姓 + 称呼」，后面的一律丢掉。
+  const JOB_POSTER_LEAD_RE = /^([A-Za-z\u4e00-\u9fa5·.]{1,4}(?:女士|先生|小姐|老师))/;
+
+  function extractJobPosterName(text) {
+    const raw = String(text == null ? "" : text).replace(/\s+/g, "").trim();
+    if (!raw) return "";
+    if (isJobPosterName(raw)) return raw;
+    const m = JOB_POSTER_LEAD_RE.exec(raw);
+    if (!m) return "";
+    return isJobPosterName(m[1]) ? m[1] : "";
+  }
+
   // ---- 会话作用域（读联系人 / 找发送按钮的落脚点）---------------------------
   //
   // 三站的输入框都裹在「组合器」外壳里，而外壳类名往往带着 chat / im 前缀。
@@ -285,6 +298,7 @@
     placeholderTokens,
     fingerprint,
     isJobPosterName,
+    extractJobPosterName,
     scoreInputCandidate,
     scoreSendCandidate,
     pickInputCandidate,
