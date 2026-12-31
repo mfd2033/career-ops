@@ -15,6 +15,8 @@ import {
   groupByHr,
   initCheckProgress,
   isSystemNoticeText,
+  JOB_UNAVAILABLE_STATUS,
+  JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
   normalizeBatchConfig,
   summarizeCheckProgress,
@@ -420,6 +422,30 @@ test("自动跟进失败诊断：首页 tab 不复用、下线岗位单独报 jo
   const zhAt = cluster.indexOf("export const zh: Dict = {");
   assert.ok(cluster.slice(0, zhAt).includes('"followups.autoReason.job-unavailable"'), "en 缺 job-unavailable 文案");
   assert.ok(cluster.slice(zhAt).includes('"followups.autoReason.job-unavailable"'), "zh 缺 job-unavailable 文案");
+});
+
+test("岗位已下线：批量自动跟进把该行标成职位已失效（Expired），扩展把浏览器切回 career-ops 页面", () => {
+  assert.equal(JOB_UNAVAILABLE_STATUS, "Expired");
+  assert.ok(JOB_UNAVAILABLE_STATUS_NOTE.includes("岗位已下线"));
+
+  const dlg = webSrc("components/followups/batch-auto-dialog.tsx");
+  // 失败原因码 job-unavailable 时写 /api/status → Expired + 备注，并立刻刷新列表
+  assert.match(dlg, /code === "job-unavailable"/);
+  assert.match(dlg, /status: JOB_UNAVAILABLE_STATUS, note: JOB_UNAVAILABLE_STATUS_NOTE/);
+  assert.match(dlg, /item\.expiredMark = await markJobExpired\(item\.row\.num\)/);
+  assert.match(dlg, /followups\.batch\.progress\.expiredMarked/);
+  assert.match(dlg, /followups\.batch\.progress\.expiredMarkFailed/);
+
+  // 扩展：job-unavailable 时不等 5 秒停留，直接把焦点还给 career-ops 面板 tab
+  const bg = repoFile("extension/background.js");
+  assert.match(bg, /res\.reason === "job-unavailable"[\s\S]{0,260}refocusWebTab\(webTabId\)/);
+
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  const zhAt = cluster.indexOf("export const zh: Dict = {");
+  for (const key of ["expiredMarked", "expiredMarkFailed"]) {
+    assert.ok(cluster.slice(0, zhAt).includes(`"followups.batch.progress.${key}"`), `en 缺 ${key}`);
+    assert.ok(cluster.slice(zhAt).includes(`"followups.batch.progress.${key}"`), `zh 缺 ${key}`);
+  }
 });
 
 test("文案：followups.batch.* 键在 en 与 zh 两块一一对应", () => {

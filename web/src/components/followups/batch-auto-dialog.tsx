@@ -12,6 +12,8 @@ import {
   buildBatchPlan,
   buildSameHrDiscardNote,
   groupByHr,
+  JOB_UNAVAILABLE_STATUS,
+  JOB_UNAVAILABLE_STATUS_NOTE,
   jobIdFromPostingUrl,
   normalizeBatchConfig,
 } from "@/lib/followup-batch.mjs";
@@ -76,6 +78,8 @@ type ProgressItem = {
   reasonCode?: string;
   reasonText?: string;
   detail?: string;
+  /** job-unavailable 后自动改状态的结果：marked=已标职位已失效，failed=改状态失败需手动处理 */
+  expiredMark?: "marked" | "failed";
 };
 
 type RunState = {
@@ -88,6 +92,20 @@ type RunState = {
 };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** job-unavailable → 把这行 tracker 状态改成 Expired（职位已失效）；失败不重试，进度窗提示手动处理。 */
+async function markJobExpired(num: number): Promise<boolean> {
+  try {
+    const res = await fetch("/api/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ n: String(num), status: JOB_UNAVAILABLE_STATUS, note: JOB_UNAVAILABLE_STATUS_NOTE }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 export function BatchAutoDialog({
   entries,
@@ -340,6 +358,12 @@ export function BatchAutoDialog({
         const code = typeof res.reason === "string" ? res.reason : typeof res.error === "string" ? res.error : "";
         item.reasonCode = code;
         item.detail = typeof res.detail === "string" ? res.detail : undefined;
+        // 岗位已下线/停招：职位页已被站点弹回别处，这条没必要再留在跟进列表里，
+        // 直接标成「职位已失效」（扩展侧同时会把浏览器切回 career-ops 页面）。
+        if (code === "job-unavailable") {
+          item.expiredMark = await markJobExpired(item.row.num) ? "marked" : "failed";
+          if (item.expiredMark === "marked") onChanged();
+        }
       }
       force();
 
@@ -703,15 +727,25 @@ export function BatchAutoDialog({
                 {(it.status === "uncertain" || it.status === "failed") && (
                   <span className="mt-0.5 block text-[11px] text-faint">
                     {it.status === "uncertain" ? it.reasonText : reasonTextFor(it.reasonCode)}
-                    {" "}
-                    <a
-                      href={it.row.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-brand-text underline decoration-dotted underline-offset-2"
-                    >
-                      {t("followups.batch.progress.openChat")}
-                    </a>
+                    {it.expiredMark === "marked" && (
+                      <> · {t("followups.batch.progress.expiredMarked")}</>
+                    )}
+                    {it.expiredMark === "failed" && (
+                      <> · {t("followups.batch.progress.expiredMarkFailed")}</>
+                    )}
+                    {!it.expiredMark && (
+                      <>
+                        {" "}
+                        <a
+                          href={it.row.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-brand-text underline decoration-dotted underline-offset-2"
+                        >
+                          {t("followups.batch.progress.openChat")}
+                        </a>
+                      </>
+                    )}
                   </span>
                 )}
                 {it.status === "failed" && it.detail && it.detail !== it.reasonCode && (

@@ -280,6 +280,13 @@ export function buildSameHrDiscardNote(keepNum) {
 /** 聊天记录检测到对方回复时，改为已回复的状态变更备注。 */
 export const CHAT_REPLIED_STATUS_NOTE = "聊天记录检测到对方回复";
 
+/**
+ * 批量自动跟进时职位页被站点弹回别处（岗位已下线/停招，扩展报 job-unavailable）：
+ * 自动把该行状态改为 Expired（界面显示「职位已失效」），备注写明来源便于事后核对。
+ */
+export const JOB_UNAVAILABLE_STATUS = "Expired";
+export const JOB_UNAVAILABLE_STATUS_NOTE = "批量自动跟进：岗位已下线";
+
 // ---- 批量检查聊天记录：进度聚合（扩展逐站推送 → 进度条 / 逐平台计数） ----
 // 扩展扫每一站时推 { platform, step, done, sessionsDone?, sessionsTotal? }：
 //   step: "opening"（打开消息列表页）| "reading"（读会话列表）| "matching"（猎聘逐条核对职位）

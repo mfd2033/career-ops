@@ -1447,6 +1447,10 @@ async function sendFollowup(msg, sender) {
           // 等待、不动招聘页，用户继续在站点上看回显。
           const stayed = await beginSettleWait(tab.id);
           if (!stayed) await refocusWebTab(webTabId);
+        } else if (res.status === "failed" && res.reason === "job-unavailable") {
+          // 岗位已下线/停招：职位页已被站点弹到首页或列表页，留在那只是个空壳；
+          // 直接把焦点还给 career-ops 面板（批量自动跟进时 web 侧会同步把该行标成职位已失效）。
+          await refocusWebTab(webTabId);
         }
         return { ...res, tabId: tab.id };
       }
