@@ -21,6 +21,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { parseChatModesCatalog, qwenworkRuntimeDirs, QWENWORK_DEFAULT_MODEL } from "./qwenwork-local.mjs";
+import { stdoutOf } from "./exec-async.mjs";
 
 const DEFAULT_GATEWAY = "https://gateway.qwenwork.cn";
 const DEFAULT_MAAS_BASE = "https://api9.qwenwork.cn";
@@ -43,38 +44,42 @@ export function qwenworkUserDataDir(override) {
 // ---------------------------------------------------------------------------
 
 // 多账号：每个隔离目录都有自己的 Local State 与 AES key，缓存按目录分开。
-const aesKeyCache = new Map(); // dir -> { key, at, tried }
-const AES_KEY_TTL_MS = 60_000;
+// 缓存键是 Local State 里的 encrypted_key 原文（签名缓存，对齐 ADR-0098 决议 4）：
+// 换了 QwenWork 登录或重装导致密钥变了，签名跟着变，立刻重解；没变就一直是内存命中，
+// 不用每次冷启动都去拉一个 ~0.4s 的 PowerShell/DPAPI 子进程（那是菜单「正在读取本机
+// AI 工具…」久等的主因）。DPAPI 解失败只短暂记住，避免每次请求都重试拉起。
+const aesKeyCache = new Map(); // dir -> { sig, key, at }
+const AES_KEY_FAIL_RETRY_MS = 15_000;
 
-/**
- * 取 OSCrypt 的 AES key：Local State 里的 encrypted_key 是「DPAPI + blob」，
- * 去掉 5 字节 "DPAPI" 前缀后由 Windows DPAPI（CurrentUser）解出 32 字节 AES key。
- * DPAPI 只能经系统 API，Node 侧用 PowerShell 的 ProtectedData 完成这一步。
- *
- * @param {string | null} [userDataDir]
- * @returns {Buffer | null}
- */
-function loadAesKey(userDataDir) {
-  const dir = qwenworkUserDataDir(userDataDir);
-  if (!dir) return null;
-  const cached = aesKeyCache.get(dir);
-  if (cached && cached.tried && Date.now() - cached.at < AES_KEY_TTL_MS) return cached.key;
-  aesKeyCache.set(dir, { key: null, at: Date.now(), tried: true });
-  let encryptedKeyB64;
+/** 读 Local State 里的 encrypted_key 原文；读不到返回 null。 */
+function readEncryptedKey(dir) {
   try {
     const localState = JSON.parse(fs.readFileSync(path.join(dir, "Local State"), "utf8"));
-    encryptedKeyB64 = localState?.os_crypt?.encrypted_key;
+    const encryptedKeyB64 = localState?.os_crypt?.encrypted_key;
+    return typeof encryptedKeyB64 === "string" && encryptedKeyB64 ? encryptedKeyB64 : null;
   } catch {
     return null;
   }
-  if (typeof encryptedKeyB64 !== "string" || !encryptedKeyB64) return null;
-  let raw;
-  try {
-    raw = Buffer.from(encryptedKeyB64, "base64");
-  } catch {
-    return null;
-  }
-  // "DPAPI" 前缀（Chromium 标记），之后才是 DPAPI blob。
+}
+
+/**
+ * 查签名缓存。返回 undefined = 未命中需要解一次；Buffer/null = 命中（null 表示
+ * 上一次解失败且还在短暂重试窗口内）。
+ */
+function cachedAesKey(dir, sig) {
+  const cached = aesKeyCache.get(dir);
+  if (!cached || cached.sig !== sig) return undefined;
+  if (cached.key) return cached.key;
+  return Date.now() - cached.at < AES_KEY_FAIL_RETRY_MS ? null : undefined;
+}
+
+function saveAesKey(dir, sig, key) {
+  aesKeyCache.set(dir, { sig, key, at: Date.now() });
+}
+
+/** DPAPI 解 encrypted_key 的 PowerShell 参数（前缀 "DPAPI" 是 Chromium 标记，之后才是 blob）。 */
+function dpapiArgs(encryptedKeyB64) {
+  const raw = Buffer.from(encryptedKeyB64, "base64");
   const blob = raw.subarray(0, 5).toString("latin1") === "DPAPI" ? raw.subarray(5) : raw;
   const blobB64 = blob.toString("base64");
   const script =
@@ -83,20 +88,64 @@ function loadAesKey(userDataDir) {
     "$k=[System.Security.Cryptography.ProtectedData]::Unprotect(" +
     "$b,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);" +
     "[Convert]::ToBase64String($k)";
+  return ["-NoProfile", "-NonInteractive", "-Command", script];
+}
+
+function keyFromBase64(out) {
+  const key = Buffer.from(String(out).trim(), "base64");
+  return key.length === 32 ? key : null;
+}
+
+/**
+ * 取 OSCrypt 的 AES key：Local State 里的 encrypted_key 是「DPAPI + blob」，
+ * 由 Windows DPAPI（CurrentUser）解出 32 字节 AES key。DPAPI 只能经系统 API，
+ * Node 侧用 PowerShell 的 ProtectedData 完成这一步。
+ *
+ * 这是同步版本，只留给非请求路径（评估派发时的凭据准备 / 测试）。请求路径请先
+ * 走 `warmAesKey`（异步），把签名缓存填好后再调同步解密，就不会同步 spawn。
+ *
+ * @param {string | null} [userDataDir]
+ * @returns {Buffer | null}
+ */
+function loadAesKey(userDataDir) {
+  const dir = qwenworkUserDataDir(userDataDir);
+  if (!dir) return null;
+  const sig = readEncryptedKey(dir);
+  if (!sig) return null;
+  const cached = cachedAesKey(dir, sig);
+  if (cached !== undefined) return cached;
+  let key = null;
   try {
-    const out = execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-    const key = Buffer.from(out.trim(), "base64");
-    if (key.length === 32) {
-      aesKeyCache.set(dir, { key, at: Date.now(), tried: true });
-      return key;
-    }
+    key = keyFromBase64(execFileSync("powershell", dpapiArgs(sig), { encoding: "utf8", timeout: 15_000 }));
   } catch {
     /* PowerShell/DPAPI 不可用——返回 null，调用方降级 */
   }
-  return null;
+  saveAesKey(dir, sig, key);
+  return key;
+}
+
+/**
+ * 异步版取 AES key：请求路径用（ADR-0098 决议 3 禁止同步子进程）。命中签名缓存时
+ * 零子进程；需要解的时候走 `stdoutOf`，不阻塞事件循环。
+ *
+ * @param {string | null} [userDataDir]
+ * @returns {Promise<Buffer | null>}
+ */
+export async function warmAesKey(userDataDir) {
+  const dir = qwenworkUserDataDir(userDataDir);
+  if (!dir) return null;
+  const sig = readEncryptedKey(dir);
+  if (!sig) return null;
+  const cached = cachedAesKey(dir, sig);
+  if (cached !== undefined) return cached;
+  let key = null;
+  try {
+    key = keyFromBase64(await stdoutOf("powershell", dpapiArgs(sig), { timeoutMs: 15_000 }));
+  } catch {
+    /* PowerShell/DPAPI 不可用——返回 null，调用方降级 */
+  }
+  saveAesKey(dir, sig, key);
+  return key;
 }
 
 /**
@@ -106,8 +155,6 @@ function loadAesKey(userDataDir) {
  * @returns {string | null} 明文；任何失败返回 null
  */
 export function decryptSafeStorageFile(file, userDataDir) {
-  const key = loadAesKey(userDataDir);
-  if (!key) return null;
   let buf;
   try {
     buf = fs.readFileSync(file);
@@ -115,6 +162,10 @@ export function decryptSafeStorageFile(file, userDataDir) {
     return null;
   }
   if (buf.subarray(0, 3).toString("latin1") !== "v10") return null; // 非 OSCrypt 格式
+  // 先确认文件在且是 OSCrypt 格式再取 key：没有 auth 文件的账号快照目录不该
+  // 为了一个读不到的凭据去拉 PowerShell/DPAPI（多账号列表里每个目录都会走一遍）。
+  const key = loadAesKey(userDataDir);
+  if (!key) return null;
   try {
     const nonce = buf.subarray(3, 15);
     const tag = buf.subarray(buf.length - 16);

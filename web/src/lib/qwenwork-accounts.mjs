@@ -14,7 +14,7 @@
 // 页面只读取展示信息（昵称 / 用户名 / 是否已登录 / 是否过期），绝不返回 token 或 refreshToken。
 import fs from "node:fs";
 import path from "node:path";
-import { decryptSafeStorageFile, qwenworkUserDataDir } from "./qwenwork-runtime.mjs";
+import { decryptSafeStorageFile, qwenworkUserDataDir, warmAesKey } from "./qwenwork-runtime.mjs";
 
 const ACCOUNTS_FILE = path.join("data", "qwenwork-accounts.json");
 const HOMES_DIR = path.join("data", "qwenwork-homes");
@@ -135,6 +135,23 @@ export function setActiveQwenworkAccount(id, root) {
   if (next !== QWENWORK_DEFAULT_ACCOUNT_ID && !store.accounts.some((a) => a.id === next)) return false;
   writeQwenworkStore(root, { ...store, activeAccountId: next });
   return true;
+}
+
+/**
+ * 预热各账号目录的 OSCrypt AES key（异步，不阻塞事件循环）。
+ *
+ * DPAPI 解 encrypted_key 要拉 PowerShell 子进程（实测冷态 ~0.85s/次），请求路径
+ * 不允许同步子进程（ADR-0098 决议 3）；先异步解好写进签名缓存，后面同步的
+ * `listQwenworkAccounts` / `readQwenworkAccountInfo` 直接命中缓存，不再 spawn。
+ *
+ * @param {string} root
+ * @param {{ defaultDir?: string }} [opts]
+ */
+export async function warmQwenworkAesKeys(root, opts = {}) {
+  const defaultDir = qwenworkAccountUserDataDir(QWENWORK_DEFAULT_ACCOUNT_ID, root, opts);
+  const homes = readQwenworkStore(root).accounts.map((a) => qwenworkAccountHome(a.id, root));
+  const dirs = [defaultDir, ...homes].filter((dir) => typeof dir === "string" && dir);
+  await Promise.all(dirs.map((dir) => warmAesKey(dir)));
 }
 
 /**

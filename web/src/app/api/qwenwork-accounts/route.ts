@@ -9,6 +9,7 @@ import {
   listQwenworkAccounts,
   removeQwenworkAccount,
   setActiveQwenworkAccount,
+  warmQwenworkAesKeys,
 } from "@/lib/qwenwork-accounts.mjs";
 
 export const runtime = "nodejs";
@@ -19,6 +20,9 @@ export const runtime = "nodejs";
 // open = 拉起官方单实例（已开着就聚焦已有窗口），不带 --user-data-dir。
 export async function GET() {
   const root = careerOpsRoot();
+  // 先异步解好各账号目录的 AES key（ADR-0098：请求路径禁止同步子进程），
+  // 下面的同步读账号展示信息就只读文件、不再拉 PowerShell。
+  await warmQwenworkAesKeys(root);
   return NextResponse.json({
     accounts: listQwenworkAccounts(root),
     activeAccountId: getActiveQwenworkAccountId(root),
@@ -35,6 +39,7 @@ export async function POST(req: Request) {
   const root = careerOpsRoot();
   const action = typeof body.action === "string" ? body.action : "";
   if (action === "add") {
+    await warmQwenworkAesKeys(root);
     const result = addQwenworkAccount(typeof body.alias === "string" ? body.alias : "", root);
     if (!result.ok) {
       if (result.reason === "no-auth") {
