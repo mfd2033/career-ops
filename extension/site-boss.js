@@ -911,16 +911,25 @@
   // 记录渲染后读首条消息时间（chatAppliedDate）+ 会话身份（chatKey）→ 职位 URL。
   // 没消息的会话（刚打招呼还没聊）解析不出日期，跳过不猜。
   const CHAT_TRAVERSE_STEP_MS = 1500; // 会话之间的停顿，降低自动化痕迹
+  const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   function collectAppliedChats(limit, report) {
     const cap = Math.max(1, Math.min(Math.trunc(Number(limit) || 20), 50));
-    const rows =
-      typeof document !== "undefined" && isChatPath(location.pathname)
-        ? Array.prototype.slice.call(document.querySelectorAll(MSG_LIST_SELECTOR))
-        : [];
+    // 刷新/新开页后 SPA 渲染有延迟：等会话列表真正出现再取行（最多 10s）
+    const waitRows = async () => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        const rows =
+          typeof document !== "undefined" && isChatPath(location.pathname)
+            ? Array.prototype.slice.call(document.querySelectorAll(MSG_LIST_SELECTOR))
+            : [];
+        if (rows.length) return rows;
+        await sleepMs(500);
+      }
+      return [];
+    };
     const items = [];
     let scanned = 0;
-    const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const waitSelected = async (row) => {
       const deadline = Date.now() + 6000;
       while (Date.now() < deadline) {
@@ -939,6 +948,7 @@
       return null;
     };
     const run = async () => {
+      const rows = await waitRows();
       for (const row of rows) {
         if (scanned >= cap) break; // 上限按「点开了几个会话」计，不是按采到几条
         const nameEl = row.querySelector(".name-text");
