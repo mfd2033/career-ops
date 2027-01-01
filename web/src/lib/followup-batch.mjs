@@ -247,6 +247,7 @@ export function sameHrReasonKey(reason) {
   const c = String(reason == null ? "" : reason).trim().toLowerCase();
   if (c === "no-recruiter") return "followups.batch.sameHr.reason.noRecruiter";
   if (c === "job-offline") return "followups.batch.sameHr.reason.jobOffline";
+  if (c === "blocked") return "followups.batch.sameHr.reason.blocked";
   if (c === "no-url") return "followups.batch.sameHr.reason.noUrl";
   if (c === "login-required") return "followups.batch.sameHr.reason.loginRequired";
   if (c === "ext-unavailable") return "followups.batch.sameHr.reason.extUnavailable";
@@ -615,6 +616,9 @@ export function platformErrorTextKey(code) {
  */
 export const JOB_UNAVAILABLE_STATUS = "Expired";
 export const JOB_UNAVAILABLE_STATUS_NOTE = "批量自动跟进：岗位已下线";
+
+/** 「查同 HR 多职位」读到职位页已下线 / 不存在时，自动把该行改「职位已失效」的备注。 */
+export const SAME_HR_OFFLINE_STATUS_NOTE = "查同 HR 多职位：职位已下线";
 
 // ---- 批量检查聊天记录 / 批量自动跟进：三站扫描的逐动作进度 ----
 // 扩展扫每一站时逐动作推进度事件：{ platform, step, count?, sessionsDone?, sessionsTotal?, detail?, failedStep?, reason? }

@@ -34,6 +34,7 @@ import {
   isOpaqueSystemNotice,
   JOB_UNAVAILABLE_STATUS,
   JOB_UNAVAILABLE_STATUS_NOTE,
+  SAME_HR_OFFLINE_STATUS_NOTE,
   jobIdFromPostingUrl,
   keepStillTracked,
   normalizeBatchConfig,
@@ -1286,6 +1287,7 @@ test("查同 HR 归组：同平台 + 同公司 + 同招聘者才成组；跨平�
 test("查同 HR 无法判定原因码映射到各自文案键", () => {
   assert.equal(sameHrReasonKey("no-recruiter"), "followups.batch.sameHr.reason.noRecruiter");
   assert.equal(sameHrReasonKey("job-offline"), "followups.batch.sameHr.reason.jobOffline");
+  assert.equal(sameHrReasonKey("blocked"), "followups.batch.sameHr.reason.blocked");
   assert.equal(sameHrReasonKey("fetch-failed"), "followups.batch.sameHr.reason.fetchFailed");
   assert.equal(sameHrReasonKey("http-403"), "followups.batch.sameHr.reason.fetchFailed");
   assert.equal(sameHrReasonKey("no-url"), "followups.batch.sameHr.reason.noUrl");
@@ -1392,7 +1394,13 @@ test("查同 HR 接线：独立弹窗读进度、归组默认选已沟通、确�
   assert.match(dlg, /status: "Discarded"/);
   assert.match(dlg, /onExtEvent\(\(event, data\) =>/);
   assert.match(dlg, /const loadLiveNums = useCallback/);
-  assert.equal((dlg.match(/const live = await loadLiveNums\(\);/g) || []).length, 1, "写回前先核对最新名单");
+  assert.equal((dlg.match(/const live = await loadLiveNums\(\);/g) || []).length, 2, "两处写回（放弃 + 下线失效）都先核对最新名单");
+  assert.match(dlg, /SAME_HR_OFFLINE_STATUS_NOTE/);
+  assert.match(dlg, /JOB_UNAVAILABLE_STATUS/);
+  assert.match(dlg, /status: JOB_UNAVAILABLE_STATUS, note: SAME_HR_OFFLINE_STATUS_NOTE/);
+  assert.match(dlg, /t\("followups\.batch\.sameHr\.offlineMarked"/);
+  assert.equal(SAME_HR_OFFLINE_STATUS_NOTE, "查同 HR 多职位：职位已下线");
+  assert.equal(JOB_UNAVAILABLE_STATUS, "Expired");
   assert.match(dlg, /window\.addEventListener\("co-data-changed", onDataChanged\)/);
   assert.match(dlg, /max-h-\[calc\(100dvh-2rem\)\]/);
   assert.match(dlg, /hide-scrollbar/);
@@ -1417,7 +1425,11 @@ test("查同 HR 接线：独立弹窗读进度、归组默认选已沟通、确�
   const caseBody = bg.slice(caseAt, bg.indexOf('case "followup-hr-probe":', caseAt));
   assert.match(caseBody, /SAME_HR_PLATFORM_ORDER/);
   assert.match(caseBody, /sameHrRead51Job\(/);
+  assert.match(caseBody, /sameHrReadBoss\(/);
   assert.match(caseBody, /sameHrReadViaFetch\(/);
+  assert.match(bg, /function extSameHrReadBossDom\(\)/);
+  assert.match(bg, /function extSameHr51JobProbe\(\)/);
+  assert.match(bg, /sameHr51JobWaitReady\(/);
   assert.match(caseBody, /followup-chat-progress/);
   assert.match(bg, /function extSameHrFetchParse\(site, url\)/);
   assert.match(bg, /data-isfriend/);

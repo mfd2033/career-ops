@@ -13,7 +13,9 @@ import {
   buildSameHrDiscardPlan,
   buildSameHrGroups,
   initSameHrProgress,
+  JOB_UNAVAILABLE_STATUS,
   keepStillTracked,
+  SAME_HR_OFFLINE_STATUS_NOTE,
   SAME_HR_PLATFORM_ORDER,
   sameHrKeptNum,
   sameHrReasonKey,
@@ -198,6 +200,45 @@ export function BatchSameHrDialog({
   }, [checkRows, results]);
 
   const groups = grouped.groups;
+  // 检查发现已下线的职位：自动改成「职位已失效」（只做一次；写路失败留在无法判定列表里）
+  const offlineMarkedRef = useRef<Set<number>>(new Set());
+  const [offlineDone, setOfflineDone] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    if (phase !== "results") return;
+    const pending = grouped.unknown.filter((u) => u.reason === "job-offline" && !offlineMarkedRef.current.has(u.row.num));
+    if (!pending.length) return;
+    void (async () => {
+      const live = await loadLiveNums();
+      const marked: number[] = [];
+      let changed = false;
+      for (const u of pending) {
+        const num = u.row.num;
+        offlineMarkedRef.current.add(num);
+        if (live && !live.has(num)) continue;
+        try {
+          const res = await fetch("/api/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ n: String(num), status: JOB_UNAVAILABLE_STATUS, note: SAME_HR_OFFLINE_STATUS_NOTE }),
+          });
+          if (res.ok) {
+            marked.push(num);
+            changed = true;
+          }
+        } catch {
+          /* 写状态失败不拦，仍留在无法判定列表里 */
+        }
+      }
+      if (marked.length) {
+        setOfflineDone((prev) => {
+          const next = new Set(prev);
+          for (const n of marked) next.add(n);
+          return next;
+        });
+      }
+      if (changed) onChanged();
+    })();
+  }, [phase, grouped.unknown, loadLiveNums, onChanged]);
   const unknown = useMemo(() => {
     const platformByNum = new Map(checkRows.map((r) => [r.num, r]));
     return grouped.unknown
@@ -205,8 +246,9 @@ export function BatchSameHrDialog({
         const row = platformByNum.get(u.row.num);
         return row ? { row, reason: u.reason } : null;
       })
-      .filter((x): x is UnknownItem => x != null);
-  }, [grouped.unknown, checkRows]);
+      .filter((x): x is UnknownItem => x != null)
+      .filter((x) => !(x.reason === "job-offline" && offlineDone.has(x.row.num)));
+  }, [grouped.unknown, checkRows, offlineDone]);
   const uniqueCount = grouped.unique.length;
   const totalGroupRows = groups.reduce((n, g) => n + g.rows.length, 0);
   const discardCount = totalGroupRows - groups.length;
@@ -425,6 +467,11 @@ export function BatchSameHrDialog({
             {extError && (
               <p className="mt-2 text-xs text-red-500">
                 {t("followups.batch.sameHr.extFailed", { error: extError })}
+              </p>
+            )}
+            {offlineDone.size > 0 && (
+              <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                {t("followups.batch.sameHr.offlineMarked", { n: offlineDone.size })}
               </p>
             )}
 

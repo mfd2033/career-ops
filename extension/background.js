@@ -2869,13 +2869,18 @@ async function checkRowsOffline(rows, opts) {
 //
 // 独立于聊天记录检查：从各站职位详情页读招聘者姓名 / 职称 / 公司 / 沟通按钮文案
 // （BOSS、智联「继续沟通」，猎聘「继续聊」，前程无忧「已投递」＝已沟通过）。
-// BOSS / 智联 / 猎聘：详情页是 SSG 直出的 HTML，在站点同源标签页里 fetch 后解析 DOM；
+// 智联 / 猎聘：详情页是 SSG 直出的 HTML，在站点同源标签页里 fetch 后解析 DOM；
 // 必须在页面上下文 fetch —— 扩展 SW 的跨站 fetch 不带站点会话 cookie，拿回的是未登录页。
+// BOSS：批量 fetch 会触发站点安全验证（返回「请稍候 - BOSS直聘」验证页，页面里没有招聘者信息），
+// 即使放慢速度也会被整段拦截；改用后台标签页逐条加载（浏览器会自己跑完验证跳转），读完 DOM 再换下一条。
 // 前程无忧：已投递状态由页面加载后的 XHR 回填，必须开后台标签页等渲染完再读 DOM。
 const SAME_HR_PLATFORM_ORDER = ["boss", "zhaopin", "liepin", "51job"];
 const SAME_HR_CONCURRENCY = 4;
 const SAME_HR_51JOB_TIMEOUT_MS = 15000;
-const SAME_HR_51JOB_SETTLE_MS = 1800;
+const SAME_HR_51JOB_READY_MS = 8000;
+const SAME_HR_51JOB_APPLIED_MS = 4000;
+const SAME_HR_BOSS_TIMEOUT_MS = 15000;
+const SAME_HR_BOSS_SETTLE_MS = 500;
 
 function sameHrTxt(v) {
   return v == null ? "" : String(v).replace(/\s+/g, " ").trim();
@@ -3061,6 +3066,62 @@ function extSameHrRead51Job() {
   return { ok: true, hrName, hrTitle, company: "", cta: cta.slice(0, 40), isFriend: false };
 }
 
+/** 前程无忧：页面是否已经渲染出可读内容（招聘者卡 / 投递按钮 / 下线或登录提示）。 */
+function extSameHr51JobProbe() {
+  const norm = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  if (document.querySelector(".hr-card") || document.querySelector(".apply-btn-new")) return true;
+  const bodyText = norm(document.body ? document.body.textContent : "");
+  return /当前职位审核中或已下线|职位已下线|该职位已关闭|职位不存在|页面不存在|请登录|登录后查看|登录\/注册/.test(bodyText);
+}
+
+/** 前程无忧：「已投递」是页面加载后 XHR 回填的（初始 HTML 是「立即投递」），等回填好再读。 */
+function extSameHr51JobAppliedProbe() {
+  const b = document.querySelector(".apply-btn-new");
+  if (!b) return false;
+  const t = String(b.textContent || "").replace(/\s+/g, "");
+  return /已投递/.test(t) || /\bdisabled\b/.test(String(b.className || ""));
+}
+
+/** BOSS 直聘：读已渲染的职位页 DOM（后台标签页加载，页面自己跑完安全验证跳转）。 */
+function extSameHrReadBossDom() {
+  const norm = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  const txt = (el) => (el ? norm(el.textContent) : "");
+  const href = String(location.href || "");
+  const title = norm(document.title || "");
+  // 安全验证中转页：等页面脚本自己跳到 _security_check 后的真实职位页
+  if (/请稍候|安全验证/.test(title) || /\/web\/passport\/zp\/security/.test(href)) return { pending: true };
+  const nameEl = document.querySelector(".job-boss-info h2.name") || document.querySelector(".job-boss-info .name");
+  let hrName = "";
+  if (nameEl) {
+    const clone = nameEl.cloneNode(true);
+    clone.querySelectorAll("span").forEach((s) => s.remove());
+    hrName = norm(clone.textContent);
+  }
+  if (!hrName) {
+    if (document.readyState !== "complete") return { pending: true };
+    const bodyText = norm(document.body ? document.body.textContent : "");
+    if (/职位已关闭|该职位已关闭|职位已下线|停止招聘|职位不存在|您访问的页面不存在/.test(bodyText)) {
+      return { ok: false, reason: "job-offline", href };
+    }
+    if (/请登录|登录后查看|登录\/注册/.test(bodyText) && !document.querySelector(".job-boss-info")) {
+      return { ok: false, reason: "login-required", href };
+    }
+    return { ok: false, reason: "no-recruiter", href };
+  }
+  const attr = txt(document.querySelector(".job-boss-info .boss-info-attr"));
+  const parts = attr
+    .split(/[·•・|｜]/)
+    .map((s) => norm(s))
+    .filter(Boolean);
+  const company =
+    parts[0] || txt(document.querySelector(".company-info .company-name, .job-company-info .company-name, .company-name"));
+  const hrTitle = parts.slice(1).join(" · ");
+  const btn = document.querySelector(".btn-startchat, .op-btn-chat, .btn-startchat-wrap .btn");
+  const cta = norm(btn ? btn.textContent : "");
+  const isFriend = !!((btn && btn.getAttribute("data-isfriend") === "true") || document.querySelector('[data-isfriend="true"]'));
+  return { ok: true, hrName, hrTitle, company, cta: cta.slice(0, 40), isFriend, href };
+}
+
 /** 找同源已开标签页（同 origin），没有就新建一个后台标签页打开 anchorUrl。 */
 async function sameHrAnchorTab(anchorUrl) {
   const origin = sameHrOriginOf(anchorUrl);
@@ -3157,6 +3218,143 @@ async function sameHrReadViaFetch(platform, rows, emit) {
   return results;
 }
 
+/** 从 BOSS 职位链接里取职位 id（/job_detail/<id>.html），用来判断标签页是否已切到目标职位。 */
+function sameHrBossJobKey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const m = u.pathname.match(/\/job_detail\/([^/]+?)\.html/);
+    return m ? m[1] : "";
+  } catch {
+    return "";
+  }
+}
+
+/** 等 BOSS 后台标签页落到目标职位并渲染出招聘者（途中的安全验证页会被页面自己跳走）。 */
+async function sameHrBossWaitRead(tabId, key, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let blocked = false;
+  while (Date.now() < deadline) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const url = String((tab && tab.url) || "");
+    if (tab && tab.status === "complete" && /zhipin\.com/i.test(url)) {
+      if (/\/web\/user\/|\/login(\b|\/|\?|$)/i.test(url)) return { ok: false, reason: "login-required" };
+    }
+    if (tab && tab.status === "complete" && /zhipin\.com/i.test(url) && (!key || url.includes(key))) {
+      let r = null;
+      try {
+        const res = await chrome.scripting.executeScript({ target: { tabId }, func: extSameHrReadBossDom });
+        r = res && res[0] && res[0].result;
+      } catch {
+        r = null;
+      }
+      if (r && r.pending) {
+        blocked = true;
+      } else if (r && typeof r === "object") {
+        if (!key || String(r.href || "").includes(key)) {
+          delete r.href;
+          return r;
+        }
+      }
+    }
+    await scanSleep(400);
+  }
+  return { ok: false, reason: blocked ? "blocked" : "fetch-failed" };
+}
+
+/**
+ * BOSS 直聘：后台标签页逐条打开职位页读 DOM。
+ * 页面上下文 fetch 批量跑会被 BOSS 安全验证拦下（返回「请稍候 - BOSS直聘」验证页，没有招聘者信息）；
+ * 标签页导航会由页面脚本自己完成验证跳转（_security_check），所以这条路线在验证状态下也能读。
+ */
+async function sameHrReadBoss(rows, emit) {
+  const total = rows.length;
+  const results = {};
+  emit({ platform: "boss", step: "opening" });
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({ url: "about:blank", active: false });
+    tabId = tab && tab.id;
+    if (tabId == null) throw new Error("no-tab");
+    emit({ platform: "boss", step: "opening", detail: "new" });
+  } catch {
+    emit({ platform: "boss", step: "failed", failedStep: "opening", reason: "tab-open-failed" });
+    return results;
+  }
+  let done = 0;
+  try {
+    for (const row of rows) {
+      const label = `${sameHrTxt(row.role)}（#${row.num}）`;
+      const u = sameHrNormalizeUrl(row.url);
+      const key = sameHrBossJobKey(u);
+      let rec = null;
+      if (!u) {
+        rec = { ok: false, reason: "no-url" };
+      } else {
+        try {
+          await chrome.tabs.update(tabId, { url: u });
+          await scanSleep(350);
+          rec = await sameHrBossWaitRead(tabId, key, SAME_HR_BOSS_TIMEOUT_MS);
+        } catch {
+          rec = { ok: false, reason: "fetch-failed" };
+        }
+      }
+      if (!rec || typeof rec !== "object") rec = { ok: false, reason: "fetch-failed" };
+      results[row.num] = rec;
+      done++;
+      emit({ platform: "boss", step: "reading", done, rowTotal: total, rowLabel: label });
+      await scanSleep(SAME_HR_BOSS_SETTLE_MS);
+    }
+    emit({ platform: "boss", step: "grouping" });
+    await scanSleep(120);
+    emit({ platform: "boss", step: "done" });
+  } catch (err) {
+    emit({ platform: "boss", step: "failed", failedStep: "reading", reason: "fetch-failed" });
+  } finally {
+    if (tabId != null) {
+      try {
+        await chrome.tabs.remove(tabId);
+      } catch {
+        /* 已关闭就算了 */
+      }
+    }
+  }
+  return results;
+}
+
+/** 前程无忧 id 轮询：职位页由前端 XHR 回填，等招聘者卡 / 投递按钮 / 下线登录提示出现再读。 */
+async function sameHr51JobWaitReady(tabId, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    let ready = false;
+    try {
+      const res = await chrome.scripting.executeScript({ target: { tabId }, func: extSameHr51JobProbe });
+      ready = !!(res && res[0] && res[0].result);
+    } catch {
+      ready = false;
+    }
+    if (ready) return true;
+    await scanSleep(400);
+  }
+  return false;
+}
+
+/** 前程无忧：等「已投递」状态回填（初始 HTML 只有「立即投递」），超时就读当前 DOM。 */
+async function sameHr51JobWaitApplied(tabId, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    let applied = false;
+    try {
+      const res = await chrome.scripting.executeScript({ target: { tabId }, func: extSameHr51JobAppliedProbe });
+      applied = !!(res && res[0] && res[0].result);
+    } catch {
+      applied = false;
+    }
+    if (applied) return true;
+    await scanSleep(300);
+  }
+  return false;
+}
+
 /** 前程无忧：用一个后台标签页逐条导航到职位页，等页面渲染完再读 DOM（含「已投递」状态）。 */
 async function sameHrRead51Job(rows, emit) {
   const total = rows.length;
@@ -3188,7 +3386,8 @@ async function sameHrRead51Job(rows, emit) {
           if (!loaded) {
             rec = { ok: false, reason: "fetch-failed" };
           } else {
-            await scanSleep(SAME_HR_51JOB_SETTLE_MS);
+            await sameHr51JobWaitReady(tabId, SAME_HR_51JOB_READY_MS);
+            await sameHr51JobWaitApplied(tabId, SAME_HR_51JOB_APPLIED_MS);
             const res = await chrome.scripting.executeScript({ target: { tabId }, func: extSameHrRead51Job });
             rec = res && res[0] && res[0].result;
           }
@@ -3531,7 +3730,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const out =
               platform === "51job"
                 ? await sameHrRead51Job(list, emit)
-                : await sameHrReadViaFetch(platform, list, emit);
+                : platform === "boss"
+                  ? await sameHrReadBoss(list, emit)
+                  : await sameHrReadViaFetch(platform, list, emit);
             Object.assign(results, out);
           }
           sendResponse({ ok: true, results });
