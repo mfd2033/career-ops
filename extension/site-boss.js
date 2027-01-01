@@ -930,6 +930,8 @@
     };
     const items = [];
     let scanned = 0;
+    let noDate = 0; // 点开后 12s 内解析不出首条消息时间（无消息会话/渲染未就绪）
+    let noUrl = 0; // 有日期但解析不出职位 URL（chatStore 无匹配职位）
     const waitSelected = async (name) => {
       // 按会话名等选中：列表可能虚拟重渲染，行元素引用会失效，身份字段才是稳定锚
       const deadline = Date.now() + 8000;
@@ -968,10 +970,13 @@
           const key = chatKey();
           const job = key ? await Promise.resolve(resolveChatJob(key)).catch(() => null) : null;
           if (job && job.url) items.push({ url: job.url, date, name });
+          else noUrl++;
+        } else {
+          noDate++;
         }
         if (typeof report === "function") {
           try {
-            report({ scanned, cap, total: rows.length, name, found: items.length });
+            report({ scanned, cap, total: rows.length, name, found: items.length, noDate, noUrl });
           } catch {
             /* 进度回调失败不影响采集 */
           }

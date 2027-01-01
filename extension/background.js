@@ -1983,10 +1983,14 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
     const p = msg2.progress || {};
     if (typeof p.scanned === "number") scanned = p.scanned;
     if (typeof p.total === "number") total = p.total;
+    const skipText =
+      p.noDate || p.noUrl
+        ? `（无消息时间 ${p.noDate || 0} · 无职位 URL ${p.noUrl || 0}）`
+        : "";
     onPlatform({
       status: "running",
       count: typeof p.found === "number" ? p.found : all.length,
-      detail: `已点开 ${scanned}${p.cap ? `/${Math.min(total || scanned, p.cap)}` : ""} 个会话 · 采到 ${all.length} 条`,
+      detail: `已点开 ${scanned}${p.cap ? `/${Math.min(total || scanned, p.cap)}` : ""} 个会话 · 采到 ${all.length} 条${skipText}`,
     });
   };
   // 定位会话 tab：优先复用已打开的；全部无应答或没有可用页时兜底开新页
