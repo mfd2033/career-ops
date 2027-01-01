@@ -1881,7 +1881,7 @@ async function appliedDateWaitTabComplete(tabId, timeoutMs = 25000) {
  * 后卡片重渲染有延迟）；非分页站点（无 pageInfo）短等一轮仍 0 条就认输——
  * 那大概率是本页真没有记录。返回 { items, pageInfo, error }。
  */
-async function appliedDateCollectFromTab(tabId) {
+async function appliedDateCollectFromTab(tabId, allowReload = true) {
   let last = { items: [], pageInfo: null, error: "" };
   for (let attempt = 0; attempt < APPLIED_DATE_COLLECT_TRIES; attempt++) {
     if (attempt > 0) await scanSleep(1200);
@@ -1905,6 +1905,14 @@ async function appliedDateCollectFromTab(tabId) {
       pageInfo: null,
       error: res && res.error ? String(res.error) : "页面未响应采集（可能未登录或不在记录页）",
     };
+  }
+  // 全部失败且是「无应答」型（脚本失效/未注入）：刷新该页再试一轮（扩展重载后
+  // 旧页脚本 orphaned 的自愈，与 BOSS 通道同口径）；刷新后仍失败才认输
+  if (allowReload && last.error.includes("未响应")) {
+    await chrome.tabs.reload(tabId).catch(() => {});
+    await appliedDateWaitTabComplete(tabId);
+    await scanSleep(1200);
+    return appliedDateCollectFromTab(tabId, false);
   }
   return last;
 }
@@ -5697,3 +5705,4 @@ async function runBatch(urls, cliId, model, opts) {
     exitLocal();
   }
 }
+
