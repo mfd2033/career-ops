@@ -3,6 +3,7 @@ import Script from "next/script";
 import { inter, instrumentSerif, instrumentSerifItalic } from "@/lib/fonts";
 import { AppShell } from "@/components/app-shell";
 import { ExtNavBridge } from "@/components/ext-nav-bridge";
+import { ExtAutoReload } from "@/components/ext-auto-reload";
 import { LangProvider } from "@/lib/i18n/context";
 import "./globals.css";
 
@@ -49,7 +50,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <Script id="career-ops-lang" strategy="beforeInteractive" dangerouslySetInnerHTML={{ __html: LANG_SCRIPT }} />
         <LangProvider>
           {/* 扩展点击徽章 → web 端前端路由跳转（不刷新），挂全局见 ADR-0055 修订。 */}
-          <ExtNavBridge />
+            <ExtNavBridge />
+            <ExtAutoReload />
           <AppShell>{children}</AppShell>
         </LangProvider>
       </body>

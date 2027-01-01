@@ -3670,6 +3670,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       }
+      case "ext-reload": {
+        // career-ops 面板发现磁盘上的扩展文件变了（改代码 / 打包）时，让扩展自己从磁盘重载，
+        // 用户不必再去 Edge 扩展页手动点「重新加载」。只认本地面板标签页，其它来源一律拒绝。
+        const senderUrl = sender && sender.tab && typeof sender.tab.url === "string" ? sender.tab.url : "";
+        if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(senderUrl)) {
+          sendResponse({ ok: false, error: "forbidden" });
+          break;
+        }
+        sendResponse({ ok: true, reloading: true });
+        setTimeout(() => {
+          try {
+            chrome.runtime.reload();
+          } catch {
+            /* 重载失败就下次再说 */
+          }
+        }, 150);
+        break;
+      }
       case "zp-get-state": {
         // 智联职位 url 数据源:扩展 isolated world 读不到 window.__INITIAL_STATE__
         // (页面主世界属性隔离,ADR-0007 时代直接可读已退化)。用 chrome.scripting
