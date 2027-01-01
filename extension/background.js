@@ -1942,29 +1942,34 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
   let error = "";
   let scanned = 0;
   let total = 0;
-  const tabs = await chrome.tabs.query({ url: "https://*.zhipin.com/*" }).catch(() => []);
-  let chatTab = (tabs || []).find((t) => typeof t.id === "number" && /\/web\/geek\/chat/i.test(t.url || ""));
-  if (!chatTab) {
-    const tab = await chrome.tabs.create({ url: APPLIED_DATE_TABS.boss.open, active: false }).catch(() => null);
-    if (!tab || typeof tab.id !== "number") {
-      const err = "无法打开 BOSS 会话页";
-      onPlatform({ status: "error", count: 0, detail: "", error: err });
-      return { items: [], detail: "", error: err };
-    }
-    if (Array.isArray(createdTabs)) createdTabs.push(tab.id);
-    chatTab = tab;
-    await appliedDateWaitTabComplete(tab.id);
-    // BOSS SPA 完成后还可能整页跳转（登录态检查/安全验证）：等 URL 真正落到会话页
-    const chatDeadline = Date.now() + 20000;
-    while (Date.now() < chatDeadline) {
-      const cur = await chrome.tabs.get(tab.id).catch(() => null);
-      if (cur && cur.url && /\/web\/geek\/chat/i.test(cur.url)) break;
+  const CHAT_URL_RE = /\/web\/geek\/chat/i;
+  // 等 tab URL 真正落到会话页（SPA 完成后还可能整页跳转：登录态检查/安全验证）
+  const waitChatUrl = async (tabId) => {
+    await appliedDateWaitTabComplete(tabId);
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      const cur = await chrome.tabs.get(tabId).catch(() => null);
+      if (cur && cur.url && CHAT_URL_RE.test(cur.url)) return true;
       await scanSleep(800);
     }
-    await scanSleep(1200);
-  }
-  // 内容脚本逐会话推进度（applied-chat-progress）→ 只认这个 tab 发来的
+    return false;
+  };
+  const sendChatCollect = async (tabId) => {
+    // 新开页注入/重渲染有延迟：多发几次再下结论（与 51job 通道同口径）
+    let res = null;
+    for (let attempt = 0; attempt < APPLIED_DATE_COLLECT_TRIES; attempt++) {
+      if (attempt > 0) await scanSleep(1500);
+      try {
+        res = await chrome.tabs.sendMessage(tabId, { type: "collect-applied-chat-list", limit: bossLimit });
+      } catch {
+        res = null; // 内容脚本未注入 / 旧页脚本已随扩展重载失效（orphaned）
+      }
+      if (res && (res.ok || res.error)) break;
+    }
+    return res;
+  };
   const onChatProgress = (msg2, sender) => {
+    // 内容脚本逐会话推进度（applied-chat-progress）→ 只认当前采集 tab 发来的
     if (!msg2 || msg2.type !== "applied-chat-progress") return;
     if (!sender || !sender.tab || sender.tab.id !== chatTab.id) return;
     const p = msg2.progress || {};
@@ -1976,18 +1981,41 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
       detail: `已点开 ${scanned}${p.cap ? `/${Math.min(total || scanned, p.cap)}` : ""} 个会话 · 采到 ${all.length} 条`,
     });
   };
+  // 定位会话 tab：优先复用已打开的；全部无应答或没有可用页时兜底开新页
+  const tabs = await chrome.tabs.query({ url: "https://*.zhipin.com/*" }).catch(() => []);
+  const candidates = (tabs || []).filter((t) => typeof t.id === "number" && CHAT_URL_RE.test(t.url || ""));
+  let chatTab = null;
+  let res = null;
   chrome.runtime.onMessage.addListener(onChatProgress);
   try {
-    let res = null;
-    // 新开页注入/重渲染有延迟：多发几次再下结论（与 51job 通道同口径）
-    for (let attempt = 0; attempt < APPLIED_DATE_COLLECT_TRIES; attempt++) {
-      if (attempt > 0) await scanSleep(1500);
-      try {
-        res = await chrome.tabs.sendMessage(chatTab.id, { type: "collect-applied-chat-list", limit: bossLimit });
-      } catch {
-        res = null; // 内容脚本未注入（未登录跳到登录页 / 扩展刚重载）
+    for (const tab of candidates) {
+      chatTab = tab;
+      res = await sendChatCollect(tab.id);
+      if (res) break;
+      chatTab = null;
+    }
+    if (!res) {
+      if (candidates.length) {
+        // 复用页无应答：大概率是扩展重载后旧页脚本失效——刷新该页再试（等同用户手动刷新）
+        const tab = candidates[0];
+        onPlatform({ status: "running", count: 0, detail: "会话页脚本失效，刷新重试…" });
+        await chrome.tabs.reload(tab.id).catch(() => {});
+        await waitChatUrl(tab.id);
+        chatTab = tab;
+        res = await sendChatCollect(tab.id);
+      } else {
+        const tab = await chrome.tabs.create({ url: APPLIED_DATE_TABS.boss.open, active: false }).catch(() => null);
+        if (!tab || typeof tab.id !== "number") {
+          const err = "无法打开 BOSS 会话页";
+          onPlatform({ status: "error", count: 0, detail: "", error: err });
+          return { items: [], detail: "", error: err };
+        }
+        if (Array.isArray(createdTabs)) createdTabs.push(tab.id);
+        await waitChatUrl(tab.id);
+        await scanSleep(1200);
+        chatTab = tab;
+        res = await sendChatCollect(tab.id);
       }
-      if (res && (res.ok || res.error)) break;
     }
     if (res && res.ok && Array.isArray(res.items)) {
       for (const it of res.items) {
