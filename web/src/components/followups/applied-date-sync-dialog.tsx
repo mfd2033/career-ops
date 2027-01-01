@@ -326,7 +326,16 @@ export function AppliedDateSyncDialog({
                 <ul className="px-3 py-1.5 text-[11px] text-faint">
                   {progress.unmatched.map((it) => (
                     <li key={it.url} className="truncate py-0.5">
-                      {it.url}
+                      {/* 未匹配链接可点击：通常是 tracker 里没这条记录，点开核对是否漏跟踪 */}
+                      <a
+                        href={it.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-brand underline-offset-2 hover:underline"
+                      >
+                        {it.url}
+                      </a>
+                      <span className="ml-1 text-faint">（{it.date}）</span>
                     </li>
                   ))}
                 </ul>
