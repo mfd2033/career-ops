@@ -91,3 +91,45 @@ test("core: 消息列表渲染接入下线判定、全部评估栏与批量派�
   assert.match(CORE, /async function onMsgBulkEval\(/);
   assert.match(CORE, /view\.offline/);
 });
+
+test("core: 全部评估加载阶段优先用站点全量会话枚举（虚拟列表滚不全时兜底滚动）", () => {
+  const bulk = bodyOf(CORE, "msgBulkLoadAll");
+  assert.match(bulk, /typeof site\.msgBulkEnumerate === "function"/);
+  assert.match(bulk, /msgResolved\.set\(entry\.key, res\)/);
+  assert.match(bulk, /return msgBulkScrollLoadAll\(task\)/);
+  assert.match(CORE, /msgBulkCheck\(task, keys\)/);
+});
+
+test("core: 全部评估检查前先把全部行解析等齐，不再每行固定等 4 秒后就判未识别", () => {
+  assert.match(CORE, /async function msgBulkWaitResolutions\(/);
+  const wait = bodyOf(CORE, "msgBulkWaitResolutions");
+  assert.match(wait, /MSG_BULK_RESOLVE_SETTLE_MS/);
+  assert.match(wait, /MSG_BULK_RESOLVE_BUDGET_MS/);
+  assert.match(wait, /msgResolvePending/);
+  const check = bodyOf(CORE, "msgBulkCheck");
+  assert.match(check, /await msgBulkWaitResolutions\(keys, task\)/);
+  assert.doesNotMatch(check, /msgBulkWaitResolved\(key, MSG_BULK_RESOLVE_WAIT_MS/);
+  // 等待阶段要有自己的进度文案（解析职位 x/y），不能停在「检查会话 0/N」
+  assert.match(CORE, /CHIPS\.msgBulkView\(\{ phase: "resolving"/);
+});
+
+test("core: 评估时详情页 404 判职位下线——不再弹红框，标离线并轻提示", () => {
+  const isOffline = new Function(`${bodyOf(CORE, "isJobOfflineError")}; return isJobOfflineError;`)();
+  assert.equal(isOffline({ code: "job-offline", message: "X" }), true);
+  assert.equal(isOffline(new Error("详情页抓取失败：HTTP 500")), false);
+  assert.equal(isOffline(null), false);
+  for (const name of ["startMsgRowEval", "onChatEval", "onChatQuick", "onCardQuick"]) {
+    const body = bodyOf(CORE, name);
+    assert.match(body, /isJobOfflineError\(err\)/, `${name} 未处理 job-offline`);
+  }
+  // startCardEval 带默认参数对象，bodyOf 的大括号配对会被 `{}` 干扰，按声明切片检查
+  const startCardEvalIdx = CORE.indexOf("async function startCardEval(");
+  assert.ok(startCardEvalIdx > -1);
+  assert.match(CORE.slice(startCardEvalIdx, startCardEvalIdx + 3000), /isJobOfflineError\(err\)/);
+  // 会话类入口（消息行 / 聊天头）要把该行标成「职位已下线」，不再走错误框
+  for (const name of ["onChatEval", "onChatQuick", "startMsgRowEval"]) {
+    const body = bodyOf(CORE, name);
+    assert.match(body, /markMsgOfflineByUrl\(res\.url\)/, `${name} 未标记离线`);
+    assert.match(body, /showOfflineToast\(\)/, `${name} 未给下线提示`);
+  }
+});

@@ -648,6 +648,17 @@ test("msgBulkView：加载 / 检查 / 评估三个阶段显示进度与停止", 
   assert.equal(evaluatingUnknown.text, "评估中…");
 });
 
+test("msgBulkView：解析职位阶段显示已解析数并可停止", () => {
+  const resolving = msgBulkView({ phase: "resolving", resolved: 40, total: 230 });
+  assert.equal(resolving.visible, true);
+  assert.equal(resolving.busy, true);
+  assert.equal(resolving.showStop, true);
+  assert.equal(resolving.showSpin, true);
+  assert.equal(resolving.text, "解析职位 40/230");
+  const clamped = msgBulkView({ phase: "resolving", resolved: 300, total: 230 });
+  assert.equal(clamped.text, "解析职位 230/230");
+});
+
 test("msgBulkView：汇总态只显示一行文字，不再显示停止与分段按钮", () => {
   const done = msgBulkView({ phase: "summary", tone: "done", text: "完成：评估 2 · 跳过 1", title: "明细" });
   assert.equal(done.visible, true);
@@ -673,6 +684,10 @@ test("msgBulkSummary：完成 / 没有需要评估 / 停止三种收尾文案", 
   assert.equal(none.text, "没有需要评估的职位");
   assert.match(none.title, /已评估 4/);
 
+  const noneUnresolved = msgBulkSummary({ evaluated: 4, offline: 2, inFlight: 0, unresolved: 3, eval: 0, fail: 0 });
+  assert.match(noneUnresolved.text, /未识别 3/);
+  assert.match(noneUnresolved.title, /未识别 3/);
+
   const stoppedEval = msgBulkSummary(
     { evaluated: 0, offline: 0, inFlight: 0, unresolved: 0, eval: 2, fail: 0 },
     { stopped: true, phase: "evaluating", done: 2, remaining: 3 },
@@ -685,4 +700,7 @@ test("msgBulkSummary：完成 / 没有需要评估 / 停止三种收尾文案", 
 
   const stoppedChecking = msgBulkSummary({}, { stopped: true, phase: "checking" });
   assert.equal(stoppedChecking.text, "已停止：在检查阶段中止，未派发评估");
+
+  const stoppedResolving = msgBulkSummary({}, { stopped: true, phase: "resolving" });
+  assert.equal(stoppedResolving.text, "已停止：在检查阶段中止，未派发评估");
 });

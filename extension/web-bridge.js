@@ -74,6 +74,15 @@
       }
       return undefined;
     }
+    // 一键评估收集阶段的逐站进度（one-click-eval-collect 期间推送）→ 转给页面订阅者
+    if (msg && msg.type === "one-click-eval-progress") {
+      try {
+        window.postMessage({ tag: `${TAG}:evt`, event: "one-click-eval-progress", data: msg.progress || null }, "*");
+      } catch {
+        /* page tearing down - drop the event */
+      }
+      return undefined;
+    }
     // 聊天页点的「未跟进 / 已回复」标记：转给页面（弹窗落标记并划掉该行）。
     if (msg && msg.type === "followup-issue-mark") {
       try {

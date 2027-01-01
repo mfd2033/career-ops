@@ -14,6 +14,7 @@ import { CompanyLogo } from "@/components/company-logo";
 import { FollowUpCard } from "@/components/home/follow-up-card";
 import { DecisionCard } from "@/components/home/decision-card";
 import { QuickEvaluate } from "@/components/quick-evaluate";
+import { OneClickEvalDialog } from "@/components/home/one-click-eval-dialog";
 import { useExplore } from "@/components/explore/explore-provider";
 import { useI18n } from "@/lib/i18n/context";
 import { MAX_OFFER_LIMIT } from "@/lib/whats-new.mjs";
@@ -62,6 +63,8 @@ export function TodayDashboard({
   const { removed, syncRemovedFromStorage } = useExplore();
   const router = useRouter();
   const { t, lang } = useI18n();
+  // 一键评估弹窗：打开即经扩展通道收集四站投递记录并进入对账/评估流程
+  const [oceOpen, setOceOpen] = useState(false);
   const dateLabel = useMemo(() => new Date().toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", { weekday: "long", month: "short", day: "numeric" }), [lang]);
 
   const refetch = useCallback(() => {
@@ -208,6 +211,14 @@ export function TodayDashboard({
             ))}
             </div>
             <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={() => setOceOpen(true)}
+                className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground transition hover:bg-brand-200 max-sm:min-h-[44px]"
+              >
+                <span className="size-1.5 rounded-full bg-brand-foreground/85" aria-hidden />
+                {t("home.oce.title")}
+              </button>
               <Link href="/explore" className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground transition hover:bg-brand-200 max-sm:min-h-[44px]">
                 {t("home.findNewRoles")} <ArrowRight className="size-4" />
               </Link>
@@ -218,6 +229,8 @@ export function TodayDashboard({
           </div>
         </div>
       </section>
+
+      {oceOpen && <OneClickEvalDialog onClose={() => setOceOpen(false)} />}
 
       {/* 主体：桌面（md+）2×2 网格——左上「待跟进」、左下「等待你的决定」，右上「投递
           计划」、右下「本周新匹配」（与「等待你的决定」同排，占其右侧）。第一行定高

@@ -60,7 +60,13 @@ export default function JobsHistory() {
   const { t } = useI18n();
   // ADR-0103：筛选与选择是页面本地状态，不写 URL——列表是实时投影，刷新后卡片
   // 集合本身就会变，写进 URL 只会让刷新后的视图与页面内容脱节。
+  // 例外（只读）：支持 ?filter=<bucket> 一次性直达（一键评估弹窗「查看失败详情」
+  // 跳失败页签等外部入口）；页面自身从不改写 URL，刷新后回到默认「全部」。
   const [bucket, setBucket] = useState<FilterBucket>("all");
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("filter");
+    if (raw && (FILTER_ORDER as string[]).includes(raw)) setBucket(raw as FilterBucket);
+  }, []);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // Shift 连选的锚点 = 上一次点的卡（ADR-0103 修订 1）。与选择集同生共死：
   // 切筛选、清除选择、派发后都清掉，不留一个指向旧视图的锚点。

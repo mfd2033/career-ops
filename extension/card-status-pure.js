@@ -318,11 +318,11 @@
   }
 
   /**
-   * 消息列表顶部「全部评估」操作栏视图（自动加载全部会话 → 检查 → 评估）。
+   * 消息列表顶部「全部评估」操作栏视图（自动加载全部会话 → 解析职位 → 检查 → 评估）。
    * 栏固定显示：空闲时只出分段按钮；运行中显示转圈 + 进度文字 + 停止，隐藏按钮；
    * 收尾时显示一行汇总（完成 / 没有需要评估的职位 / 已停止）。
-   * @param {{phase?: "idle"|"loading"|"checking"|"evaluating"|"summary",
-   *   loaded?: number, checked?: number, total?: number, done?: number,
+   * @param {{phase?: "idle"|"loading"|"resolving"|"checking"|"evaluating"|"summary",
+   *   loaded?: number, resolved?: number, checked?: number, total?: number, done?: number,
    *   tone?: "done"|"stopped", text?: string, title?: string}} [p]
    */
   function msgBulkView(p = {}) {
@@ -339,6 +339,21 @@
         tone: "busy",
         text: `加载会话中… ${num(p.loaded)} 条`,
         title: "正在滚动加载全部会话",
+      };
+    }
+    if (phase === "resolving") {
+      const total = num(p.total);
+      const resolved = total > 0 ? Math.min(num(p.resolved), total) : num(p.resolved);
+      return {
+        visible: true,
+        disabled: true,
+        busy: true,
+        showSplit: false,
+        showStop: true,
+        showSpin: true,
+        tone: "busy",
+        text: `解析职位 ${resolved}/${total}`,
+        title: "解析会话对应的职位信息：部分站点需逐条向服务端查询，会话多时要等一会儿",
       };
     }
     if (phase === "checking") {
@@ -400,7 +415,7 @@
   /**
    * 聊天页「全部评估」收尾汇总文案。
    * counts: { evaluated, offline, inFlight, unresolved, eval, fail }
-   * opts: { stopped?, phase?: "loading"|"checking"|"evaluating", done?, remaining? }
+   * opts: { stopped?, phase?: "loading"|"resolving"|"checking"|"evaluating", done?, remaining? }
    */
   function msgBulkSummary(counts, opts = {}) {
     const num = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
@@ -421,7 +436,7 @@
           title: `已停止：已派发 ${done} 个，剩余 ${remaining} 个未开始；已派发的评估继续在后台运行`,
         };
       }
-      const phaseName = phase === "checking" ? "检查" : "加载";
+      const phaseName = phase === "checking" || phase === "resolving" ? "检查" : "加载";
       return {
         tone: "stopped",
         text: `已停止：在${phaseName}阶段中止，未派发评估`,
@@ -430,18 +445,20 @@
     }
     const evalCount = num(opts.eval != null ? opts.eval : c.eval);
     if (!evalCount) {
-      const extra = inFlight ? ` · 在途 ${inFlight}` : "";
+      const extra = [
+        inFlight ? `在途 ${inFlight}` : "",
+        unresolved ? `未识别 ${unresolved}` : "",
+        fail ? `失败 ${fail}` : "",
+      ]
+        .filter(Boolean)
+        .map((s) => ` · ${s}`)
+        .join("");
       return {
         tone: "done",
-        text: "没有需要评估的职位",
-        title:
-          "没有需要评估的职位（已评估 " +
-          evaluated +
-          " · 已下线 " +
-          offline +
-          extra +
-          (fail ? ` · 失败 ${fail}` : "") +
-          "）",
+        // 未识别行数必须露出来：解析没拿到职位的行不算「已检查完」，否则界面只报
+        // 一句「没有需要评估的职位」，用户看不出还有会话被漏掉了。
+        text: unresolved ? `没有需要评估的职位 · 未识别 ${unresolved}` : "没有需要评估的职位",
+        title: "没有需要评估的职位（已评估 " + evaluated + " · 已下线 " + offline + extra + "）",
       };
     }
     const skipped = evaluated + offline + inFlight + unresolved;
