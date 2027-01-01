@@ -930,16 +930,19 @@
     };
     const items = [];
     let scanned = 0;
-    const waitSelected = async (row) => {
-      const deadline = Date.now() + 6000;
+    const waitSelected = async (name) => {
+      // 按会话名等选中：列表可能虚拟重渲染，行元素引用会失效，身份字段才是稳定锚
+      const deadline = Date.now() + 8000;
       while (Date.now() < deadline) {
-        if (row.classList.contains("selected")) return true;
+        const sel = document.querySelector(".friend-content.selected");
+        const selName = normText(sel && sel.querySelector(".name-text") ? sel.querySelector(".name-text").textContent : "");
+        if (sel && selName && selName === name) return true;
         await sleepMs(300);
       }
       return false;
     };
     const waitChatDate = async () => {
-      const deadline = Date.now() + 6000;
+      const deadline = Date.now() + 12000;
       while (Date.now() < deadline) {
         const date = chatAppliedDate();
         if (date) return date;
@@ -959,7 +962,7 @@
         } catch {
           continue;
         }
-        await waitSelected(row);
+        await waitSelected(name);
         const date = await waitChatDate();
         if (date) {
           const key = chatKey();
