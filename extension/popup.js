@@ -243,9 +243,13 @@ function renderMenu() {
     const split = EVAL_MENU
       ? EVAL_MENU.splitInstalledTools(data.clis, cur.cliId)
       : { current: null, others: [] };
-    const rows = [];
-    if (cur.cliId) rows.push({ cli: split.current || { id: cur.cliId }, isCurrent: true });
-    (split.others || []).forEach((cli) => rows.push({ cli, isCurrent: false }));
+    // 与 web 菜单 / 页内菜单同口径：配了自定义顺序按配置页顺序排，当前设置只打标不置顶。
+    const rows = EVAL_MENU
+      ? EVAL_MENU.evalMenuRows(data.clis, cur.cliId, data.toolOrder)
+      : [
+          ...(cur.cliId ? [{ cli: split.current || { id: cur.cliId }, isCurrent: true }] : []),
+          ...(split.others || []).map((cli) => ({ cli, isCurrent: false })),
+        ];
     evalMenuEl.appendChild(emEl("p", "em-title", "本次批量评估用哪些 AI 工具？"));
     evalMenuEl.appendChild(emEl("p", "em-sub", "可多选，任务平均分配。"));
     if (!rows.length) {
@@ -313,7 +317,7 @@ function renderMenu() {
         : "";
     });
     const picks = EVAL_MENU
-      ? EVAL_MENU.buildBatchEnginePicks(split, menuChecked, effectiveModels, cur.model, effectiveAccounts)
+      ? EVAL_MENU.buildBatchEnginePicks(split, menuChecked, effectiveModels, cur.model, effectiveAccounts, data.toolOrder)
       : [];
     const list = emEl("div", "em-list");
     rows.forEach((row) => {

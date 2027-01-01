@@ -2,6 +2,8 @@
 //
 // 从 content script / background / popup 里剥出能脱离浏览器单测的判断：
 //   • isSelectableTool / splitInstalledTools —— 已安装且可用才能点选；当前设置单独取出；
+//   • sanitizeToolOrder / sortToolsByOrder / orderInstalledTools / evalMenuRows —— 配置页拖拽
+//                               设置的工具顺序（与 web 菜单同口径，当前设置只打标不置顶）；
 //   • resolveDispatchEngine —— 显式换工具时只用该工具选定的模型（没有就交给默认），绝不继承
 //                              配置页为「当前使用」保存的 model（跨引擎脏模型）；多账号引擎透传账号；
 //   • modelSelectChoices / effectiveEngineModel —— 单选、批量菜单里的模型下拉项；
@@ -40,6 +42,87 @@
       return c.id !== currentCliId;
     });
     return { current: current, others: others };
+  }
+
+  /** 清洗配置页设置的工具顺序：只留非空字符串，去重保序（同 web sanitizeToolOrder）。 */
+  function sanitizeToolOrder(value) {
+    var list = Array.isArray(value) ? value : [];
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (typeof item !== "string") continue;
+      var id = item.trim();
+      if (!id || Object.prototype.hasOwnProperty.call(seen, id)) continue;
+      seen[id] = true;
+      out.push(id);
+    }
+    return out;
+  }
+
+  /** 按用户顺序重排工具列表：表里没有的（如新装的）保持原相对顺序排在末尾（同 web sortToolsByOrder）。 */
+  function sortToolsByOrder(list, toolOrder) {
+    var items = Array.isArray(list)
+      ? list.filter(function (c) {
+          return !!c;
+        })
+      : [];
+    var order = sanitizeToolOrder(toolOrder);
+    if (!order.length) return items;
+    var rank = {};
+    order.forEach(function (id, index) {
+      rank[id] = index;
+    });
+    return items
+      .map(function (item, index) {
+        return { item: item, index: index };
+      })
+      .sort(function (a, b) {
+        var ra = Object.prototype.hasOwnProperty.call(rank, a.item.id) ? rank[a.item.id] : Infinity;
+        var rb = Object.prototype.hasOwnProperty.call(rank, b.item.id) ? rank[b.item.id] : Infinity;
+        if (ra !== rb) return ra - rb;
+        return a.index - b.index;
+      })
+      .map(function (entry) {
+        return entry.item;
+      });
+  }
+
+  /** 已安装工具按用户顺序排列（同 web orderInstalledTools）。 */
+  function orderInstalledTools(clis, toolOrder) {
+    var installed = (Array.isArray(clis) ? clis : []).filter(function (c) {
+      return c && c.installed;
+    });
+    return sortToolsByOrder(installed, toolOrder);
+  }
+
+  /**
+   * 评估 / 重试菜单的完整行列表（同 web evalMenuRows）：
+   * - 配了自定义顺序：整表按顺序排，当前设置只打标不再强制置顶；
+   *   当前工具不在已安装列表里时仍占位保留在最前；
+   * - 没配顺序：当前设置置顶，其余按检测顺序（旧行为）。
+   */
+  function evalMenuRows(clis, currentCliId, toolOrder) {
+    var split = splitInstalledTools(clis, currentCliId);
+    var order = sanitizeToolOrder(toolOrder);
+    if (!order.length) {
+      var legacy = [];
+      if (currentCliId) legacy.push({ cli: split.current || { id: currentCliId }, isCurrent: true });
+      split.others.forEach(function (cli) {
+        legacy.push({ cli: cli, isCurrent: false });
+      });
+      return legacy;
+    }
+    var rows = orderInstalledTools(clis, order).map(function (cli) {
+      return { cli: cli, isCurrent: !!currentCliId && cli.id === currentCliId };
+    });
+    var hasCurrent = rows.some(function (r) {
+      return r.isCurrent;
+    });
+    if (currentCliId && !hasCurrent) {
+      rows.unshift({ cli: split.current || { id: currentCliId }, isCurrent: true });
+    }
+    return rows;
   }
 
   function cleanId(v) {
@@ -172,13 +255,16 @@
     return out;
   }
 
-  /** 批量菜单的勾选状态折成有序引擎列表（同 web buildBatchEnginePicks）。 */
-  function buildBatchEnginePicks(split, checkedIds, models, savedModel, accounts) {
+  /** 批量菜单的勾选状态折成有序引擎列表（同 web buildBatchEnginePicks；配了自定义顺序按顺序排）。 */
+  function buildBatchEnginePicks(split, checkedIds, models, savedModel, accounts, toolOrder) {
     var checked = checkedIds instanceof Set ? checkedIds : new Set(Array.isArray(checkedIds) ? checkedIds : []);
     var picks = [];
-    var rows = []
-      .concat(split && split.current ? [split.current] : [])
-      .concat((split && split.others) || []);
+    var rows = sortToolsByOrder(
+      []
+        .concat(split && split.current ? [split.current] : [])
+        .concat((split && split.others) || []),
+      toolOrder
+    );
     rows.forEach(function (cli) {
       if (!cli || !cli.id || !checked.has(cli.id) || !isSelectableTool(cli)) return;
       var isCurrent = !!(split && split.current && split.current.id === cli.id);
@@ -251,6 +337,10 @@
   var api = {
     isSelectableTool: isSelectableTool,
     splitInstalledTools: splitInstalledTools,
+    sanitizeToolOrder: sanitizeToolOrder,
+    sortToolsByOrder: sortToolsByOrder,
+    orderInstalledTools: orderInstalledTools,
+    evalMenuRows: evalMenuRows,
     isMultiAccountCli: isMultiAccountCli,
     accountMemoryKey: accountMemoryKey,
     cleanMemory: cleanMemory,

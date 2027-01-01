@@ -3489,6 +3489,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               qwenwork: engineAccountOf(qwAccRes, qwAccData, "default"),
             },
             evalMemory: EVAL_MENU.cleanMemory(cfg && cfg.evalMemory),
+            // 配置页拖拽设置的工具顺序：菜单按它排序，批量派发也按它轮流分配。
+            toolOrder: EVAL_MENU.sanitizeToolOrder(cfg && cfg.toolOrder),
             configUrl: `${base}/config#engine`,
           });
         } catch (err) {

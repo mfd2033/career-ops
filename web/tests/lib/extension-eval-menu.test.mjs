@@ -19,6 +19,10 @@ const mod = await import(pathToFileURL(join(ROOT, "extension", "eval-menu-pure.j
 const {
   isSelectableTool,
   splitInstalledTools,
+  sanitizeToolOrder,
+  sortToolsByOrder,
+  orderInstalledTools,
+  evalMenuRows,
   cleanMemory,
   resolveDispatchEngine,
   modelSelectChoices,
@@ -72,6 +76,61 @@ test("只列已安装工具，当前设置单独取出；未安装与不可用�
   assert.equal(isSelectableTool({ installed: false }), false);
   assert.equal(isSelectableTool(null), false);
   assert.deepEqual(splitInstalledTools(undefined, "claude"), { current: null, others: [] });
+});
+
+test("工具顺序：配置页拖拽顺序决定菜单行与批量派发顺序，当前设置只打标不置顶；未列出的排末尾", () => {
+  const clis = [
+    { id: "claude", installed: true, usable: true },
+    { id: "codebuddy", installed: true, usable: true, model: { default: "m" } },
+    { id: "opencode", installed: true, usable: true },
+    { id: "qwenwork", installed: true, usable: true, model: { default: "q" } },
+    { id: "codex", installed: false },
+  ];
+  const order = ["codebuddy", "qwenwork", "opencode", "claude"];
+  assert.deepEqual(sanitizeToolOrder([" a ", "a", "", 1, "b"]), ["a", "b"]);
+  assert.deepEqual(orderInstalledTools(clis, order).map((c) => c.id), ["codebuddy", "qwenwork", "opencode", "claude"]);
+  assert.deepEqual(
+    sortToolsByOrder(clis.filter((c) => c.installed), ["opencode"]).map((c) => c.id),
+    ["opencode", "claude", "codebuddy", "qwenwork"],
+    "未列出的工具保持原相对顺序排在末尾",
+  );
+  // 配了顺序：整表按顺序排，当前工具不再被置顶，但仍带 isCurrent 标记
+  assert.deepEqual(
+    evalMenuRows(clis, "claude", order).map((r) => [r.cli.id, r.isCurrent]),
+    [
+      ["codebuddy", false],
+      ["qwenwork", false],
+      ["opencode", false],
+      ["claude", true],
+    ],
+  );
+  // 没配顺序：保持旧行为（当前置顶 + 检测顺序）
+  assert.deepEqual(
+    evalMenuRows(clis, "claude", []).map((r) => r.cli.id),
+    ["claude", "codebuddy", "opencode", "qwenwork"],
+  );
+  // 当前工具不在已安装列表里：占位保留在最前，不消失
+  assert.deepEqual(
+    evalMenuRows(clis, "loomy", order).map((r) => [r.cli.id, r.isCurrent]),
+    [
+      ["loomy", true],
+      ["codebuddy", false],
+      ["qwenwork", false],
+      ["opencode", false],
+      ["claude", false],
+    ],
+  );
+  // 批量派发顺序跟随自定义顺序（与勾选先后无关），只看已勾选
+  const split = { current: clis[0], others: [clis[1], clis[2], clis[3]] };
+  assert.deepEqual(
+    buildBatchEnginePicks(split, ["claude", "opencode", "codebuddy"], {}, "", {}, order).map((p) => p.cliId),
+    ["codebuddy", "opencode", "claude"],
+  );
+  assert.deepEqual(
+    buildBatchEnginePicks(split, ["claude", "opencode", "codebuddy"], {}, "", {}).map((p) => p.cliId),
+    ["claude", "codebuddy", "opencode"],
+    "不传顺序时保持旧行为",
+  );
 });
 
 test("显式换工具时只用该工具选定的模型，绝不继承配置页为当前工具保存的 model；CodeBuddy 透传账号", () => {
@@ -255,6 +314,7 @@ test("background：工具数据带账号与记忆；单次 / 批量派发透传�
   assert.match(bg, /\/api\/qwenwork-accounts/);
   assert.match(bg, /engineAccounts: \{/);
   assert.match(bg, /evalMemory: EVAL_MENU\.cleanMemory\(cfg && cfg\.evalMemory\)/);
+  assert.match(bg, /toolOrder: EVAL_MENU\.sanitizeToolOrder\(cfg && cfg\.toolOrder\)/, "后台要把配置页的工具顺序带给菜单");
   assert.match(bg, /case "remember-eval-memory":/);
   assert.match(bg, /case "open-config":/);
   assert.match(bg, /accountId: msg\.accountId/);
@@ -280,6 +340,9 @@ test("core.js：列表卡 / 聊天条 / 消息列表 / 详情浮窗都接入单�
   assert.match(core, /career-eval-split/);
   assert.match(core, /toggle\.dataset\.careerAction = `\$\{action\}-menu`/);
   assert.match(core, /onMsgRowEval\(null, action\.dataset\.careerMsgKey, btnEl, choice\)/);
+  // 菜单行顺序：配置页拖拽顺序（EVAL_MENU.evalMenuRows），批量派发也带上 toolOrder
+  assert.match(core, /evalMenuRows\(data\.clis, cur\.cliId, data\.toolOrder\)/);
+  assert.match(core, /buildBatchEnginePicks\(\s*split,\s*evalMenuChecked,\s*effectiveModels,\s*cur\.model,\s*effectiveAccounts,\s*data\.toolOrder,\s*\)/);
   // 单选菜单：模型下拉、账号下拉、上次选择记忆与底部派发按钮
   assert.match(core, /function renderEvalSingleMenu\(menu, data, memory\)/);
   assert.match(core, /evalMenuModelRow\(cli, isCurrent, cur\.model, memory\)/);
@@ -323,7 +386,8 @@ test("popup：评估选中职位改为批量菜单（多选工具 + 模型 + 账
   assert.match(js, /function openMenu\(\)/);
   assert.match(js, /function startBatch\(urls, choice\)/);
   assert.match(js, /payload\.engines = choice/);
-  assert.match(js, /buildBatchEnginePicks\(split, menuChecked, effectiveModels, cur\.model, effectiveAccounts\)/);
+  assert.match(js, /evalMenuRows\(data\.clis, cur\.cliId, data\.toolOrder\)/);
+  assert.match(js, /buildBatchEnginePicks\(split, menuChecked, effectiveModels, cur\.model, effectiveAccounts, data\.toolOrder\)/);
   assert.match(js, /memoryPatchFromPicks\(picks\)/);
   assert.match(js, /data\.engineAccounts/);
   assert.match(js, /isMultiAccountCli/);

@@ -599,9 +599,13 @@
   function evalMenuRowsOf(data) {
     const cur = (data && data.current) || {};
     const split = EVAL_MENU ? EVAL_MENU.splitInstalledTools(data.clis, cur.cliId) : { current: null, others: [] };
-    const rows = [];
-    if (cur.cliId) rows.push({ cli: split.current || { id: cur.cliId }, isCurrent: true });
-    (split.others || []).forEach((cli) => rows.push({ cli, isCurrent: false }));
+    // 行顺序与 web 菜单同口径：配了自定义顺序按配置页顺序排，当前设置只打标不置顶。
+    const rows = EVAL_MENU
+      ? EVAL_MENU.evalMenuRows(data.clis, cur.cliId, data.toolOrder)
+      : [
+          ...(cur.cliId ? [{ cli: split.current || { id: cur.cliId }, isCurrent: true }] : []),
+          ...(split.others || []).map((cli) => ({ cli, isCurrent: false })),
+        ];
     return { cur, split, rows };
   }
 
@@ -757,7 +761,14 @@
           : evalMenuRememberedAccountId(cli.id, cliAccounts, memory)
         : "";
     });
-    const picks = EVAL_MENU.buildBatchEnginePicks(split, evalMenuChecked, effectiveModels, cur.model, effectiveAccounts);
+    const picks = EVAL_MENU.buildBatchEnginePicks(
+      split,
+      evalMenuChecked,
+      effectiveModels,
+      cur.model,
+      effectiveAccounts,
+      data.toolOrder,
+    );
     const list = evalMenuEl("div", "list");
     rows.forEach((row) => {
       const cli = row.cli;
