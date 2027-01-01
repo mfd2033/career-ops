@@ -1986,6 +1986,9 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
     const p = msg2.progress || {};
     if (typeof p.scanned === "number") scanned = p.scanned;
     if (typeof p.total === "number") total = p.total;
+    // MV3 SW 空闲回收：遍历期间 SW 侧可能长时间没有 API 调用，借每次进度事件
+    // 主动做一次轻量 API 调用续命，防止 sendResponse 应答链被打断
+    chrome.runtime.getPlatformInfo().catch(() => {});
     const skipText =
       p.noDate || p.noUrl
         ? `（无消息时间 ${p.noDate || 0} · 无职位 URL ${p.noUrl || 0}）`
@@ -2002,6 +2005,10 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
   let chatTab = null;
   let res = null;
   chrome.runtime.onMessage.addListener(onChatProgress);
+  // MV3 SW 空闲回收保活：遍历/重试期间 SW 侧可能 30s+ 无 API 调用，20s 心跳续命
+  const keepAlive = setInterval(() => {
+    chrome.runtime.getPlatformInfo().catch(() => {});
+  }, 20000);
   try {
     for (const tab of candidates) {
       chatTab = tab;
@@ -2046,6 +2053,7 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
       error = (res && res.error) || "会话页未响应采集（可能未登录或不在会话页）";
     }
   } finally {
+    clearInterval(keepAlive);
     chrome.runtime.onMessage.removeListener(onChatProgress);
   }
   const capText = scanned ? `已点开 ${Math.min(scanned, bossLimit)} 个会话${names.length ? `（${names.join("、")}）` : ""}` : "会话列表为空";
