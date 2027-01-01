@@ -30,11 +30,13 @@ export type ScanActionSummary = {
   current: ScanActionPlatformView | null;
 };
 
-/** 动作清单文案与当前动作文本：两个弹窗共用 followups.batch.scan.* 这一套 i18n 键。 */
-export function useScanActionText() {
+/** 动作清单文案与当前动作文本：弹窗默认共用 followups.batch.scan.* 这一套 i18n 键；
+ *  「查同 HR 多职位」按 stepKey 换成自己的四站统一动作键（followups.batch.sameHr.step.*）。 */
+export function useScanActionText(options?: { stepKey?: (platform: string, code: string) => string }) {
   const { t } = useI18n();
   const platformLabel = (platform: string) => platformLabelFor(platform, platform);
-  const stepLabel = (platform: string, code: string) => t(`followups.batch.scan.step.${platform}.${code}`);
+  const stepKey = options && options.stepKey ? options.stepKey : (platform: string, code: string) => `followups.batch.scan.step.${platform}.${code}`;
+  const stepLabel = (platform: string, code: string) => t(stepKey(platform, code));
   const failReason = (reason?: string) => {
     if (reason === "no-sessions") return t("followups.batch.scan.failReason.noSessions");
     if (reason === "drawer-unavailable") return t("followups.batch.scan.failReason.drawer");
@@ -59,7 +61,8 @@ export function useScanActionText() {
         total: extra.sessionsTotal,
       });
     }
-    if (code === "verifying" && typeof extra.rowTotal === "number") {
+    if ((code === "verifying" || code === "reading") && typeof extra.rowTotal === "number") {
+      // 逐行核对职位状态（verifying）与「查同 HR 多职位」逐条读详情（reading）都按已读行数 / 总行数显示
       return t("followups.batch.scan.extra.rows", {
         done: typeof extra.done === "number" ? extra.done : 0,
         total: extra.rowTotal,
@@ -104,16 +107,25 @@ const EXTRA_CLASS: Record<string, string> = {
   wait: "text-faint",
 };
 
-/** 进度条 + 当前动作 + 动作清单（准备行可选）。 */
+/** 进度条 + 当前动作 + 动作清单（准备行可选）。stepKey 可换一套动作文案键；
+ *  showRowLabel 在当前动作下加一行「当前：职位（#编号）」（「查同 HR 多职位」逐条读详情用）。 */
 export function ScanActionsProgress({
   summary,
   showPrep = false,
+  stepKey,
+  showRowLabel = false,
 }: {
   summary: ScanActionSummary;
   showPrep?: boolean;
+  stepKey?: (platform: string, code: string) => string;
+  showRowLabel?: boolean;
 }) {
   const { t } = useI18n();
-  const { platformLabel, stepLabel, stepExtra, currentText } = useScanActionText();
+  const { platformLabel, stepLabel, stepExtra, currentText } = useScanActionText({ stepKey });
+  const currentRowLabel =
+    showRowLabel && summary.current && typeof summary.current.extra?.rowLabel === "string"
+      ? summary.current.extra.rowLabel
+      : "";
   return (
     <>
       <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
@@ -129,6 +141,11 @@ export function ScanActionsProgress({
           {summary.completed} / {summary.total}
         </span>
       </div>
+      {currentRowLabel && (
+        <p className="mt-0.5 ml-[22px] text-[11px] tabular-nums text-faint">
+          {t("followups.batch.sameHr.currentRow", { label: currentRowLabel })}
+        </p>
+      )}
 
       {showPrep && summary.prep && summary.prep.total > 0 && (
         <div className="mt-3 flex items-center gap-1.5 px-0.5 text-xs">

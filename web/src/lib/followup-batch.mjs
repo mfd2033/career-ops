@@ -130,28 +130,135 @@ export function groupByHr(rows) {
   return { groups, singles, noHr };
 }
 
+/** 「同 HR 多职位」独立检查覆盖的四个平台（顺序即进度卡片 / 结果平台标签顺序）。 */
+export const SAME_HR_PLATFORM_ORDER = Object.freeze(["boss", "zhaopin", "liepin", "51job"]);
+
 /**
- * 检查结果里的「同一 HR 多职位」：按扩展补的招聘者身份（hrKey）归组，只返回
- * 同一 HR 名下还有 ≥2 个职位的组。没有 hrKey 的行不参与（不按名字 / 公司猜同一人）；
- * opts.exclude 里的行号（已处理 / 已失效）不参与归组。
- *
- * @param rows [{ num, company, platform, hrKey, hrName, hasChat? }]
- * @param opts.exclude Set<number> | number[]
- * @returns {{ key, hrName, company, platform, rows: object[] }[]}
+ * 各平台职位页上「已经沟通过」的按钮文案（网页端信号，四站各自不同）：
+ *   BOSS直聘 / 智联招聘：「继续沟通」；猎聘：「继续聊」；前程无忧：「已投递」。
+ * 按钮文案非空但不是上面这个信号（如「立即沟通」「立即投递」）→ 未沟通；读不到按钮 → 未判定。
  */
-export function groupSameHrCheckRows(rows, opts = {}) {
+const SAME_HR_TALKED_RE = Object.freeze({
+  boss: /继续沟通/,
+  zhaopin: /继续沟通/,
+  liepin: /继续聊/,
+  "51job": /已投递/,
+});
+
+/**
+ * 职位页按钮文案 → 沟通状态。
+ * @param platform 平台 key（boss / zhaopin / liepin / 51job）
+ * @param cta 职位页按钮文案（读不到为空串）
+ * @param isFriend BOSS 的 data-isfriend（true 也判为已沟通）
+ * @returns {"yes" | "no" | "na"}
+ */
+export function sameHrTalkSignal(platform, cta, isFriend) {
+  const p = String(platform == null ? "" : platform).toLowerCase();
+  const text = String(cta == null ? "" : cta)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (isFriend === true) return "yes";
+  const re = SAME_HR_TALKED_RE[p];
+  if (re && re.test(text)) return "yes";
+  if (!text) return "na";
+  return "no";
+}
+
+/** 公司名归一键：统一全角/半角与空白（页面公司名与 tracker 公司名对齐用）。 */
+export function sameHrCompanyKey(name) {
+  return String(name == null ? "" : name)
+    .normalize("NFKC")
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+const sameHrText = (v) =>
+  String(v == null ? "" : v)
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * 把扩展读回的职位详情（每行招聘者 / 公司 / 沟通按钮文案）按「同平台 + 同公司 + 同招聘者姓名」归组。
+ * 只把读到招聘者姓名的行进组；读不到招聘者（或页面打不开 / 已下线）的行归入 unknown，绝不按名字猜。
+ *
+ * @param {any[]} rows 追踪行（已带 platform；已处理 / 已失效的行由调用方先排除）
+ * @param {Object<string, { ok?: boolean, hrName?: string, hrTitle?: string, company?: string, cta?: string, isFriend?: boolean, reason?: string }>} results 扩展返回的逐行结果（按行号索引）
+ * @returns {{
+ *   entries: any[],
+ *   groups: { key: string, hrKey: string, hrName: string, hrTitle: string, company: string, platform: string, rows: any[] }[],
+ *   unknown: { row: any, reason: string }[],
+ *   unique: any[],
+ * }}
+ */
+export function buildSameHrGroups(rows, results) {
   const list = Array.isArray(rows) ? rows.filter((r) => r && typeof r === "object") : [];
-  const exclude = new Set();
-  const src = opts && opts.exclude;
-  if (src && typeof src[Symbol.iterator] === "function") for (const n of src) exclude.add(Number(n));
-  return groupByHr(list.filter((r) => !exclude.has(Number(r.num)))).groups;
+  const byNum = results && typeof results === "object" ? results : {};
+  const entries = [];
+  const unknown = [];
+  for (const row of list) {
+    const platform = String(row.platform == null ? "" : row.platform).toLowerCase();
+    const raw = byNum[row.num];
+    const rec = raw && typeof raw === "object" ? raw : null;
+    const hrName = rec ? sameHrText(rec.hrName) : "";
+    if (!rec || rec.ok === false || !hrName) {
+      const reason =
+        rec && typeof rec.reason === "string" && rec.reason ? rec.reason : !rec ? "fetch-failed" : "no-recruiter";
+      unknown.push({ row, reason });
+      continue;
+    }
+    const company = sameHrText(rec.company) || sameHrText(row.company);
+    const hrTitle = sameHrText(rec.hrTitle);
+    const signal = sameHrText(rec.cta);
+    const talk = sameHrTalkSignal(platform, signal, rec.isFriend);
+    const hrKey = `${platform}|${sameHrCompanyKey(company)}|${hrName}`;
+    entries.push({ ...row, platform, hrKey, hrName, hrTitle, company, talk, signal });
+  }
+  const buckets = new Map();
+  for (const e of entries) {
+    if (!buckets.has(e.hrKey)) buckets.set(e.hrKey, []);
+    buckets.get(e.hrKey).push(e);
+  }
+  const groups = [];
+  const unique = [];
+  for (const [key, groupRows] of buckets) {
+    if (groupRows.length < 2) {
+      unique.push(groupRows[0]);
+      continue;
+    }
+    const first = groupRows[0];
+    groups.push({
+      key,
+      hrKey: key,
+      hrName: first.hrName,
+      hrTitle: first.hrTitle,
+      company: first.company,
+      platform: first.platform,
+      rows: groupRows,
+    });
+  }
+  return { entries, groups, unknown, unique };
+}
+
+/**
+ * 「无法判定」原因码 → i18n 键。原因码来自扩展 followup-same-hr-check 每行的 reason
+ * （no-recruiter / job-offline / fetch-failed / no-url / login-required / ext-unavailable）。
+ */
+export function sameHrReasonKey(reason) {
+  const c = String(reason == null ? "" : reason).trim().toLowerCase();
+  if (c === "no-recruiter") return "followups.batch.sameHr.reason.noRecruiter";
+  if (c === "job-offline") return "followups.batch.sameHr.reason.jobOffline";
+  if (c === "no-url") return "followups.batch.sameHr.reason.noUrl";
+  if (c === "login-required") return "followups.batch.sameHr.reason.loginRequired";
+  if (c === "ext-unavailable") return "followups.batch.sameHr.reason.extUnavailable";
+  if (c === "fetch-failed" || c.startsWith("http-")) return "followups.batch.sameHr.reason.fetchFailed";
+  return "followups.batch.sameHr.reason.other";
 }
 
 /**
  * 同一 HR 分组里当前实际保留的职位：用户点选过且该职位还在组里就用它；
- * 否则默认保留有聊天会话的那条（聊天会话只挂在其中一个职位上），没有就取组内第一条。
+ * 否则默认保留职位页显示已沟通（继续沟通 / 继续聊 / 已投递）的那条，没有就取组内第一条。
  *
- * @param group {{ key: string, rows: { num: number, hasChat?: boolean }[] }}
+ * @param group {{ key: string, rows: { num: number, talk?: string }[] }}
  * @param keepByHr {Record<string, number>}
  * @returns {number|null}
  */
@@ -160,8 +267,8 @@ export function sameHrKeptNum(group, keepByHr) {
   if (!rows.length) return null;
   const picked = keepByHr && typeof keepByHr === "object" ? keepByHr[group.key] : undefined;
   if (rows.some((r) => r.num === picked)) return picked;
-  const chat = rows.find((r) => r.hasChat === true);
-  return (chat || rows[0]).num;
+  const talked = rows.find((r) => r.talk === "yes");
+  return (talked || rows[0]).num;
 }
 
 /**
@@ -535,6 +642,15 @@ export const SCAN_ACTIONS_CHECK = Object.freeze({
   liepin: Object.freeze(["opening", "drawer", "waiting", "expanding", "reading", "matching", "verifying"]),
 });
 
+/** 「查同 HR 多职位」四站统一的动作清单：打开职位详情页 → 读取招聘者与沟通状态 → 归组并输出。 */
+const SAME_HR_PLATFORM_STEPS = Object.freeze(["opening", "reading", "grouping"]);
+export const SAME_HR_ACTIONS = Object.freeze({
+  boss: SAME_HR_PLATFORM_STEPS,
+  zhaopin: SAME_HR_PLATFORM_STEPS,
+  liepin: SAME_HR_PLATFORM_STEPS,
+  "51job": SAME_HR_PLATFORM_STEPS,
+});
+
 // 旧导出名保留（弹窗/单测引用）：探测动作表就是自动跟进用的那张
 export const AUTO_PROBE_ACTIONS = SCAN_ACTIONS_PROBE;
 export const AUTO_PROBE_ORDER = SCAN_PROGRESS_ORDER;
@@ -542,7 +658,8 @@ export const CHECK_PROGRESS_PLATFORMS = SCAN_PROGRESS_ORDER;
 
 function buildActionProgress(actionTable, platforms, opts) {
   const requested = new Set((Array.isArray(platforms) ? platforms : []).map((p) => String(p || "").toLowerCase()));
-  const order = SCAN_PROGRESS_ORDER.filter((p) => requested.has(p));
+  const baseOrder = Array.isArray(opts && opts.order) ? opts.order : SCAN_PROGRESS_ORDER;
+  const order = baseOrder.filter((p) => requested.has(p));
   const steps = {};
   for (const platform of order) steps[platform] = actionTable[platform].slice();
   const prepTotalRaw = Number(opts && opts.prepTotal);
@@ -591,6 +708,27 @@ export function initCheckProgress(payload) {
   return buildActionProgress(SCAN_ACTIONS_CHECK, platforms, { prep: false, rowTotals });
 }
 
+/**
+ * 「查同 HR 多职位」的进度初始化：四站各 3 步（打开职位详情页 → 读取招聘者与沟通状态 → 归组并输出）。
+ * 行数按发给扩展的 payload 统计（platform + num）。
+ */
+export function initSameHrProgress(payload) {
+  const rows = Array.isArray(payload) ? payload.filter(Boolean) : [];
+  const platforms = [];
+  const rowTotals = {};
+  for (const r of rows) {
+    const platform = String(r.platform || "").toLowerCase();
+    if (!SAME_HR_PLATFORM_ORDER.includes(platform)) continue;
+    if (!platforms.includes(platform)) platforms.push(platform);
+    rowTotals[platform] = (rowTotals[platform] || 0) + 1;
+  }
+  return buildActionProgress(SAME_HR_ACTIONS, platforms, {
+    prep: false,
+    rowTotals,
+    order: SAME_HR_PLATFORM_ORDER,
+  });
+}
+
 /** 准备话术进展：已取到话术的行数。 */
 export function setAutoProbePrep(state, done) {
   if (!state) return state;
@@ -620,9 +758,12 @@ export function applyAutoProbeProgress(state, evt) {
   const sessionsTotal = Number(evt.sessionsTotal);
   if (Number.isFinite(sessionsDone) && sessionsDone >= 0) extra.sessionsDone = Math.floor(sessionsDone);
   if (Number.isFinite(sessionsTotal) && sessionsTotal >= 0) extra.sessionsTotal = Math.floor(sessionsTotal);
-  // verifying（逐行核对职位状态）用 done = 该站已核对行数
+  // verifying（逐行核对职位状态）用 done = 该站已核对行数；「查同 HR 多职位」的 reading 也带 done + rowTotal
   const doneRaw = Number(evt.done);
   if (Number.isFinite(doneRaw) && doneRaw >= 0) extra.done = Math.floor(doneRaw);
+  const rowTotalRaw = Number(evt.rowTotal);
+  if (Number.isFinite(rowTotalRaw) && rowTotalRaw > 0) extra.rowTotal = Math.floor(rowTotalRaw);
+  if (typeof evt.rowLabel === "string" && evt.rowLabel) extra.rowLabel = evt.rowLabel;
   if (typeof evt.detail === "string" && evt.detail) extra.detail = evt.detail;
   if (typeof evt.failedStep === "string" && evt.failedStep) extra.failedStep = evt.failedStep;
   if (typeof evt.reason === "string" && evt.reason) extra.reason = evt.reason;
@@ -722,6 +863,14 @@ export function summarizeAutoProbeProgress(state) {
             fraction = Math.max(0, Math.min(1, doneN / totalN));
           }
         }
+        if (!failedNow && rec.step === "reading" && typeof extra.rowTotal === "number") {
+          // 「查同 HR 多职位」逐条读职位详情页：按已读行数 / 该站总行数折算
+          const doneN = Number(extra.done);
+          const totalN = Number(extra.rowTotal);
+          if (Number.isFinite(doneN) && Number.isFinite(totalN) && totalN > 0) {
+            fraction = Math.max(0, Math.min(1, doneN / totalN));
+          }
+        }
         out.status = failedNow ? "failed" : "active";
         out.step = rec.step;
         out.extra = withRowTotal(rec.step, extra, platform);
@@ -752,5 +901,15 @@ export function summarizeAutoProbeProgress(state) {
 
 /** 批量检查聊天记录的进度聚合（与 summarizeAutoProbeProgress 同一套结构，不含准备话术动作）。 */
 export function summarizeCheckProgress(state) {
+  return summarizeAutoProbeProgress(state);
+}
+
+/** 「查同 HR 多职位」并入进度事件（结构同聊天检查，四站统一打开 → 读取 → 归组）。 */
+export function applySameHrProgress(state, evt) {
+  return applyAutoProbeProgress(state, evt);
+}
+
+/** 「查同 HR 多职位」的进度聚合（与 summarizeAutoProbeProgress 同一套结构）。 */
+export function summarizeSameHrProgress(state) {
   return summarizeAutoProbeProgress(state);
 }

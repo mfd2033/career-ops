@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Ban, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, ScanSearch, Search, Trash2, Zap } from "lucide-react";
+import { ArrowLeft, Ban, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, ScanSearch, Search, Trash2, Users, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { fieldCls } from "@/components/ui/field-styles";
 import { CompanyLogo } from "@/components/company-logo";
 import { AutoFollowupDialog } from "@/components/followups/auto-followup-dialog";
 import { BatchAutoDialog } from "@/components/followups/batch-auto-dialog";
 import { BatchCheckDialog } from "@/components/followups/batch-check-dialog";
+import { BatchSameHrDialog } from "@/components/followups/batch-same-hr-dialog";
 import { ChatJumpButton } from "@/components/followups/chat-jump-button";
 import { LogDialog } from "@/components/followups/log-dialog";
 import { NextDateDialog } from "@/components/followups/next-date-dialog";
@@ -27,6 +28,7 @@ import {
   resolvePlatformFilter,
 } from "@/lib/followup-platform.mjs";
 import { matchesReportNo } from "@/lib/report-no-search.mjs";
+import { SAME_HR_PLATFORM_ORDER } from "@/lib/followup-batch.mjs";
 import { statusI18nKey } from "@/lib/followups";
 import { describeStatusWriteError, offlineStatusWriteError } from "@/lib/status-write-error.mjs";
 import {
@@ -153,6 +155,8 @@ export function FollowupsView() {
   // 批量操作：勾选当前筛选列表里的职位 → 批量检查聊天记录 / 批量自动跟进
   const [selectedNums, setSelectedNums] = useState<Set<number>>(new Set());
   const [checkScope, setCheckScope] = useState<{ mode: "selected" | "all"; entries: CadenceEntry[] } | null>(null);
+  // 「查同 HR 多职位」独立弹窗（四站含前程无忧）：已选行优先，否则查当前列表全部
+  const [sameHrScope, setSameHrScope] = useState<{ mode: "selected" | "all"; entries: CadenceEntry[] } | null>(null);
   const [autoEntries, setAutoEntries] = useState<CadenceEntry[] | null>(null);
   const [batchToast, setBatchToast] = useState<string | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
@@ -347,6 +351,23 @@ export function FollowupsView() {
       return;
     }
     setCheckScope({ mode: selectedEntries.length ? "selected" : "all", entries: entriesForCheck });
+  };
+  // 「查同 HR 多职位」四站全纳入（含前程无忧）：入口按钮按已选或当前筛选列表全部
+  const sameHrFiltered = useMemo(
+    () => filtered.filter((e) => SAME_HR_PLATFORM_ORDER.includes(platformKeyFor(e.postingUrl ?? null))),
+    [filtered],
+  );
+  const selectedSameHr = useMemo(
+    () => selectedEntries.filter((e) => SAME_HR_PLATFORM_ORDER.includes(platformKeyFor(e.postingUrl ?? null))),
+    [selectedEntries],
+  );
+  const openBatchSameHr = () => {
+    const entriesForCheck = selectedSameHr.length ? selectedSameHr : sameHrFiltered;
+    if (!entriesForCheck.length) {
+      setBatchToast(t("followups.batch.sameHr.groupsEmpty"));
+      return;
+    }
+    setSameHrScope({ mode: selectedSameHr.length ? "selected" : "all", entries: entriesForCheck });
   };
   const openBatchAuto = () => {
     if (!selectedEntries.length) return;
@@ -607,6 +628,17 @@ export function FollowupsView() {
             </button>
             <button
               type="button"
+              onClick={openBatchSameHr}
+              disabled={sameHrFiltered.length === 0}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-brand bg-surface px-2.5 py-1.5 text-xs font-medium text-brand-text transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Users className="size-3.5" aria-hidden />
+              {selectedSameHr.length
+                ? t("followups.batch.sameHr.buttonSelected", { n: selectedSameHr.length })
+                : t("followups.batch.sameHr.buttonAll", { n: sameHrFiltered.length })}
+            </button>
+            <button
+              type="button"
               onClick={openBatchAuto}
               disabled={selectedEntries.length === 0}
               title={selectedEntries.length ? undefined : t("followups.batch.autoDisabledTitle")}
@@ -728,6 +760,14 @@ export function FollowupsView() {
         <BatchCheckDialog
           scope={{ mode: checkScope.mode, rows: checkScope.entries }}
           onClose={() => setCheckScope(null)}
+          onChanged={refetch}
+          onToast={(message) => setBatchToast(message)}
+        />
+      )}
+      {sameHrScope && (
+        <BatchSameHrDialog
+          scope={{ mode: sameHrScope.mode, rows: sameHrScope.entries }}
+          onClose={() => setSameHrScope(null)}
           onChanged={refetch}
           onToast={(message) => setBatchToast(message)}
         />
