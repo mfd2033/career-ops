@@ -12,11 +12,13 @@ import {
   buildBackfillNotes,
   buildBatchPlan,
   buildSameHrDiscardNote,
+  buildSameHrDiscardPlan,
   classifyChatCheck,
   DEFAULT_SEND_SECONDS,
   estimateBatchRemainingSeconds,
   formatEtaClock,
   groupByHr,
+  groupSameHrCheckRows,
   initAutoProbeProgress,
   initCheckProgress,
   isAlreadyRepliedStatus,
@@ -34,6 +36,7 @@ import {
   keepStillTracked,
   normalizeBatchConfig,
   platformErrorTextKey,
+  sameHrKeptNum,
   setAutoProbePrep,
   splitIntoBatches,
   summarizeAutoProbeProgress,
@@ -504,8 +507,8 @@ test("已放弃 / 跳过的行不再出现在检查结果里：弹窗按最新�
   // 弹窗开着期间别处改了状态（如改成跳过）：订阅数据变更事件重取名单，行随名单消失
   assert.match(dlg, /window\.addEventListener\("co-data-changed", onDataChanged\)/);
   assert.match(dlg, /window\.removeEventListener\("co-data-changed", onDataChanged\)/);
-  // 补录 / 改为已回复 / 改为已拒绝 / 标记已回复四个写入口都先重取最新名单，只动仍在跟进列表里的行
-  assert.equal((dlg.match(/const live = await loadLiveNums\(\);/g) || []).length, 4, "四个写回入口都要先核对最新名单");
+  // 补录 / 改为已回复 / 改为已拒绝 / 标记已回复 / 同 HR 放弃五个写入口都先重取最新名单，只动仍在跟进列表里的行
+  assert.equal((dlg.match(/const live = await loadLiveNums\(\);/g) || []).length, 5, "五个写回入口都要先核对最新名单");
   assert.match(dlg, /const targets = live \? picked\.filter\(\(x\) => live\.has\(x\.entry\.num\)\) : picked;/);
   assert.match(dlg, /if \(live && \(!live\.has\(num\) \|\| isAlreadyRepliedStatus\(live\.get\(num\)\)\)\) return;/);
   // 跟进页也订阅全局数据变更事件并重取，别处改了状态列表跟着更新
@@ -1184,4 +1187,120 @@ test("批量自动跟进：职位名称可点击跳转职位页（跳过/待发�
   assert.match(dlg, /href=\{row\.url\}/);
   assert.match(dlg, /target="_blank"/);
   assert.ok((dlg.match(/<JobTitleLink row=/g) || []).length >= 5, "各处行列表的职位名都要可点");
+});
+
+test("同一 HR 多职位（检查结果）：按 hrKey 归组只留 ≥2 个职位的组，已处理 / 已失效的剔除", () => {
+  const rows = [
+    { num: 2103, company: "科锐国际", platform: "boss", hrKey: "boss:hr:科锐国际:李女士", hrName: "李女士", hasChat: true },
+    { num: 2105, company: "科锐国际", platform: "boss", hrKey: "boss:hr:科锐国际:李女士", hrName: "李女士", hasChat: false },
+    { num: 1988, company: "曙光", platform: "boss", hrKey: "boss:hr:曙光:张先生", hrName: "张先生", hasChat: true },
+    { num: 1989, company: "曙光", platform: "boss", hrKey: "boss:hr:曙光:张先生", hrName: "张先生", hasChat: false },
+    { num: 1979, company: "牧原", platform: "zhaopin", hrKey: "zhaopin:wang", hrName: "王女士" },
+    { num: 2000, company: "没身份", platform: "boss", hrKey: "" },
+  ];
+  const groups = groupSameHrCheckRows(rows);
+  assert.deepEqual(
+    groups.map((g) => [g.key, g.rows.map((r) => r.num)]),
+    [
+      ["boss:hr:科锐国际:李女士", [2103, 2105]],
+      ["boss:hr:曙光:张先生", [1988, 1989]],
+    ],
+  );
+  // 已处理 / 已失效的行剔除：一组只剩一条就不成组
+  assert.deepEqual(
+    groupSameHrCheckRows(rows, { exclude: new Set([2105]) }).map((g) => g.key),
+    ["boss:hr:曙光:张先生"],
+  );
+  assert.deepEqual(groupSameHrCheckRows([], {}), []);
+  assert.deepEqual(groupSameHrCheckRows(null), []);
+});
+
+test("同一 HR 保留哪个：用户选过的优先，否则默认保留有聊天会话的那条，再退第一条", () => {
+  const group = {
+    key: "boss:hr:科锐国际:李女士",
+    rows: [
+      { num: 2105, hasChat: false },
+      { num: 2103, hasChat: true },
+    ],
+  };
+  assert.equal(sameHrKeptNum(group, {}), 2103);
+  assert.equal(sameHrKeptNum(group, { [group.key]: 2105 }), 2105);
+  assert.equal(sameHrKeptNum(group, { [group.key]: 9999 }), 2103);
+  assert.equal(sameHrKeptNum({ key: "k", rows: [{ num: 1 }, { num: 2 }] }, {}), 1);
+  assert.equal(sameHrKeptNum({ key: "k", rows: [] }, {}), null);
+  assert.equal(sameHrKeptNum(null, {}), null);
+});
+
+test("同一 HR 放弃计划：每组保留 1 条，其余进 discards 并带保留行号", () => {
+  const groups = [
+    { key: "boss:hr:A:李女士", rows: [{ num: 1, hasChat: true }, { num: 2 }, { num: 3 }] },
+    { key: "boss:hr:B:张先生", rows: [{ num: 4 }, { num: 5, hasChat: true }] },
+  ];
+  const plan = buildSameHrDiscardPlan(groups, { "boss:hr:A:李女士": 3 });
+  assert.deepEqual(plan.keepNums, [3, 5]);
+  assert.deepEqual(
+    plan.discards.map((d) => [d.row.num, d.keepNum]),
+    [
+      [1, 3],
+      [2, 3],
+      [4, 5],
+    ],
+  );
+  assert.deepEqual(buildSameHrDiscardPlan([], {}), { keepNums: [], discards: [] });
+});
+
+test("检查结果接线：同一 HR 多职位归组、选保留职位、其余写 Discarded（带保留备注）", () => {
+  const dlg = webSrc("components/followups/batch-check-dialog.tsx");
+  // 发给扩展的行带公司（扩展按「公司 + 招聘者姓名」认同一 BOSS HR）
+  assert.match(dlg, /company: r\.entry\.company/);
+  // 收扩展补回的 hrByNum，按 hrKey 归组（已失效 / 已处理剔除）
+  assert.match(dlg, /res\.hrByNum/);
+  assert.match(dlg, /setHrByNum\(hrMap\)/);
+  assert.match(dlg, /groupSameHrCheckRows\(rows\)/);
+  assert.match(dlg, /buildSameHrDiscardPlan\(sameHrGroups, keepByHr\)/);
+  assert.match(dlg, /sameHrKeptNum\(g, keepByHr\)/);
+  // 确认：写 /api/status → Discarded + 同 HR 备注，先核对最新名单
+  const fnAt = dlg.indexOf("const applySameHrKeep = async () => {");
+  assert.ok(fnAt > 0, "缺 applySameHrKeep");
+  const fnEnd = dlg.indexOf("const openIssues", fnAt);
+  const fnBody = dlg.slice(fnAt, fnEnd);
+  assert.match(fnBody, /const live = await loadLiveNums\(\);/);
+  assert.match(fnBody, /status: "Discarded",\s*note: buildSameHrDiscardNote\(item\.keepNum\)/);
+  assert.match(fnBody, /onToast\(/);
+  assert.match(fnBody, /setActiveTab\(next\)/);
+  // 新页签排在第一位、有分组默认落到该页签
+  assert.match(
+    dlg,
+    /sameHrGroups\.length > 0 &&\s*tabBtn\("samehr", t\("followups\.batch\.check\.tab\.samehr"\), sameHrGroups\.length\)/,
+  );
+  assert.match(dlg, /sameHrGroups\.length\s*\? "samehr"/);
+  // 扩展：聊天检查响应带 hrByNum；BOSS 补招聘者姓名走职位详情接口
+  const bg = repoFile("extension/background.js");
+  const checkAt = bg.indexOf('case "followup-chat-check":');
+  const checkBody = bg.slice(checkAt, bg.indexOf('case "followup-hr-probe":', checkAt));
+  assert.match(checkBody, /bossHrKey/);
+  assert.match(checkBody, /fetchBossDetailHr\(/);
+  assert.match(checkBody, /sendResponse\(\{ \.\.\.out, offline, hrByNum \}\)/);
+  assert.match(checkBody, /boss:hr:\$\{hrText\(company\)\}:\$\{name\}/);
+  // 文案键 en/zh 成对
+  const cluster = readFileSync(join(here, "../../src/lib/i18n/clusters/followups.ts"), "utf8");
+  const zhAt = cluster.indexOf("export const zh: Dict = {");
+  assert.ok(zhAt > 0, "找不到 zh 块");
+  for (const key of [
+    "tab.samehr",
+    "sameHrBadge",
+    "sameHrHint",
+    "sameHrPill",
+    "sameHrMeta",
+    "sameHrRowMeta",
+    "sameHrKeepHint",
+    "sameHrOtherHint",
+    "sameHrOpenJob",
+    "sameHrConfirm",
+    "sameHrAppliedToast",
+    "sameHrDone",
+  ]) {
+    assert.ok(cluster.slice(0, zhAt).includes(`"followups.batch.check.${key}"`), `en 缺 ${key}`);
+    assert.ok(cluster.slice(zhAt).includes(`"followups.batch.check.${key}"`), `zh 缺 ${key}`);
+  }
 });

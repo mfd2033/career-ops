@@ -131,6 +131,64 @@ export function groupByHr(rows) {
 }
 
 /**
+ * 检查结果里的「同一 HR 多职位」：按扩展补的招聘者身份（hrKey）归组，只返回
+ * 同一 HR 名下还有 ≥2 个职位的组。没有 hrKey 的行不参与（不按名字 / 公司猜同一人）；
+ * opts.exclude 里的行号（已处理 / 已失效）不参与归组。
+ *
+ * @param rows [{ num, company, platform, hrKey, hrName, hasChat? }]
+ * @param opts.exclude Set<number> | number[]
+ * @returns {{ key, hrName, company, platform, rows: object[] }[]}
+ */
+export function groupSameHrCheckRows(rows, opts = {}) {
+  const list = Array.isArray(rows) ? rows.filter((r) => r && typeof r === "object") : [];
+  const exclude = new Set();
+  const src = opts && opts.exclude;
+  if (src && typeof src[Symbol.iterator] === "function") for (const n of src) exclude.add(Number(n));
+  return groupByHr(list.filter((r) => !exclude.has(Number(r.num)))).groups;
+}
+
+/**
+ * 同一 HR 分组里当前实际保留的职位：用户点选过且该职位还在组里就用它；
+ * 否则默认保留有聊天会话的那条（聊天会话只挂在其中一个职位上），没有就取组内第一条。
+ *
+ * @param group {{ key: string, rows: { num: number, hasChat?: boolean }[] }}
+ * @param keepByHr {Record<string, number>}
+ * @returns {number|null}
+ */
+export function sameHrKeptNum(group, keepByHr) {
+  const rows = group && Array.isArray(group.rows) ? group.rows.filter((r) => r && typeof r === "object") : [];
+  if (!rows.length) return null;
+  const picked = keepByHr && typeof keepByHr === "object" ? keepByHr[group.key] : undefined;
+  if (rows.some((r) => r.num === picked)) return picked;
+  const chat = rows.find((r) => r.hasChat === true);
+  return (chat || rows[0]).num;
+}
+
+/**
+ * 同一 HR 分组确认时的写回计划：每组保留 1 条，其余全部标已放弃（写回时备注带保留行号）。
+ *
+ * @template T
+ * @param groups {{ key: string, rows: T[] }[]}
+ * @param keepByHr {Record<string, number>}
+ * @returns {{ keepNums: number[], discards: { row: T, keepNum: number }[] }}
+ */
+export function buildSameHrDiscardPlan(groups, keepByHr) {
+  const keepNums = [];
+  const discards = [];
+  for (const group of Array.isArray(groups) ? groups : []) {
+    const rows = group && Array.isArray(group.rows) ? group.rows.filter((r) => r && typeof r === "object") : [];
+    if (rows.length < 2) continue;
+    const keepNum = sameHrKeptNum(group, keepByHr);
+    if (keepNum == null) continue;
+    keepNums.push(keepNum);
+    for (const row of rows) {
+      if (row.num !== keepNum) discards.push({ row, keepNum });
+    }
+  }
+  return { keepNums, discards };
+}
+
+/**
  * 批量自动跟进的预演派生（纯函数，UI 改单选 / 取消「其余标已放弃」都重算它）。
  *
  * @param rows 选中且可自动发送的 tracker 行（需含 num / company / hrKey?）

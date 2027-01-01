@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Loader2, X } from "lucide-react";
+import { Check, ExternalLink, Loader2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ChatJumpButton } from "@/components/followups/chat-jump-button";
 import { PlatformTag } from "@/components/followups/platform-tag";
@@ -11,9 +11,12 @@ import { platformKeyFor } from "@/lib/followup-platform.mjs";
 import {
   applyCheckProgress,
   buildBackfillNotes,
+  buildSameHrDiscardNote,
+  buildSameHrDiscardPlan,
   CHAT_OFFLINE_STATUS_NOTE,
   CHAT_REPLIED_STATUS_NOTE,
   classifyChatCheck,
+  groupSameHrCheckRows,
   HR_REJECTED_STATUS,
   HR_REJECTED_STATUS_NOTE,
   initCheckProgress,
@@ -21,6 +24,7 @@ import {
   jobIdFromPostingUrl,
   keepStillTracked,
   platformErrorTextKey,
+  sameHrKeptNum,
   summarizeCheckProgress,
 } from "@/lib/followup-batch.mjs";
 import {
@@ -79,6 +83,11 @@ type IssueItem = {
   text: string;
 };
 
+type ResultTab = "samehr" | "unrecorded" | "replied" | "rejected" | "expired" | "none" | "issues";
+
+type SameHrRow = CadenceEntry & { platform: string; hrKey: string; hrName: string; hasChat: boolean };
+type SameHrGroup = { key: string; hrName: string; company: string; platform: string; rows: SameHrRow[] };
+
 function latestFollowupDate(entry: CadenceEntry): string | null {
   const dates = (entry.followups ?? []).map((f) => f.date).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
   if (!dates.length) return null;
@@ -103,9 +112,11 @@ export function BatchCheckDialog({
   // 扩展按职位详情页判出的下线行：{ [num]: true }（只记确认为已下线的）
   const [offline, setOffline] = useState<Record<number, boolean>>({});
   const [extFailed, setExtFailed] = useState(false);
-  const [activeTab, setActiveTab] = useState<"unrecorded" | "replied" | "rejected" | "expired" | "none" | "issues">(
-    "unrecorded",
-  );
+  // 扩展按招聘者身份归好的每行 hrKey（同 HR 多职位归组用）：{ [num]: { hrKey, hrName } }
+  const [hrByNum, setHrByNum] = useState<Record<number, { hrKey: string; hrName: string }>>({});
+  const [activeTab, setActiveTab] = useState<ResultTab>("unrecorded");
+  // 同一 HR 多职位：用户点选保留的职位 { [hrKey]: 行号 }；没点选的组按默认保留（有聊天会话的那条）
+  const [keepByHr, setKeepByHr] = useState<Record<string, number>>({});
   const [selUnrec, setSelUnrec] = useState<Set<number>>(new Set());
   const [selReplied, setSelReplied] = useState<Set<number>>(new Set());
   const [selRejected, setSelRejected] = useState<Set<number>>(new Set());
@@ -192,6 +203,7 @@ export function BatchCheckDialog({
           platform: r.platform,
           jobId: r.jobId,
           url: r.entry.postingUrl ?? "",
+          company: r.entry.company,
         })),
     [checkable],
   );
@@ -231,6 +243,17 @@ export function BatchCheckDialog({
           if (v === true) offMap[Number(k)] = true;
         }
         setOffline(offMap);
+        // 每行招聘者身份（同 HR 多职位归组用）：{ [num]: { hrKey, hrName } }，缺失的忽略
+        const rawHr = res.hrByNum && typeof res.hrByNum === "object" ? (res.hrByNum as Record<string, unknown>) : {};
+        const hrMap: Record<number, { hrKey: string; hrName: string }> = {};
+        for (const [k, v] of Object.entries(rawHr)) {
+          const num = Number(k);
+          const rec = v && typeof v === "object" ? (v as { hrKey?: unknown; hrName?: unknown }) : null;
+          const hrKey = rec && typeof rec.hrKey === "string" ? rec.hrKey : "";
+          if (!Number.isInteger(num) || !hrKey) continue;
+          hrMap[num] = { hrKey, hrName: rec && typeof rec.hrName === "string" ? rec.hrName : "" };
+        }
+        setHrByNum(hrMap);
       } else {
         // 扩展未装 / 未重载 / 超时：整批按「检查失败」呈现，绝不伪装成「没有沟通」
         setExtFailed(true);
@@ -332,6 +355,38 @@ export function BatchCheckDialog({
     return { unrec, replied, rejected, expired, none, issues };
   }, [classified, checkRows, platformErrors, handled]);
 
+  // 同一 HR 多职位：扩展按聊天会话 / 职位详情补回每行招聘者身份（hrKey），同一 hrKey 下
+  // 还有 ≥2 个仍在跟进的职位时成组（已失效 / 已处理的剔除），让用户选保留哪个、其余标已放弃。
+  const sameHrGroups = useMemo<SameHrGroup[]>(() => {
+    const sessKeys = new Set<string>();
+    for (const s of sessions) {
+      const p = String(s.platform || "").toLowerCase();
+      const j = String(s.jobId || "").toLowerCase();
+      if (p && j) sessKeys.add(`${p}:${j}`);
+    }
+    const rows = checkRows
+      .filter((r) => !offlineNums.has(r.entry.num) && !handled.has(r.entry.num))
+      .map((r) => {
+        const hr = hrByNum[r.entry.num];
+        if (!hr || !hr.hrKey) return null;
+        return {
+          ...r.entry,
+          platform: r.platform,
+          hrKey: hr.hrKey,
+          hrName: hr.hrName,
+          hasChat: sessKeys.has(`${r.platform}:${String(r.jobId || "").toLowerCase()}`),
+        } as SameHrRow;
+      })
+      .filter((r): r is SameHrRow => r !== null);
+    return groupSameHrCheckRows(rows) as SameHrGroup[];
+  }, [checkRows, sessions, hrByNum, offlineNums, handled]);
+
+  // 确认保留时要放弃的条数（每组保留 1 条，其余全标已放弃；随单选实时变）
+  const sameHrDiscardN = useMemo(
+    () => buildSameHrDiscardPlan(sameHrGroups, keepByHr).discards.length,
+    [sameHrGroups, keepByHr],
+  );
+
   // 结果出来时默认全选（与原型一致：未记录 / 已回复 / 已拒绝 的发现默认都勾上）
   useEffect(() => {
     if (phase !== "results") return;
@@ -339,15 +394,17 @@ export function BatchCheckDialog({
     setSelReplied(new Set(buckets.replied.map((x) => x.entry.num)));
     setSelRejected(new Set(buckets.rejected.map((x) => x.entry.num)));
     setActiveTab(
-      buckets.unrec.length
-        ? "unrecorded"
-        : buckets.rejected.length
-          ? "rejected"
-          : buckets.replied.length
-            ? "replied"
-            : buckets.expired.length
-              ? "expired"
-              : "none",
+      sameHrGroups.length
+        ? "samehr"
+        : buckets.unrec.length
+          ? "unrecorded"
+          : buckets.rejected.length
+            ? "rejected"
+            : buckets.replied.length
+              ? "replied"
+              : buckets.expired.length
+                ? "expired"
+                : "none",
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
@@ -546,6 +603,71 @@ export function BatchCheckDialog({
     finishApplied("rejected", doneNums, failed);
   };
 
+  // 同一 HR 多职位：每组保留一条，其余标为「已放弃」（状态日志带保留编号，可回溯）。
+  const applySameHrKeep = async () => {
+    const plan = buildSameHrDiscardPlan(sameHrGroups, keepByHr);
+    if (!plan.discards.length || applying) return;
+    setApplying(true);
+    setApplyError(null);
+    // 写回前再对一次最新名单：弹窗开着期间在别处改了状态的行不再动
+    const live = await loadLiveNums();
+    const targets = live ? plan.discards.filter((x) => live.has(x.row.num)) : plan.discards;
+    const doneNums: number[] = [];
+    let failed = false;
+    for (const item of targets) {
+      try {
+        const res = await fetch("/api/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            n: String(item.row.num),
+            status: "Discarded",
+            note: buildSameHrDiscardNote(item.keepNum),
+          }),
+        });
+        if (res.ok) doneNums.push(item.row.num);
+        else failed = true;
+      } catch {
+        failed = true;
+      }
+    }
+    setApplying(false);
+    if (doneNums.length) {
+      const nextHandled = new Set(handled);
+      for (const n of doneNums) nextHandled.add(n);
+      setHandled(nextHandled);
+      onChanged();
+      onToast(
+        t("followups.batch.check.sameHrAppliedToast", {
+          n: doneNums.length,
+          kept: plan.keepNums.map((n) => `#${n}`).join(", "),
+        }),
+      );
+      // 组里还剩 ≥2 条（有写回失败的）就留在本页签继续处理；全处理完切到下一个待处理页签
+      const groupStillOpen = sameHrGroups.some((g) => g.rows.filter((r) => !nextHandled.has(r.num)).length >= 2);
+      if (!groupStillOpen) {
+        const remainingUnrec = buckets.unrec.filter((x) => !nextHandled.has(x.entry.num)).length;
+        const remainingRejected = buckets.rejected.filter((x) => !nextHandled.has(x.entry.num)).length;
+        const remainingReplied = buckets.replied.filter((x) => !nextHandled.has(x.entry.num)).length;
+        const remainingIssues = buckets.issues.filter(
+          (x) => !nextHandled.has(x.entry.num) && !isIssueMarked(issueMarks[x.entry.num], x.reasonKey),
+        ).length;
+        const next: ResultTab | null =
+          remainingUnrec > 0
+            ? "unrecorded"
+            : remainingRejected > 0
+              ? "rejected"
+              : remainingReplied > 0
+                ? "replied"
+                : remainingIssues > 0
+                  ? "issues"
+                  : null;
+        if (next) setActiveTab(next);
+      }
+    }
+    if (failed) setApplyError(t("followups.batch.check.applyError"));
+  };
+
   // 还没手动确认的「不支持 / 失败」行 + 本轮里已确认的汇总（含上次检查确认过的，不关窗，逐条划掉）
   const openIssues = useMemo(
     () => buckets.issues.filter((x) => !isIssueMarked(issueMarks[x.entry.num], x.reasonKey)),
@@ -663,7 +785,7 @@ export function BatchCheckDialog({
       ? t("followups.batch.check.scopeAll", { n: checkable.length })
       : t("followups.batch.check.scopeSelected", { n: scope.rows.length });
 
-  const tabBtn = (key: typeof activeTab, label: string, count: number) => (
+  const tabBtn = (key: ResultTab, label: string, count: number) => (
     <button
       key={key}
       type="button"
@@ -745,6 +867,9 @@ export function BatchCheckDialog({
             </div>
 
             <div className="mt-3 flex flex-wrap gap-1.5">
+              {sameHrGroups.length > 0 && (
+                <Badge tone="warn">{t("followups.batch.check.sameHrBadge", { n: sameHrGroups.length })}</Badge>
+              )}
               <span
                 className={cn(
                   "inline-block rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums",
@@ -774,6 +899,8 @@ export function BatchCheckDialog({
             {extFailed && <p className="mt-2 text-xs text-red-500">{t("followups.batch.check.extUnavailable")}</p>}
 
             <div className="mt-3 flex flex-wrap gap-1 border-b border-border">
+              {sameHrGroups.length > 0 &&
+                tabBtn("samehr", t("followups.batch.check.tab.samehr"), sameHrGroups.length)}
               {tabBtn("unrecorded", t("followups.batch.check.tab.unrecorded"), buckets.unrec.length)}
               {tabBtn("replied", t("followups.batch.check.tab.replied"), buckets.replied.length)}
               {tabBtn("rejected", t("followups.batch.check.tab.rejected"), buckets.rejected.length)}
@@ -784,6 +911,93 @@ export function BatchCheckDialog({
             </div>
 
             <div className="mt-3">
+              {activeTab === "samehr" &&
+                (sameHrGroups.length === 0 ? (
+                  <Empty>{t("followups.batch.check.sameHrDone")}</Empty>
+                ) : (
+                  <>
+                    <p className="text-[11px] leading-relaxed text-faint">{t("followups.batch.check.sameHrHint")}</p>
+                    <div className="mt-2 flex flex-col gap-2">
+                      {sameHrGroups.map((g) => {
+                        const keepNum = sameHrKeptNum(g, keepByHr);
+                        return (
+                          <div
+                            key={g.key}
+                            className="rounded-lg border border-border border-l-[3px] border-l-brand bg-surface/70 px-3 py-2.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5 text-sm">
+                              <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-text">
+                                {t("followups.batch.check.sameHrPill")}
+                              </span>
+                              <b>{g.hrName || "—"}</b>
+                              <span className="flex flex-wrap items-center gap-1 text-xs text-faint">
+                                · {g.company} {platformBadge(g.platform)} ·{" "}
+                                {t("followups.batch.check.sameHrMeta", { n: g.rows.length })}
+                              </span>
+                            </div>
+                            {g.rows.map((r) => {
+                              const on = r.num === keepNum;
+                              const url = r.postingUrl ?? "";
+                              return (
+                                <label
+                                  key={r.num}
+                                  className={cn(
+                                    "mt-1.5 flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm",
+                                    on
+                                      ? "border-brand bg-brand-soft"
+                                      : "border-border bg-surface hover:bg-surface-hover",
+                                  )}
+                                >
+                                  <input
+                                    type="radio"
+                                    name={`samehr-keep-${g.key}`}
+                                    checked={on}
+                                    onChange={() => setKeepByHr((prev) => ({ ...prev, [g.key]: r.num }))}
+                                    className="size-3.5 accent-brand"
+                                  />
+                                  <span className="min-w-0">
+                                    {url ? (
+                                      <a
+                                        href={url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        title={t("followups.batch.check.sameHrOpenJob")}
+                                        className="inline-flex items-center gap-0.5 font-semibold text-brand-text underline decoration-dotted underline-offset-2 hover:decoration-solid"
+                                      >
+                                        {r.role}
+                                        <ExternalLink className="size-3" aria-hidden />
+                                      </a>
+                                    ) : (
+                                      <span className="font-semibold">{r.role}</span>
+                                    )}{" "}
+                                    <span className="whitespace-nowrap text-xs text-faint tabular-nums">
+                                      {t("followups.batch.check.sameHrRowMeta", {
+                                        num: r.num,
+                                        score: r.score || "—",
+                                        days: r.daysSinceApplication,
+                                      })}
+                                    </span>
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "ml-auto whitespace-nowrap text-[11px]",
+                                      on ? "font-medium text-brand-text" : "text-faint",
+                                    )}
+                                  >
+                                    {on
+                                      ? t("followups.batch.check.sameHrKeepHint")
+                                      : t("followups.batch.check.sameHrOtherHint")}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                ))}
+
               {activeTab === "unrecorded" &&
                 (buckets.unrec.length === 0 ? (
                   <Empty>
@@ -1061,7 +1275,27 @@ export function BatchCheckDialog({
             {issueError && <p className="mt-2 text-xs text-red-500">{issueError}</p>}
 
             <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-              {activeTab === "unrecorded" ? (
+              {activeTab === "samehr" && sameHrGroups.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    disabled={applying}
+                    className="cursor-pointer rounded-md px-3 py-2 text-sm text-muted transition hover:text-foreground disabled:opacity-40"
+                  >
+                    {t("followups.batch.check.notNow")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void applySameHrKeep()}
+                    disabled={applying || sameHrDiscardN === 0}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-brand px-3 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 disabled:pointer-events-none disabled:opacity-45"
+                  >
+                    {applying ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+                    {t("followups.batch.check.sameHrConfirm", { n: sameHrDiscardN })}
+                  </button>
+                </>
+              ) : activeTab === "unrecorded" ? (
                 <>
                   <button
                     type="button"

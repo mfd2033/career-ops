@@ -2084,6 +2084,9 @@ const PROBE_LIEPIN_BUDGET_MS = 90000;
 // 在消息列表里对不上号。这类行改成去职位详情接口补招聘者姓名，按「公司 + 招聘者姓名」认同一 HR，
 // 免得同公司不同 HR 被误当成同一人只发一条。详情接口一次一个 securityId（取自 tracker 里的职位链接）。
 const BOSS_DETAIL_CONCURRENCY = 4;
+// 检查聊天记录时补 BOSS 招聘者姓名（同一 HR 多职位归组用）的时间预算：超时就不补了，
+// 没补到的行只是不参与同 HR 归组，不能把整次检查拖过网页端的 300 秒等待。
+const CHECK_BOSS_HR_BUDGET_MS = 60000;
 function securityIdFromZhipinUrl(url) {
   try {
     const u = new URL(String(url || ""));
@@ -3134,7 +3137,112 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             );
             if (hit) offline[r.num] = true;
           }
-          sendResponse({ ...out, offline });
+          // 同一 HR 多职位：给每个检查行算出招聘者身份 hrKey（与 followup-hr-probe 同一口径），
+          // 交给 web 按 hrKey 归组、由用户决定保留哪个职位。有聊天会话的行直接用会话里的招聘者；
+          // BOSS 的会话只挂一个职位编号，同 HR 名下其它职位对不上会话，去职位详情接口补招聘者姓名
+          // （只补「同公司有 2 条以上 BOSS 行」的，单条凑不成组，省掉无谓请求）。
+          const hrByNum = {};
+          try {
+            const hrText = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+            const bossHrKey = (company, hrName, fallback) => {
+              const name = hrText(hrName);
+              if (name) return `boss:hr:${hrText(company)}:${name}`;
+              return fallback || "";
+            };
+            const sessionsOfRow = (r) => {
+              const platform = String(r.platform || "").toLowerCase();
+              const jobId = String(r.jobId || "").toLowerCase();
+              return out.sessions
+                .filter(
+                  (s) =>
+                    s &&
+                    String(s.platform || "").toLowerCase() === platform &&
+                    String(s.jobId || "").toLowerCase() === jobId,
+                )
+                .sort((a, b) => String(b.lastDate || "").localeCompare(String(a.lastDate || "")));
+            };
+            // BOSS 同一招聘者编号在别的会话里带过姓名时借过来用，免得因一条会话缺姓名对不上
+            const bossNameByHrId = new Map();
+            for (const s of out.sessions) {
+              if (!s || String(s.platform || "").toLowerCase() !== "boss" || !s.hrId || !s.hrName) continue;
+              const id = String(s.hrId);
+              if (!bossNameByHrId.has(id)) bossNameByHrId.set(id, s.hrName);
+            }
+            const bossCompanyCount = new Map();
+            for (const r of rows) {
+              if (!r || typeof r.num !== "number") continue;
+              if (String(r.platform || "").toLowerCase() !== "boss") continue;
+              const c = hrText(r.company || "");
+              if (c) bossCompanyCount.set(c, (bossCompanyCount.get(c) || 0) + 1);
+            }
+            const needDetail = [];
+            for (const r of rows) {
+              if (!r || typeof r.num !== "number") continue;
+              const platform = String(r.platform || "").toLowerCase();
+              const hits = sessionsOfRow(r);
+              const s = hits.find((x) => x.hrName || x.hrId || x.hrKey) || null;
+              const company = hrText(r.company || (s && s.company) || "");
+              const hrName = hrText(
+                (s && s.hrName) || (platform === "boss" && s && s.hrId ? bossNameByHrId.get(String(s.hrId)) : ""),
+              );
+              let hrKey = "";
+              if (platform === "boss") {
+                hrKey = bossHrKey(company, hrName, (s && s.hrKey) || "");
+                if (!hrKey && company && (bossCompanyCount.get(company) || 0) >= 2 && securityIdFromZhipinUrl(r.url)) {
+                  needDetail.push({ row: r, company });
+                }
+              } else {
+                hrKey =
+                  (s && s.hrKey) ||
+                  (s && s.hrId ? `${platform}:${s.hrId}` : hrName ? `${platform}:name:${company}:${hrName}` : "");
+              }
+              if (hrKey) hrByNum[r.num] = { hrKey, hrName };
+            }
+            if (needDetail.length) {
+              const createdTabs = [];
+              try {
+                const tabId = await findOrOpenScanTab("boss", createdTabs);
+                const queue = needDetail.slice();
+                const details = new Map();
+                const hrDeadline = Date.now() + CHECK_BOSS_HR_BUDGET_MS;
+                const worker = async () => {
+                  while (queue.length) {
+                    if (Date.now() > hrDeadline) break;
+                    const item = queue.shift();
+                    const sid = securityIdFromZhipinUrl(item.row.url);
+                    if (!sid) continue;
+                    const hit = await fetchBossDetailHr(tabId, sid);
+                    if (hit && hit.name) details.set(item.row.num, hit);
+                    await scanSleep(120);
+                  }
+                };
+                await Promise.all(
+                  Array.from({ length: Math.min(BOSS_DETAIL_CONCURRENCY, queue.length) }, () => worker()),
+                );
+                for (const item of needDetail) {
+                  const hit = details.get(item.row.num);
+                  if (!hit) continue;
+                  hrByNum[item.row.num] = {
+                    hrKey: bossHrKey(item.company, hit.name, hit.bossId ? `boss:${hit.bossId}` : ""),
+                    hrName: hit.name,
+                  };
+                }
+              } catch {
+                /* 补不到招聘者姓名就不参与同 HR 归组，不按名字猜 */
+              } finally {
+                for (const id of createdTabs) {
+                  try {
+                    await chrome.tabs.remove(id);
+                  } catch {
+                    /* 已关闭就算了 */
+                  }
+                }
+              }
+            }
+          } catch {
+            /* 身份补全失败不影响检查结果 */
+          }
+          sendResponse({ ...out, offline, hrByNum });
         } catch (err) {
           sendResponse({
             ok: false,
