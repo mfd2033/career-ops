@@ -4447,14 +4447,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             platforms: APPLIED_DATE_PLATFORMS.map((platform) => ({ platform, status: "pending", count: 0, detail: "", error: "" })),
             error: "",
           };
-          const emit = () => {
+          const emit = (platformsOverride) => {
             if (webTabId == null) return;
             try {
               chrome.tabs.sendMessage(webTabId, {
                 type: "one-click-eval-progress",
                 progress: {
                   phase: state.phase,
-                  platforms: state.platforms.map((p) => ({ ...p })),
+                  platforms: (platformsOverride || state.platforms).map((p) => ({ ...p })),
                   error: state.error || "",
                 },
               }).catch(() => {});
