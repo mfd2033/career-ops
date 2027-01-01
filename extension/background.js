@@ -3450,18 +3450,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           const port = await ensureLivePort();
           const base = `http://127.0.0.1:${port}`;
-          const [cfgRes, clisRes, accRes, caAccRes, qwAccRes] = await Promise.all([
+          const [cfgRes, clisRes, accRes, caAccRes, qwAccRes, lmAccRes] = await Promise.all([
             localFetch(`${base}/api/config`, { timeoutMs: 5000 }),
             localFetch(`${base}/api/clis`, { timeoutMs: 10000 }),
             localFetch(`${base}/api/codebuddy-accounts`, { timeoutMs: 5000 }),
             localFetch(`${base}/api/codearts-accounts`, { timeoutMs: 5000 }),
             localFetch(`${base}/api/qwenwork-accounts`, { timeoutMs: 5000 }),
+            localFetch(`${base}/api/loomy-accounts`, { timeoutMs: 5000 }),
           ]);
           const cfg = await cfgRes.json().catch(() => ({}));
           const clisData = await clisRes.json().catch(() => ({}));
           const accData = await accRes.json().catch(() => ({}));
           const caAccData = await caAccRes.json().catch(() => ({}));
           const qwAccData = await qwAccRes.json().catch(() => ({}));
+          const lmAccData = await lmAccRes.json().catch(() => ({}));
           if (!clisRes.ok) {
             sendResponse({ ok: false, error: `工具列表读取失败（HTTP ${clisRes.status}）` });
             break;
@@ -3487,6 +3489,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               codebuddy: cbAccount,
               codearts: engineAccountOf(caAccRes, caAccData, "env"),
               qwenwork: engineAccountOf(qwAccRes, qwAccData, "default"),
+              // Loomy 的账号来自密钥库里的 Loomy 密钥，使用中账号 id 由接口回传（空串 = 没有使用中的）。
+              loomy: engineAccountOf(lmAccRes, lmAccData, ""),
             },
             evalMemory: EVAL_MENU.cleanMemory(cfg && cfg.evalMemory),
             // 配置页拖拽设置的工具顺序：菜单按它排序，批量派发也按它轮流分配。

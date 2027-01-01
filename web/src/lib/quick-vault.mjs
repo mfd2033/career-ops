@@ -200,6 +200,34 @@ export function resolveLoomyAccount(vault) {
   return vault.keys.find((k) => k.provider === "loomy") || null;
 }
 
+/** 库里全部 Loomy 账号（保持库内顺序）。 */
+export function listLoomyAccounts(vault) {
+  return (Array.isArray(vault?.keys) ? vault.keys : []).filter((k) => k && k.provider === "loomy");
+}
+
+/** 按密钥 id 取 Loomy 账号；id 不在库里或不是 Loomy 密钥 → null。 */
+export function loomyAccountById(vault, id) {
+  const key = str(id);
+  if (!key) return null;
+  return (Array.isArray(vault?.keys) ? vault.keys : []).find((k) => k.id === key && k.provider === "loomy") || null;
+}
+
+/** 密钥库里有没有这个 Loomy 账号（派发路由校验 accountId 用）。 */
+export function hasLoomyAccount(id, root) {
+  return Boolean(loomyAccountById(readVault(root), id));
+}
+
+/**
+ * 本次派发实际使用的 Loomy 账号 id：显式 accountId 优先，否则沿用「使用中」的
+ * Loomy 账号（非 Loomy 使用中时回落到库里第一个 Loomy 账号）。其他引擎返回 ""。
+ */
+export function resolveLoomyAccountId(cliId, accountId, root) {
+  if (cliId !== "loomy") return "";
+  const explicit = str(accountId);
+  if (explicit) return explicit;
+  return resolveLoomyAccount(readVault(root))?.id || "";
+}
+
 /**
  * 把本机 Loomy 已登录账号并入密钥库（纯函数）：按 userId / session 去重，
  * 已有条目只更新 session（与身份），名字、模型、来源、使用中状态保持不变；

@@ -5,8 +5,9 @@
 // baseURL=Loomy 网关，apiKey=session），经 OPENCODE_CONFIG 环境变量交给
 // opencode 子进程。既不修改用户的 opencode 全局配置，也不把 session 放进 argv。
 //
-// 配置文件落在 gitignore 的 data/loomy/opencode.json（与 data/quick-eval.json
-// 同级的明文凭据落盘边界，不进 git）。
+// 配置文件落在 gitignore 的 data/loomy/ 下（多账号按账号 id 各写一份
+// opencode-<id>.json；不带账号 id 的旧调用沿用 opencode.json），与
+// data/quick-eval.json 同级的明文凭据落盘边界，不进 git。
 
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +18,7 @@ import {
   fetchLoomyModels,
   isValidLoomySession,
 } from "./loomy-local.mjs";
-import { readVault, resolveLoomyAccount } from "./quick-vault.mjs";
+import { loomyAccountById, readVault, resolveLoomyAccount } from "./quick-vault.mjs";
 
 export const LOOMY_PROVIDER_ID = "loomy";
 
@@ -71,8 +72,9 @@ export function buildLoomyOpencodeConfig({ session, baseUrl, model, models } = {
   };
 }
 
-export function loomyOpencodeConfigPath(root) {
-  return path.join(root, "data", "loomy", "opencode.json");
+export function loomyOpencodeConfigPath(root, accountId) {
+  const id = typeof accountId === "string" ? accountId.replace(/[^A-Za-z0-9_-]/g, "_") : "";
+  return path.join(root, "data", "loomy", id ? `opencode-${id}.json` : "opencode.json");
 }
 
 // 模型目录短缓存：同账号 60s 内不重复打网关（与 opencode-models 的 TTL 同族）。
@@ -103,9 +105,15 @@ export async function loadLoomyModelsForAccount(account, { force = false, fetchI
   return result;
 }
 
-/** 从密钥库解析供 Loomy 引擎使用的账号（使用中优先，否则第一个 Loomy 账号）。 */
-export function loomyAccountFromRoot(root) {
-  return resolveLoomyAccount(readVault(root));
+/**
+ * 从密钥库解析供 Loomy 引擎使用的账号：显式 accountId → 只认该 Loomy 密钥；
+ * 缺省 → 使用中优先，否则第一个 Loomy 账号。
+ */
+export function loomyAccountFromRoot(root, accountId) {
+  const vault = readVault(root);
+  const explicit = typeof accountId === "string" ? accountId.trim() : "";
+  if (explicit) return loomyAccountById(vault, explicit);
+  return resolveLoomyAccount(vault);
 }
 
 /** 模型目录：读密钥库 → 取账号 → 拉网关模型列表。无账号时 reason=noAccount。 */
@@ -130,7 +138,7 @@ export function writeLoomyOpencodeConfig(root, account, models) {
     model: account.model || LOOMY_DEFAULT_MODEL,
     models: models || (modelsCache && modelsCache.key.endsWith(`|${session}`) ? modelsCache.models : undefined),
   });
-  const file = loomyOpencodeConfigPath(root);
+  const file = loomyOpencodeConfigPath(root, typeof account?.id === "string" ? account.id : "");
   const text = JSON.stringify(cfg, null, 2);
   try {
     if (fs.readFileSync(file, "utf8") === text) return file;
@@ -150,12 +158,16 @@ let savedOpencodeConfig;
 let loomyConfigActive = false;
 
 /**
- * 为 Loomy 引擎准备 opencode 运行时：生成配置并把 OPENCODE_CONFIG 指向它。
- * 所有派发路由都在启动子进程前 resolveCli("loomy")，子进程继承 process.env.
+ * 为 Loomy 引擎准备 opencode 运行时：生成该账号的配置并把 OPENCODE_CONFIG 指向它。
+ * 所有派发路由都在启动子进程前 resolveCli("loomy", { accountId })，子进程继承 process.env；
+ * 多账号并发时以 loomyAccountEnv 按进程注入的路径为准，这里的 process.env 只是回落。
  */
-export function prepareLoomyRuntime(root) {
-  const account = loomyAccountFromRoot(root);
-  if (!account) return { ok: false, reason: "noAccount", configPath: null, account: null };
+export function prepareLoomyRuntime(root, { accountId } = {}) {
+  const explicit = typeof accountId === "string" ? accountId.trim() : "";
+  const account = loomyAccountFromRoot(root, explicit);
+  if (!account) {
+    return { ok: false, reason: explicit ? "unknownAccount" : "noAccount", configPath: null, account: null };
+  }
   const configPath = writeLoomyOpencodeConfig(root, account);
   if (configPath) {
     if (!loomyConfigActive) {
@@ -165,6 +177,19 @@ export function prepareLoomyRuntime(root) {
     process.env.OPENCODE_CONFIG = configPath;
   }
   return { ok: Boolean(configPath), configPath, account };
+}
+
+/**
+ * Loomy 引擎子进程的专属环境：OPENCODE_CONFIG 指向该账号自己的配置文件。
+ * 与 qwenworkAccountEnv 同一套语义——路由把返回值并入 spawn env，按本次账号逐进程
+ * 注入；多个 Loomy 账号并发派发时各自读自己的配置，不靠进程级 process.env 抢。
+ * 非 Loomy 引擎或账号解析不到时返回 {}。
+ */
+export function loomyAccountEnv(cliId, accountId, root) {
+  if (cliId !== "loomy") return {};
+  const account = loomyAccountFromRoot(root, typeof accountId === "string" ? accountId : "");
+  if (!account) return {};
+  return { OPENCODE_CONFIG: loomyOpencodeConfigPath(root, account.id) };
 }
 
 /** 还原 Loomy 注入前的 OPENCODE_CONFIG（其他引擎派发前调用）。 */

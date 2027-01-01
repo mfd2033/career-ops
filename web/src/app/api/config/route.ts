@@ -73,6 +73,7 @@ export async function POST(req: Request) {
         merged.codebuddyAccountId ||
         merged.codeartsAccountId ||
         merged.qwenworkAccountId ||
+        merged.loomyAccountId ||
         Object.keys(merged.models).length > 0
       ) {
         next.evalMemory = merged;

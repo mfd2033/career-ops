@@ -34,6 +34,8 @@ import { readRequestedEngines, engineForIndex } from "@/lib/batch-engines.mjs";
 import { codebuddyAccountEnv, hasCodebuddyAccount, resolveCodebuddyAccountId } from "@/lib/codebuddy-accounts.mjs";
 import { codeartsAccountEnv, hasCodeartsAccount, resolveCodeartsAccountId } from "@/lib/codearts-accounts.mjs";
 import { qwenworkAccountEnv, hasQwenworkAccount, resolveQwenworkAccountId } from "@/lib/qwenwork-accounts.mjs";
+import { hasLoomyAccount, resolveLoomyAccountId } from "@/lib/quick-vault.mjs";
+import { loomyAccountEnv } from "@/lib/loomy-runtime.mjs";
 import { withModelFlag, isFatalGenericStderr, classifyFatalStderr, fatalStopMessage, parseReservationOutput } from "@/lib/run-cli-support.mjs";
 import { resolveWorkerInvocation } from "@/lib/worker-invocation.mjs";
 import { isReservedReportFile } from "@/lib/report-files.mjs";
@@ -114,6 +116,12 @@ export async function POST(req: Request) {
     }
     if (pick.cliId === "qwenwork" && pick.accountId && !hasQwenworkAccount(pick.accountId, careerOpsRoot())) {
       return new Response(JSON.stringify({ error: `Unknown QwenWork account '${pick.accountId}'` }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (pick.cliId === "loomy" && pick.accountId && !hasLoomyAccount(pick.accountId, careerOpsRoot())) {
+      return new Response(JSON.stringify({ error: `Unknown Loomy account '${pick.accountId}'` }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
       });
@@ -362,6 +370,7 @@ export async function POST(req: Request) {
                 resolveCodebuddyAccountId(engine.cliId, engine.accountId, root) ||
                 resolveCodeartsAccountId(engine.cliId, engine.accountId, root) ||
                 resolveQwenworkAccountId(engine.cliId, engine.accountId, root) ||
+                resolveLoomyAccountId(engine.cliId, engine.accountId, root) ||
                 undefined,
             });
             poolHandles.add(poolHandle);
@@ -412,7 +421,7 @@ export async function POST(req: Request) {
                 return;
               }
               startedMs = Date.now();
-              const child = spawnHeadlessCli(binPath, args, { cwd: root, env: { ...process.env, ...codebuddyAccountEnv(engine.cliId, engine.accountId, root), ...codeartsAccountEnv(engine.cliId, engine.accountId, root), ...qwenworkAccountEnv(engine.cliId, engine.accountId, root) } });
+              const child = spawnHeadlessCli(binPath, args, { cwd: root, env: { ...process.env, ...codebuddyAccountEnv(engine.cliId, engine.accountId, root), ...codeartsAccountEnv(engine.cliId, engine.accountId, root), ...qwenworkAccountEnv(engine.cliId, engine.accountId, root), ...loomyAccountEnv(engine.cliId, engine.accountId, root) } });
               children.add(child);
               child.stdout?.setEncoding("utf-8");
               child.stderr?.setEncoding("utf-8");
@@ -556,7 +565,7 @@ export async function POST(req: Request) {
         for (const e of resolvedEngines) {
           const k = poolBucketKey({
             cliId: e.cliId,
-            accountId: resolveCodebuddyAccountId(e.cliId, e.accountId, root) || resolveCodeartsAccountId(e.cliId, e.accountId, root) || resolveQwenworkAccountId(e.cliId, e.accountId, root),
+            accountId: resolveCodebuddyAccountId(e.cliId, e.accountId, root) || resolveCodeartsAccountId(e.cliId, e.accountId, root) || resolveQwenworkAccountId(e.cliId, e.accountId, root) || resolveLoomyAccountId(e.cliId, e.accountId, root),
           });
           bucketCaps.set(k, poolBucketCap(k, perToolCap));
         }

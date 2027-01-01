@@ -22,6 +22,7 @@ export type EvalMemory = {
   codebuddyAccountId?: string;
   codeartsAccountId?: string;
   qwenworkAccountId?: string;
+  loomyAccountId?: string;
 };
 
 export type AppConfig = {
@@ -75,6 +76,7 @@ export function readAppConfig(): AppConfig {
       memory.codebuddyAccountId ||
       memory.codeartsAccountId ||
       memory.qwenworkAccountId ||
+      memory.loomyAccountId ||
       Object.keys(memory.models).length > 0
     ) {
       out.evalMemory = memory;

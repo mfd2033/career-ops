@@ -289,13 +289,17 @@ function renderMenu() {
         const who = a.name || a.username || "";
         return who ? `${base} · ${who}` : base;
       }
+      if (cliId === "loomy") {
+        const base = a.alias || a.id || "";
+        return a.accountLabel ? `${base} · ${a.accountLabel}` : base;
+      }
       const base = a.isDefault ? "默认账号" : a.alias || a.id;
       return a.nickname ? `${base} · ${a.nickname}` : base;
     };
     const showAccountPicker = (cliId, accounts) =>
       cliId === "codebuddy"
         ? accounts.length > 0
-        : cliId === "codearts" || cliId === "qwenwork"
+        : cliId === "codearts" || cliId === "qwenwork" || cliId === "loomy"
           ? accounts.length > 1
           : false;
     const rememberedAccountFor = (cliId, accounts) => {
@@ -426,16 +430,7 @@ function renderMenu() {
     });
     evalMenuEl.appendChild(list);
 
-    const total = selectedUrls.length;
-    const apply = emEl(
-      "button",
-      "primary em-apply",
-      picks.length === 0
-        ? "请选择 AI 工具"
-        : picks.length === 1
-          ? `用 ${(rows.find((r) => r.cli.id === picks[0].cliId) || {}).cli?.name || picks[0].cliId} 评估 ${total} 项`
-          : `用 ${picks.length} 个工具评估 ${total} 项`,
-    );
+    const apply = emEl("button", "primary em-apply", "确认");
     apply.type = "button";
     apply.disabled = picks.length === 0;
     apply.addEventListener("click", () => {

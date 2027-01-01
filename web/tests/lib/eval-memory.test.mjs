@@ -102,7 +102,7 @@ test("记忆补丁：单选记工具/模型/账号，批量逐个记模型并记
     models: { codebuddy: "hy4.1-pro" },
     codebuddyAccountId: "cb-1",
   });
-  assert.deepEqual(memoryPatchFromPick({ cliId: "loomy" }), { cliId: "loomy", models: { loomy: "" } });
+  assert.deepEqual(memoryPatchFromPick({ cliId: "opencode" }), { cliId: "opencode", models: { opencode: "" } });
   assert.deepEqual(memoryPatchFromPick({ cliId: "codebuddy", model: "hy4.1-pro" }), {
     cliId: "codebuddy",
     models: { codebuddy: "hy4.1-pro" },
@@ -113,8 +113,8 @@ test("记忆补丁：单选记工具/模型/账号，批量逐个记模型并记
     memoryPatchFromPicks([
       { cliId: "claude", model: "opus" },
       { cliId: "codebuddy", model: "hy4.1-pro", accountId: "cb-1" },
-      { cliId: "loomy" },
+      { cliId: "opencode" },
     ]),
-    { models: { claude: "opus", codebuddy: "hy4.1-pro", loomy: "" }, codebuddyAccountId: "cb-1" },
+    { models: { claude: "opus", codebuddy: "hy4.1-pro", opencode: "" }, codebuddyAccountId: "cb-1" },
   );
 });

@@ -252,7 +252,6 @@
   let evalMenuReq = 0;
   let evalMenuListeners = false;
   let evalMenuMode = "single"; // "single" | "batch"
-  let evalMenuTotal = 0;
   let evalMenuSingleTool = "";
   let evalMenuChecked = [];
   let evalMenuModels = {};
@@ -369,7 +368,6 @@
     evalMenuOnPick = null;
     evalMenuState = { status: "idle" };
     evalMenuMode = "single";
-    evalMenuTotal = 0;
     evalMenuSingleTool = "";
     evalMenuChecked = [];
     evalMenuModels = {};
@@ -447,7 +445,6 @@
     evalMenuAnchor = anchor;
     evalMenuOnPick = onPick;
     evalMenuMode = opts && opts.mode === "batch" ? "batch" : "single";
-    evalMenuTotal = opts && Number.isFinite(Number(opts.total)) ? Math.max(0, Math.trunc(Number(opts.total))) : 0;
     if (!evalMenuListeners) {
       evalMenuListeners = true;
       document.addEventListener("mousedown", onEvalMenuDocDown, true);
@@ -493,6 +490,11 @@
       const who = account.name || account.username || "";
       return who ? `${base} · ${who}` : base;
     }
+    if (cliId === "loomy") {
+      // Loomy 账号取密钥库里的名称与打码手机号（接口不回传会话）。
+      const base = account.alias || account.id || "";
+      return account.accountLabel ? `${base} · ${account.accountLabel}` : base;
+    }
     const base = account.isDefault ? "默认账号" : account.alias || account.id || "";
     return account.nickname ? `${base} · ${account.nickname}` : base;
   }
@@ -503,10 +505,10 @@
     return cliId === "codearts" ? "本机环境变量" : "默认账号";
   }
 
-  /** 账号下拉显示条件：CodeBuddy 有账号就显示；CodeArts / 千问办公至少两个账号才显示。 */
+  /** 账号下拉显示条件：CodeBuddy 有账号就显示；CodeArts / 千问办公 / Loomy 至少两个账号才显示。 */
   function evalMenuShowAccountPicker(cliId, accounts) {
     if (cliId === "codebuddy") return accounts.length > 0;
-    if (cliId === "codearts" || cliId === "qwenwork") return accounts.length > 1;
+    if (cliId === "codearts" || cliId === "qwenwork" || cliId === "loomy") return accounts.length > 1;
     return false;
   }
 
@@ -710,7 +712,6 @@
           ? evalMenuAccounts[activeCli.id]
           : evalMenuRememberedAccountId(activeCli.id, activeAccounts, memory)
         : "";
-      const displayModel = modelValue || (!activeIsCurrent ? (activeCli.model && activeCli.model.default) || "" : "");
       const pick = EVAL_MENU.buildSingleEnginePick({
         currentCliId: cur.cliId,
         currentModel: cur.model,
@@ -723,11 +724,7 @@
         model: modelValue,
         accountId: accountValue,
       });
-      applyBtn = evalMenuEl(
-        "button",
-        "applybtn",
-        `用 ${activeCli.name || activeCli.id}${displayModel ? ` · ${displayModel}` : ""} 评估`,
-      );
+      applyBtn = evalMenuEl("button", "applybtn", "确认");
       applyBtn.type = "button";
       applyBtn.addEventListener("click", () => finishEvalMenuPick(pick, patch));
     }
@@ -823,20 +820,7 @@
     });
     menu.appendChild(list);
 
-    const total = evalMenuTotal;
-    const pickedNames = picks.map((p) => {
-      const row = rows.find((r) => r.cli.id === p.cliId);
-      return { pick: p, row, name: (row && row.cli.name) || p.cliId };
-    });
-    const apply = evalMenuEl(
-      "button",
-      "applybtn",
-      pickedNames.length === 0
-        ? "请选择 AI 工具"
-        : pickedNames.length === 1
-          ? `用 ${pickedNames[0].name} 评估 ${total} 项`
-          : `用 ${pickedNames.length} 个工具评估 ${total} 项`,
-    );
+    const apply = evalMenuEl("button", "applybtn", "确认");
     apply.type = "button";
     apply.disabled = picks.length === 0;
     apply.addEventListener("click", () => {

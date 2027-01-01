@@ -165,7 +165,7 @@ test("单选菜单：选工具后可展开模型与 CodeBuddy 账号下拉，底
   assert.match(src, /resolveRememberedModel\(/, "未手动改动时带出记住的模型");
   assert.match(src, /resolveRememberedAccount\(/, "CodeBuddy 带出记住的账号");
   assert.match(src, /t\("jobs\.evalMenuRemembered"\)/, "记住的工具行要标出上次选择");
-  assert.match(src, /t\("jobs\.evalMenuApplySingleModel"/, "底部按钮显示工具与模型");
+  assert.match(src, /t\("jobs\.evalMenuApply"\)/, "底部按钮统一为「确认」");
   assert.match(src, /JSON\.stringify\(\{ evalMemory: patch \}\)/, "派发时把本次选择写回服务端记忆");
   assert.match(src, /fetch\("\/api\/config", \{ cache: "no-store" \}\)/, "打开菜单时读取共用记忆");
   assert.match(src, /memoryPatchFromPicks\(picks\)/, "批量菜单派发时记住各工具模型与账号");
@@ -329,11 +329,7 @@ test("菜单文案中英成对", () => {
     "jobs.evalMenuDistSlot",
     "jobs.evalMenuDistSepItems",
     "jobs.evalMenuDistSepLines",
-    "jobs.evalMenuApplyNone",
-    "jobs.evalMenuApplyOneEvaluate",
-    "jobs.evalMenuApplyManyEvaluate",
-    "jobs.evalMenuApplyOneRetry",
-    "jobs.evalMenuApplyManyRetry",
+    "jobs.evalMenuApply",
     "jobs.engineDistTitle",
     "jobs.engineDistTotal",
     "jobs.engineDistItems",

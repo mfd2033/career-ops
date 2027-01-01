@@ -28,7 +28,7 @@ import { readClisCache, writeClisCache } from "@/lib/clis-cache.mjs";
 import { cn } from "@/lib/cn";
 
 /** 本次评估临时指定的 AI 工具；null = 沿用配置页「当前使用」的默认路径。
- *  accountId 仅 CodeBuddy 用（多账号：选哪个账号的独立 home；缺省 = 配置页当前账号）。 */
+ *  accountId 仅多账号引擎用（CodeBuddy / CodeArts / 千问办公 / Loomy；缺省 = 配置页当前账号）。 */
 export type EvalEnginePick = { cliId: string; model?: string; accountId?: string };
 export type EvalEngineChoice = EvalEnginePick | null;
 /** 批量菜单勾选的有序工具列表（至少 1 个；每项自带模型）。 */
@@ -48,7 +48,7 @@ type CliRow = {
   model?: { default?: string; options?: { id: string; label?: string }[] };
 };
 
-/** 多账号引擎的账号展示信息（/api/codebuddy-accounts、/api/codearts-accounts、/api/qwenwork-accounts 都不含凭据/token）。 */
+/** 多账号引擎的账号展示信息（/api/codebuddy-accounts、/api/codearts-accounts、/api/qwenwork-accounts、/api/loomy-accounts 都不含凭据/token）。 */
 type EngineAccount = {
   id: string;
   alias: string;
@@ -60,6 +60,8 @@ type EngineAccount = {
   userName?: string;
   name?: string;
   username?: string;
+  /** Loomy 账号的打码手机号（密钥库 accountLabel）。 */
+  accountLabel?: string;
 };
 /** CodeBuddy CLI 的账号。 */
 type CbAccount = EngineAccount;
@@ -67,6 +69,8 @@ type CbAccount = EngineAccount;
 type CaAccount = EngineAccount;
 /** 千问办公（QwenWorkCN）的账号：hasAuth 表示该账号登录态快照是否已登录。 */
 type QwAccount = EngineAccount;
+/** Loomy 的账号：来自密钥库里的 Loomy 密钥，accountLabel 是打码手机号。 */
+type LmAccount = EngineAccount;
 
 type EvalMemory = {
   cliId?: string;
@@ -74,6 +78,7 @@ type EvalMemory = {
   codebuddyAccountId?: string;
   codeartsAccountId?: string;
   qwenworkAccountId?: string;
+  loomyAccountId?: string;
 };
 
 type LoadState =
@@ -90,6 +95,8 @@ type LoadState =
       caActiveAccountId: string;
       qwAccounts: QwAccount[];
       qwActiveAccountId: string;
+      lmAccounts: LmAccount[];
+      lmActiveAccountId: string;
       memory: EvalMemory;
       /** 配置页拖拽设置的评估菜单工具顺序（空 = 默认顺序：当前使用置顶）。 */
       toolOrder: string[];
@@ -163,12 +170,13 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
       // AI 工具列表直接用配置页检测后写入的浏览器缓存（career-ops:clis），
       // 不再每次打开菜单都请求 /api/clis；只有没有可用缓存时才重查一次并写回。
       const cached = readClisCache();
-      const [engine, clis, accRes, caAccRes, qwAccRes, cfgRes] = await Promise.all([
+      const [engine, clis, accRes, caAccRes, qwAccRes, lmAccRes, cfgRes] = await Promise.all([
         resolveEngineConfig(),
         cached ? Promise.resolve(cached.clis as CliRow[]) : fetchClisAndCache(),
         fetch("/api/codebuddy-accounts", { cache: "no-store" }).catch(() => null),
         fetch("/api/codearts-accounts", { cache: "no-store" }).catch(() => null),
         fetch("/api/qwenwork-accounts", { cache: "no-store" }).catch(() => null),
+        fetch("/api/loomy-accounts", { cache: "no-store" }).catch(() => null),
         fetch("/api/config", { cache: "no-store" }).catch(() => null),
       ]);
       let cbAccounts: CbAccount[] = [];
@@ -192,6 +200,13 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         if (Array.isArray(acc.accounts)) qwAccounts = acc.accounts;
         if (typeof acc.activeAccountId === "string") qwActiveAccountId = acc.activeAccountId;
       }
+      let lmAccounts: LmAccount[] = [];
+      let lmActiveAccountId = "";
+      if (lmAccRes?.ok) {
+        const acc = (await lmAccRes.json()) as { accounts?: LmAccount[]; activeAccountId?: string };
+        if (Array.isArray(acc.accounts)) lmAccounts = acc.accounts;
+        if (typeof acc.activeAccountId === "string") lmActiveAccountId = acc.activeAccountId;
+      }
       let memory: EvalMemory = { models: {} };
       let toolOrder: string[] = [];
       if (cfgRes?.ok) {
@@ -213,6 +228,8 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         caActiveAccountId,
         qwAccounts,
         qwActiveAccountId,
+        lmAccounts,
+        lmActiveAccountId,
         memory,
         toolOrder,
       });
@@ -307,6 +324,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
     codebuddyAccountId?: string;
     codeartsAccountId?: string;
     qwenworkAccountId?: string;
+    loomyAccountId?: string;
   }) => {
     setLoadState((prev) =>
       prev.status === "ready" ? { ...prev, memory: mergeEvalMemory(prev.memory, patch) as EvalMemory } : prev,
@@ -354,6 +372,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
       const who = a.name || a.username || "";
       return who ? `${name} · ${who}` : name;
     };
+    const loomyAccountLabel = (a: LmAccount) => (a.accountLabel ? `${a.alias} · ${a.accountLabel}` : a.alias);
     const accountsFor = (cliId: string): EngineAccount[] =>
       cliId === "codebuddy"
         ? loadState.cbAccounts
@@ -361,9 +380,17 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           ? loadState.caAccounts
           : cliId === "qwenwork"
             ? loadState.qwAccounts
-            : [];
+            : cliId === "loomy"
+              ? loadState.lmAccounts
+              : [];
     const accountLabelFor = (cliId: string, a: EngineAccount) =>
-      cliId === "codearts" ? codeartsAccountLabel(a) : cliId === "qwenwork" ? qwenworkAccountLabel(a) : accountLabel(a);
+      cliId === "codearts"
+        ? codeartsAccountLabel(a)
+        : cliId === "qwenwork"
+          ? qwenworkAccountLabel(a)
+          : cliId === "loomy"
+            ? loomyAccountLabel(a)
+            : accountLabel(a);
     const activeAccountLabelFor = (cliId: string) => {
       if (cliId === "codebuddy") {
         const a = loadState.cbAccounts.find((x) => x.id === loadState.cbActiveAccountId);
@@ -377,9 +404,13 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
         const a = loadState.qwAccounts.find((x) => x.id === loadState.qwActiveAccountId);
         return a ? qwenworkAccountLabel(a) : t("jobs.evalMenuAccountDefault");
       }
+      if (cliId === "loomy") {
+        const a = loadState.lmAccounts.find((x) => x.id === loadState.lmActiveAccountId);
+        return a ? loomyAccountLabel(a) : t("jobs.evalMenuAccountDefault");
+      }
       return "";
     };
-    // CodeBuddy：有账号就显示（含默认账号）；CodeArts / 千问办公：至少两个账号才值得显示
+    // CodeBuddy：有账号就显示（含默认账号）；CodeArts / 千问办公 / Loomy：至少两个账号才值得显示
     // （默认 + 至少一个新增的）。
     const showAccountPicker = (cliId: string) =>
       cliId === "codebuddy"
@@ -388,7 +419,9 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           ? loadState.caAccounts.length > 1
           : cliId === "qwenwork"
             ? loadState.qwAccounts.length > 1
-            : false;
+            : cliId === "loomy"
+              ? loadState.lmAccounts.length > 1
+              : false;
     const notReadyLabel = (cliId: string, a: EngineAccount) =>
       cliId === "codearts" ? a.hasCredentials === false : a.hasAuth === false;
     const rememberedModelFor = (cli: CliRow, isCurrent: boolean) =>
@@ -400,7 +433,9 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
           ? resolveRememberedAccount(loadState.caAccounts, loadState.memory.codeartsAccountId)
           : cliId === "qwenwork"
             ? resolveRememberedAccount(loadState.qwAccounts, loadState.memory.qwenworkAccountId)
-            : "";
+            : cliId === "loomy"
+              ? resolveRememberedAccount(loadState.lmAccounts, loadState.memory.loomyAccountId)
+              : "";
 
     if (batch) {
       if (others.length === 0) {
@@ -591,17 +626,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                 disabled={pickedNames.length === 0}
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-brand px-3 py-2 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-200 focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {pickedNames.length === 0
-                  ? t("jobs.evalMenuApplyNone")
-                  : pickedNames.length === 1
-                    ? t(kind === "retry" ? "jobs.evalMenuApplyOneRetry" : "jobs.evalMenuApplyOneEvaluate", {
-                        name: pickedNames[0],
-                        total,
-                      })
-                    : t(kind === "retry" ? "jobs.evalMenuApplyManyRetry" : "jobs.evalMenuApplyManyEvaluate", {
-                        n: pickedNames.length,
-                        total,
-                      })}
+                {t("jobs.evalMenuApply")}
               </button>
             </div>
             <div className="mt-2 flex items-center justify-between gap-2">
@@ -666,10 +691,6 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
               accountId: selectedAccount,
             })
           : null;
-        const displayModel = selectedCli
-          ? selectedModel || (!selectedIsCurrent ? selectedCli.model?.default || "" : "")
-          : "";
-        const selectedName = selectedCli ? selectedCli.name || cliDisplayName(selectedCli.id) : "";
         const applySingle = () => {
           if (!selectedCli || !(selectedIsCurrent || isSelectableTool(selectedCli))) return;
           remember(
@@ -823,11 +844,7 @@ export function useEvalEngineMenu(kind: EvalMenuKind = "single") {
                 disabled={!selectedCli || !(selectedIsCurrent || isSelectableTool(selectedCli))}
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-brand px-3 py-2 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-200 focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {selectedCli
-                  ? displayModel
-                    ? t("jobs.evalMenuApplySingleModel", { name: selectedName, model: displayModel })
-                    : t("jobs.evalMenuApplySingle", { name: selectedName })
-                  : t("jobs.evalMenuApplyNone")}
+                {t("jobs.evalMenuApply")}
               </button>
             </div>
             <div className="mt-2 flex items-center justify-between gap-2">

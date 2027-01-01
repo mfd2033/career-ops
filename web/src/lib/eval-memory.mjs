@@ -1,12 +1,14 @@
 // 评估工具菜单的「上次选择」记忆（纯逻辑，node --test 可直接钉住）。
 //
 // 记几样东西：上次在单选菜单里选的工具、每个工具上次用的模型、CodeBuddy / CodeArts /
-// 千问办公上次选的账号。存在服务端 ~/.career-ops-web/config.json 的 evalMemory 字段里，Web 端与
+// 千问办公 / Loomy 上次选的账号。存在服务端 ~/.career-ops-web/config.json 的 evalMemory 字段里，Web 端与
 // 招聘平台扩展共用同一份；只影响 ▾ 菜单的默认带出，不改配置页的「当前使用」。
 
 const MAX_MODELS = 64;
 const MAX_LEN = 200;
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/;
+/** 支持在评估菜单里临时选账号的引擎（其余引擎的 accountId 一律丢弃）。 */
+const MULTI_ACCOUNT_CLIS = new Set(["codebuddy", "codearts", "qwenwork", "loomy"]);
 
 /** @param {unknown} v */
 function cleanId(v) {
@@ -19,7 +21,7 @@ function cleanId(v) {
 /**
  * 清洗任意输入的记忆对象：只留合法字符串，脏值一律丢弃而不是报错。
  * @param {unknown} raw
- * @returns {{ cliId?: string, models: Record<string, string>, codebuddyAccountId?: string, codeartsAccountId?: string, qwenworkAccountId?: string }}
+ * @returns {{ cliId?: string, models: Record<string, string>, codebuddyAccountId?: string, codeartsAccountId?: string, qwenworkAccountId?: string, loomyAccountId?: string }}
  */
 export function sanitizeEvalMemory(raw) {
   const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -42,6 +44,8 @@ export function sanitizeEvalMemory(raw) {
   if (codeartsAccount) out.codeartsAccountId = codeartsAccount;
   const qwenworkAccount = cleanId(src.qwenworkAccountId);
   if (qwenworkAccount) out.qwenworkAccountId = qwenworkAccount;
+  const loomyAccount = cleanId(src.loomyAccountId);
+  if (loomyAccount) out.loomyAccountId = loomyAccount;
   return out;
 }
 
@@ -75,6 +79,10 @@ export function mergeEvalMemory(current, patch) {
   if (Object.prototype.hasOwnProperty.call(rawPatch, "qwenworkAccountId") && rawPatch.qwenworkAccountId === "") {
     qwenworkAccount = "";
   }
+  let loomyAccount = next.loomyAccountId || base.loomyAccountId || "";
+  if (Object.prototype.hasOwnProperty.call(rawPatch, "loomyAccountId") && rawPatch.loomyAccountId === "") {
+    loomyAccount = "";
+  }
   let cliId = next.cliId || base.cliId || "";
   if (Object.prototype.hasOwnProperty.call(rawPatch, "cliId") && rawPatch.cliId === "") cliId = "";
   return {
@@ -83,6 +91,7 @@ export function mergeEvalMemory(current, patch) {
     ...(account ? { codebuddyAccountId: account } : {}),
     ...(codeartsAccount ? { codeartsAccountId: codeartsAccount } : {}),
     ...(qwenworkAccount ? { qwenworkAccountId: qwenworkAccount } : {}),
+    ...(loomyAccount ? { loomyAccountId: loomyAccount } : {}),
   };
 }
 
@@ -129,7 +138,7 @@ export function buildSingleEnginePick(p) {
   const cliId = cleanId(p && p.selectedCliId);
   if (!cliId) return null;
   const model = cleanId(p.pickedModel);
-  const accountId = cliId === "codebuddy" || cliId === "codearts" || cliId === "qwenwork" ? cleanId(p.accountId) : "";
+  const accountId = MULTI_ACCOUNT_CLIS.has(cliId) ? cleanId(p.accountId) : "";
   const isCurrent = !!p.currentCliId && cliId === p.currentCliId;
   const saved = typeof p.currentModel === "string" ? p.currentModel : "";
   if (isCurrent) {
@@ -148,7 +157,7 @@ export function memoryPatchFromPick(pick) {
   const cliId = cleanId(pick && pick.cliId);
   if (!cliId) return { models: {} };
   const model = cleanId(pick.model);
-  const accountId = cliId === "codebuddy" || cliId === "codearts" || cliId === "qwenwork" ? cleanId(pick.accountId) : "";
+  const accountId = MULTI_ACCOUNT_CLIS.has(cliId) ? cleanId(pick.accountId) : "";
   return {
     cliId,
     // 空串也一并带上：服务端把它当作「清除该工具记住的模型」，回到默认档。
@@ -156,11 +165,12 @@ export function memoryPatchFromPick(pick) {
     ...(cliId === "codebuddy" ? { codebuddyAccountId: accountId } : {}),
     ...(cliId === "codearts" ? { codeartsAccountId: accountId } : {}),
     ...(cliId === "qwenwork" ? { qwenworkAccountId: accountId } : {}),
+    ...(cliId === "loomy" ? { loomyAccountId: accountId } : {}),
   };
 }
 
 /**
- * 批量菜单：把每个选中工具的模型与 CodeBuddy 账号一起并入记忆补丁。
+ * 批量菜单：把每个选中工具的模型与账号（多账号引擎）一起并入记忆补丁。
  * @param {{ cliId?: string, model?: string, accountId?: string }[] | null | undefined} picks
  */
 export function memoryPatchFromPicks(picks) {
@@ -168,6 +178,7 @@ export function memoryPatchFromPicks(picks) {
   let codebuddyAccountId = null;
   let codeartsAccountId = null;
   let qwenworkAccountId = null;
+  let loomyAccountId = null;
   for (const pick of Array.isArray(picks) ? picks : []) {
     const cliId = cleanId(pick && pick.cliId);
     if (!cliId) continue;
@@ -176,11 +187,13 @@ export function memoryPatchFromPicks(picks) {
     if (cliId === "codebuddy") codebuddyAccountId = cleanId(pick.accountId);
     if (cliId === "codearts") codeartsAccountId = cleanId(pick.accountId);
     if (cliId === "qwenwork") qwenworkAccountId = cleanId(pick.accountId);
+    if (cliId === "loomy") loomyAccountId = cleanId(pick.accountId);
   }
   return {
     models,
     ...(codebuddyAccountId !== null ? { codebuddyAccountId } : {}),
     ...(codeartsAccountId !== null ? { codeartsAccountId } : {}),
     ...(qwenworkAccountId !== null ? { qwenworkAccountId } : {}),
+    ...(loomyAccountId !== null ? { loomyAccountId } : {}),
   };
 }

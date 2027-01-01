@@ -932,8 +932,8 @@ export async function resolveCli(
   if (!binPath && id === "loomy") binPath = await findBinFor(spec, customDirFor(id, readCustomCliDirs()));
   if (!binPath) return null;
   if (id === "loomy") {
-    // Loomy 需要密钥库里的使用中账号生成 opencode 配置；没有账号就不可派发。
-    const runtime = prepareLoomyRuntime(careerOpsRoot());
+    // Loomy 需要密钥库里的 Loomy 账号生成 opencode 配置；accountId 缺省 = 使用中账号。
+    const runtime = prepareLoomyRuntime(careerOpsRoot(), { accountId: opts.accountId });
     if (!runtime.ok) return null;
   }
   if (id === "qwenwork") {

@@ -315,7 +315,7 @@ test("批量菜单：勾选多工具、逐工具模型下拉与确认按钮都�
   assert.ok(!/evalMenuDist/.test(src), "批量菜单不再渲染「分配预览」整块说明");
   assert.match(src, /onClick=\{apply\}/, "底部按钮确认后把所选工具列表交给调用方");
   assert.match(src, /disabled=\{pickedNames\.length === 0\}/, "未勾选任何工具时按钮禁用");
-  assert.match(src, /evalMenuApplyOneEvaluate|evalMenuApplyManyEvaluate/, "确认按钮文案随勾选数量变化");
+  assert.match(src, /t\("jobs\.evalMenuApply"\)/, "确认按钮文案统一为「确认」");
 });
 
 test("任务卡与列表：批量卡展示用到的「工具 · 模型」组合，逐项明细显示每项分到的工具", () => {
@@ -399,7 +399,7 @@ test("服务端批量路由：按每个工具清洗模型，worker 逐项取引�
   assert.match(evaluate, /withModelFlag\(\s*invocation\.args, spec\.model, engine\.model,?\s*\)/);
   assert.match(evaluate, /acquire\(\{\s*url,\s*title: dispatchedLabel\(url\),\s*reportNum: num,\s*source: "batch",\s*cliId: engine\.cliId,\s*model: engine\.model \|\| undefined,/);
   const accountIdRe =
-    /accountId:\s*resolveCodebuddyAccountId\(engine\.cliId, engine\.accountId, root\) \|\| (?:resolveCodeartsAccountId\(engine\.cliId, engine\.accountId, root\) \|\| )?(?:resolveQwenworkAccountId\(engine\.cliId, engine\.accountId, root\) \|\| )?undefined/;
+    /accountId:\s*resolveCodebuddyAccountId\(engine\.cliId, engine\.accountId, root\) \|\| (?:resolveCodeartsAccountId\(engine\.cliId, engine\.accountId, root\) \|\| )?(?:resolveQwenworkAccountId\(engine\.cliId, engine\.accountId, root\) \|\| )?(?:resolveLoomyAccountId\(engine\.cliId, engine\.accountId, root\) \|\| )?undefined/;
   assert.match(evaluate, accountIdRe, "入池必须带有效账号（同账号串行分桶）");
   assert.match(checkup, accountIdRe, "体检入池也必须带有效账号");
 });

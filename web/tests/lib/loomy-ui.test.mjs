@@ -81,7 +81,10 @@ test("CLI_LABELS 与 KNOWN 都登记了 Loomy", () => {
 
 test("clis.ts：Loomy 模型目录来自账号、派发前生成运行时并注入 opencode 配置", () => {
   assert.ok(CLIS.includes("loadLoomyModelsFromRoot(careerOpsRoot())"), "检测时必须读取 Loomy 账号的模型目录");
-  assert.ok(CLIS.includes("prepareLoomyRuntime(careerOpsRoot())"), "派发前必须生成 Loomy 的 opencode 配置");
+  assert.ok(
+    CLIS.includes("prepareLoomyRuntime(careerOpsRoot(), { accountId: opts.accountId })"),
+    "派发前必须按本次账号生成 Loomy 的 opencode 配置",
+  );
   assert.ok(CLIS.includes('if (id !== "loomy") clearLoomyRuntime();'), "非 Loomy 引擎派发前必须还原 OPENCODE_CONFIG");
   assert.ok(CLIS.includes('if (cliId === "loomy") resetLoomyModelCache();'), "单引擎刷新必须重置 Loomy 模型缓存");
   assert.ok(CLIS.includes("resetLoomyModelCache();\n  }"), "全量重检必须重置 Loomy 模型缓存");

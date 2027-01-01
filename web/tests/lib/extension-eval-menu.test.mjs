@@ -244,7 +244,43 @@ test("记忆补丁与清洗：单选记工具 / 模型 / 账号，批量逐个�
     models: { codebuddy: "hy4.1-pro" },
     codebuddyAccountId: "cb-1",
   });
-  assert.deepEqual(memoryPatchFromPick({ cliId: "loomy" }), { cliId: "loomy", models: { loomy: "" } });
+  assert.deepEqual(memoryPatchFromPick({ cliId: "loomy" }), {
+    cliId: "loomy",
+    models: { loomy: "" },
+    loomyAccountId: "",
+  });
+  assert.deepEqual(memoryPatchFromPick({ cliId: "loomy", model: "loomy/Hy4-Flash", accountId: "kmy-1" }), {
+    cliId: "loomy",
+    models: { loomy: "loomy/Hy4-Flash" },
+    loomyAccountId: "kmy-1",
+  });
+  assert.deepEqual(
+    memoryPatchFromPicks([
+      { cliId: "loomy", model: "loomy/Hy4-Flash", accountId: "kmy-2" },
+      { cliId: "qwenwork", model: "pro", accountId: "qw-1" },
+    ]),
+    {
+      models: { loomy: "loomy/Hy4-Flash", qwenwork: "pro" },
+      loomyAccountId: "kmy-2",
+      qwenworkAccountId: "qw-1",
+    },
+  );
+  assert.deepEqual(cleanMemory({ models: {}, loomyAccountId: "kmy-1" }), { models: {}, loomyAccountId: "kmy-1" });
+  assert.equal(isMultiAccountCli("loomy"), true);
+  assert.equal(accountMemoryKey("loomy"), "loomyAccountId");
+  assert.deepEqual(
+    resolveDispatchEngine({ cfgCliId: "loomy", cfgModel: "loomy/Hy4-Flash", cliId: "loomy", accountId: "kmy-2" }),
+    { cliId: "loomy", model: "loomy/Hy4-Flash", accountId: "kmy-2" },
+  );
+  assert.equal(
+    resolveDispatchEngine({ cfgCliId: "claude", cfgModel: "opus", cliId: "loomy", accountId: "kmy-2" }).accountId,
+    "kmy-2",
+  );
+  assert.equal(
+    resolveDispatchEngine({ cfgCliId: "loomy", cfgModel: "loomy/Hy4-Flash", accountId: "kmy-2" }).accountId,
+    "kmy-2",
+    "纯 Loomy 当前工具时账号也要透传",
+  );
   assert.deepEqual(memoryPatchFromPicks([{ cliId: "claude", model: "opus" }, { cliId: "codebuddy", model: "hy4.1-pro", accountId: "cb-1" }]), {
     models: { claude: "opus", codebuddy: "hy4.1-pro" },
     codebuddyAccountId: "cb-1",
@@ -293,8 +329,10 @@ test("记忆补丁与清洗：单选记工具 / 模型 / 账号，批量逐个�
   );
   assert.equal(isMultiAccountCli("codearts"), true);
   assert.equal(isMultiAccountCli("qwenwork"), true);
+  assert.equal(isMultiAccountCli("loomy"), true);
   assert.equal(isMultiAccountCli("claude"), false);
   assert.equal(accountMemoryKey("qwenwork"), "qwenworkAccountId");
+  assert.equal(accountMemoryKey("loomy"), "loomyAccountId");
   assert.equal(accountMemoryKey("claude"), "");
 });
 
@@ -312,6 +350,8 @@ test("background：工具数据带账号与记忆；单次 / 批量派发透传�
   assert.match(bg, /\/api\/codebuddy-accounts/);
   assert.match(bg, /\/api\/codearts-accounts/);
   assert.match(bg, /\/api\/qwenwork-accounts/);
+  assert.match(bg, /\/api\/loomy-accounts/);
+  assert.match(bg, /loomy: engineAccountOf\(lmAccRes, lmAccData, ""\)/);
   assert.match(bg, /engineAccounts: \{/);
   assert.match(bg, /evalMemory: EVAL_MENU\.cleanMemory\(cfg && cfg\.evalMemory\)/);
   assert.match(bg, /toolOrder: EVAL_MENU\.sanitizeToolOrder\(cfg && cfg\.toolOrder\)/, "后台要把配置页的工具顺序带给菜单");
@@ -353,6 +393,15 @@ test("core.js：列表卡 / 聊天条 / 消息列表 / 详情浮窗都接入单�
   assert.match(core, /function renderEvalBatchMenu\(menu, data, memory\)/);
   assert.match(core, /memoryPatchFromPick/);
   assert.match(core, /remember-eval-memory/);
+  // 页内与弹窗菜单：Loomy 账号行，底部按钮文案统一为「确认」
+  assert.doesNotMatch(core, /applybtn", "确定"/, "页内菜单底部按钮应为「确认」");
+
+  const popup = readExt("popup.js");
+  assert.match(popup, /cliId === "codearts" \|\| cliId === "qwenwork" \|\| cliId === "loomy"/, "弹窗菜单同样支持 Loomy 账号");
+  assert.match(popup, /a\.accountLabel \? `\$\{base\} · \$\{a\.accountLabel\}` : base/);
+  assert.match(core, /cliId === "codearts" \|\| cliId === "qwenwork" \|\| cliId === "loomy"/, "页内菜单支持 Loomy 账号行");
+  assert.match(core, /account\.accountLabel \? `\$\{base\} · \$\{account\.accountLabel\}` : base/, "Loomy 账号文案为 名称 · 打码手机号");
+  assert.doesNotMatch(popup, /"确定"\)/, "弹窗菜单底部按钮应为「确认」");
   // 全部评估：主按钮 + ▾ 批量菜单
   assert.match(core, /career-bulk-arrow/);
   assert.match(core, /openEvalMenu\(arrow, \(picks\) => onMsgBulkEval\(null, picks\), \{\s*mode: "batch",\s*total: msgBulkPendingCount,\s*\}\)/);

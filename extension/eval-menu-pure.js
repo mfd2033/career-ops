@@ -137,6 +137,7 @@
     codebuddy: "codebuddyAccountId",
     codearts: "codeartsAccountId",
     qwenwork: "qwenworkAccountId",
+    loomy: "loomyAccountId",
   };
 
   function isMultiAccountCli(cliId) {
@@ -173,7 +174,7 @@
    * 本次派发实际使用的引擎。
    * 未显式指定 cliId（或显式指定的就是配置页当前工具）→ 沿用配置页的 cliId + model；
    * 显式指定其他工具 → 用显式模型或空（交给该工具的默认模型），不回填 cfg.model。
-   * accountId 仅多账号引擎（CodeBuddy / CodeArts / 千问办公）透传（未指定 = 跟随后端登记的当前账号）。
+   * accountId 仅多账号引擎（CodeBuddy / CodeArts / 千问办公 / Loomy）透传（未指定 = 跟随后端登记的当前账号）。
    */
   function resolveDispatchEngine(opts) {
     var o = opts || {};
