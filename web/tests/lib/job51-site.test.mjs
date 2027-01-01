@@ -209,3 +209,129 @@ test("投递记录页：parseApplyCard 读出「申请于」日期并转成规�
   const items = collectAppliedDates({ querySelectorAll: () => [card] });
   assert.deepEqual(items, [{ url: "https://jobs.51job.com/all/173810234.html", date: "2026-12-29" }]);
 });
+
+test("JOB51_SITE: 投递记录页「全部评估」挂载点与分页信息接口已声明", () => {
+  assert.equal(typeof JOB51_SITE.applyBulkMount, "function");
+  assert.equal(typeof JOB51_SITE.applyPageInfo, "function");
+  // node 环境无 document → 直接返回 null，不抛错。
+  assert.equal(JOB51_SITE.applyBulkMount(), null);
+  assert.equal(JOB51_SITE.applyPageInfo(), null);
+});
+
+test("applyBulkMount: 仅投递记录页有效，挂在 .exmsg 内、.apox 之前", () => {
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  try {
+    globalThis.document = { querySelector: () => null };
+    assert.equal(JOB51_SITE.applyBulkMount(), null, "没有 .exmsg 时返回 null");
+
+    const apox = { name: "apox" };
+    const exmsg = {
+      name: "exmsg",
+      querySelector: (sel) => (sel === ".apox" ? apox : null),
+    };
+    apox.parentNode = exmsg;
+    globalThis.document = { querySelector: (sel) => (sel === ".exmsg" ? exmsg : null) };
+    globalThis.location = { pathname: "/userset/my_apply.php" };
+    assert.deepEqual(JOB51_SITE.applyBulkMount(), { parent: exmsg, before: apox });
+
+    globalThis.location = { pathname: "/pc/search" };
+    assert.equal(JOB51_SITE.applyBulkMount(), null, "非投递记录页不挂载");
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
+test("applyPageInfo: 读 ?page= 与「共N页」，下一页链接绝对化，首页地址去 page 参数保留筛选", () => {
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  try {
+    const nextAnchor = {
+      textContent: "下一页",
+      getAttribute: (name) =>
+        name === "href" ? "my_apply.php?tagType=1&page=3" : null,
+    };
+    const prevAnchor = {
+      textContent: "上一页",
+      getAttribute: (name) =>
+        name === "href" ? "my_apply.php?tagType=1&page=1" : null,
+    };
+    const dw = {
+      textContent: "共3页",
+      querySelectorAll: (sel) => {
+        if (sel === "a[href]") return [prevAnchor, nextAnchor];
+        if (sel === ".p_in li") return [{ textContent: "1" }, { textContent: "2" }, { textContent: "3" }];
+        return [];
+      },
+    };
+    const exmsg = { querySelector: () => null };
+    const on = { textContent: "2" };
+    globalThis.document = {
+      querySelector: (sel) => {
+        if (sel === ".exmsg") return exmsg;
+        if (sel === ".dw_page .p_in li.on") return on;
+        if (sel === ".dw_page") return dw;
+        return null;
+      },
+    };
+    globalThis.location = {
+      href: "https://i.51job.com/userset/my_apply.php?tagType=1&page=2",
+      pathname: "/userset/my_apply.php",
+    };
+    const info = JOB51_SITE.applyPageInfo();
+    assert.equal(info.page, 2);
+    assert.equal(info.totalPages, 3);
+    assert.equal(info.nextUrl, "https://i.51job.com/userset/my_apply.php?tagType=1&page=3");
+    assert.equal(info.page1Url, "https://i.51job.com/userset/my_apply.php?tagType=1");
+
+    // 末页（无「下一页」）：nextUrl 为空串
+    globalThis.location = {
+      href: "https://i.51job.com/userset/my_apply.php?tagType=1&page=3",
+      pathname: "/userset/my_apply.php",
+    };
+    const dwLast = {
+      textContent: "共3页",
+      querySelectorAll: (sel) => {
+        if (sel === "a[href]") return [prevAnchor];
+        if (sel === ".p_in li") return [{ textContent: "1" }, { textContent: "2" }, { textContent: "3" }];
+        return [];
+      },
+    };
+    globalThis.document = {
+      querySelector: (sel) => {
+        if (sel === ".exmsg") return exmsg;
+        if (sel === ".dw_page .p_in li.on") return { textContent: "3" };
+        if (sel === ".dw_page") return dwLast;
+        return null;
+      },
+    };
+    const last = JOB51_SITE.applyPageInfo();
+    assert.equal(last.page, 3);
+    assert.equal(last.totalPages, 3);
+    assert.equal(last.nextUrl, "");
+
+    // 没有分页条（仅 1 页）：默认 1 页
+    globalThis.location = {
+      href: "https://i.51job.com/userset/my_apply.php?tagType=1",
+      pathname: "/userset/my_apply.php",
+    };
+    globalThis.document = {
+      querySelector: (sel) => (sel === ".exmsg" ? exmsg : null),
+    };
+    const single = JOB51_SITE.applyPageInfo();
+    assert.equal(single.page, 1);
+    assert.equal(single.totalPages, 1);
+    assert.equal(single.nextUrl, "");
+    assert.equal(single.page1Url, "https://i.51job.com/userset/my_apply.php?tagType=1");
+
+    // 非投递记录页不返回分页信息
+    globalThis.location = { href: "https://i.51job.com/pc/search", pathname: "/pc/search" };
+    assert.equal(JOB51_SITE.applyPageInfo(), null);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});

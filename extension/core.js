@@ -27,6 +27,8 @@
   // eval-menu-pure.js 的纯逻辑层（先于本文件加载）：评估工具菜单的拆分/可选判断
   // 与 web 端同口径；缺失时菜单仍能打开，但只显示当前设置。
   let EVAL_MENU = null;
+  // apply-bulk-pure.js（仅 51job 入口加载）：投递记录页「全部评估（自动翻页）」纯逻辑。
+  let APPLY_BULK = null;
 
   // The evaluated map lives in the background; this mirrors it locally on refresh.
   let evaluated = {}; // normalizedUrl → { score, reportNum, status, checkupStar }
@@ -132,7 +134,7 @@
     try {
       document
         .querySelectorAll(
-          '[data-career-actions], [data-career-msg], span[data-career-badge], input[type="checkbox"][title^="选择"], [id^="career-ext-"]',
+          '[data-career-actions], [data-career-msg], [data-career-msg-bulk], [data-career-apply-bulk], span[data-career-badge], input[type="checkbox"][title^="选择"], [id^="career-ext-"]',
         )
         .forEach((el) => el.remove());
     } catch {
@@ -1078,6 +1080,7 @@
   const cardEvalsInFlight = new Set(); // 归一 URL
   const cardEvalBtns = new Map(); // 归一 URL → 该卡的「评估」按钮
   const cardEvalPolls = new Map(); // 归一 URL → 已轮询次数
+  const bulkEvalKeys = new Set(); // 批量评估派发的：收尾不自动开报告
   let cardEvalPollTimer = null;
 
   /** 卡片操作区的挂载：若站点给了 mounts 就插进去，返回 refs；站点不接管返回 null。 */
@@ -1521,10 +1524,30 @@
       showToast("未能识别该职位的链接", true);
       return;
     }
+    await startCardEval(card, url, choice, { btn });
+  }
+
+  /**
+   * 实际派发一张列表卡的完整评估（单卡点击与 51job 投递记录批量共用）。
+   * opts: { btn?, bulk?, shouldAbort? } —— bulk 记入 bulkEvalKeys（收尾不自动开报告）；
+   * shouldAbort() 为真时在抓完 JD 后放弃派发（停止批量时不再产生新任务）。
+   * @returns {Promise<boolean>} 是否已把评估请求送出
+   */
+  async function startCardEval(card, url, choice, opts = {}) {
+    const key = normalizeUrl(url);
+    if (!key) return false;
+    const btn =
+      opts.btn ||
+      (card && typeof card.querySelector === "function"
+        ? card.querySelector('button[data-career-action="eval"]')
+        : null);
     cardEvalsInFlight.add(key);
-    cardEvalBtns.set(key, btn);
-    setEvalSplitDisabled(btn, true);
-    btn.textContent = "评估中…"; // 乐观态（进池前）；进池后由快照接管（排队→排队中…）
+    if (btn) {
+      cardEvalBtns.set(key, btn);
+      setEvalSplitDisabled(btn, true);
+      btn.textContent = "评估中…"; // 乐观态（进池前）；进池后由快照接管（排队→排队中…）
+    }
+    if (opts.bulk) bulkEvalKeys.add(key);
     const fail = (errMsg) => {
       cardEvalPolls.delete(key);
       settleCardEval(key, null);
@@ -1532,6 +1555,17 @@
     };
     try {
       const jd = await site.fetchCardJd(url);
+      if (typeof opts.shouldAbort === "function" && opts.shouldAbort()) {
+        // 停止后抓取才回来的：不发评估请求，只把按钮/在飞状态收干净。
+        cardEvalsInFlight.delete(key);
+        bulkEvalKeys.delete(key);
+        if (btn) {
+          if (cardEvalBtns.get(key) === btn) cardEvalBtns.delete(key);
+          btn.textContent = "评估";
+          setEvalSplitDisabled(btn, false);
+        }
+        return false;
+      }
       // 内联 JD 全文 + 雇主名：与服务端抓取同样绕开风控，且省一次网络往返。
       startCardEvalPoll(key); // 收尾轮询按归一 URL 比对
       // 职位标题随 payload 一并带出（fetchCardJd 已解析，快评就在用）：与详情页
@@ -1552,8 +1586,10 @@
       // 任务进池需要一点时间，先问一次让「评估中 / 排队中」胶囊尽快出现（拿不到
       // 也无所谓，3s 轮询会补上）。
       refreshActiveRuns();
+      return true;
     } catch (err) {
       fail(err && err.message ? err.message : String(err));
+      return false;
     }
   }
 
@@ -2342,11 +2378,18 @@
   const msgLivenessPending = new Map(); // 归一 URL → Promise<boolean>
   const msgLivenessQueue = [];
   let msgLivenessActive = 0;
-  let msgBulkRun = null; // { keys:Set<归一 URL>, total, done }
-  let msgBulkPreparing = false;
+  let msgBulkTask = null; // 聊天页「全部评估」运行态：{ phase, picks, loaded, checked, total, done, stop, counts, targets }
   let msgBulkEl = null;
   let msgBulkPendingCount = 0;
+  let msgBulkSummaryView = null; // { tone, text, title }
+  let msgBulkSummaryTimer = null;
+  let msgBulkLoadedSeen = new Set(); // 加载阶段出现过的行 key（列表窗口回收后仍能检查到）
   let msgResolveRetryTimer = null;
+  const MSG_BULK_LOAD_WAIT_MS = 900; // 每轮滚到底后的等待（懒加载请求回来）
+  const MSG_BULK_LOAD_MAX_ROUNDS = 40;
+  const MSG_BULK_LOAD_STABLE_ROUNDS = 3;
+  const MSG_BULK_RESOLVE_WAIT_MS = 4000;
+  const MSG_BULK_SUMMARY_MS = 5200;
 
   function ensureMsgCss() {
     if (typeof document === "undefined" || document.getElementById(MSG_CSS_ID)) return;
@@ -2374,8 +2417,17 @@
       `.${MSG_ACTION_CLASS} .career-btn-menu:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
       `.${MSG_ACTION_CLASS} .career-btn-menu[disabled]{cursor:default;filter:none;}` +
       `.${MSG_ACTION_CLASS} .career-offline{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 8px;border-radius:999px;background:#f2f3f5;color:#9aa1ab;font-family:system-ui,sans-serif;font-size:12px;line-height:1;white-space:nowrap;}` +
-      `.${MSG_BULK_CLASS}{flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:6px 12px;border-bottom:1px solid #f2f3f5;background:#fff;}` +
-      `.${MSG_BULK_CLASS}[hidden]{display:none;}` +
+      `.${MSG_BULK_CLASS}{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;border-bottom:1px solid #f2f3f5;background:#fff;}` +
+      `.${MSG_BULK_CLASS}[hidden],.${MSG_BULK_CLASS} [hidden]{display:none;}` +
+      `.${MSG_BULK_CLASS} .career-bulk-status{display:flex;align-items:center;gap:8px;min-width:0;font-family:system-ui,sans-serif;font-size:12px;line-height:1;}` +
+      `.${MSG_BULK_CLASS} .career-bulk-spin{width:11px;height:11px;flex:0 0 auto;border-radius:50%;border:2px solid #d5ece4;border-top-color:#00c68d;animation:career-bulk-spin .8s linear infinite;}` +
+      `@keyframes career-bulk-spin{to{transform:rotate(360deg);}}` +
+      `.${MSG_BULK_CLASS} .career-bulk-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#1f2329;}` +
+      `.${MSG_BULK_CLASS}.tone-done .career-bulk-text{color:#047857;}` +
+      `.${MSG_BULK_CLASS}.tone-stopped .career-bulk-text{color:#b45309;}` +
+      `.${MSG_BULK_CLASS} .career-bulk-stop{flex:0 0 auto;height:22px;padding:0 8px;border:1px solid #d9dde3;border-radius:5px;background:#fff;color:#495060;font:500 11.5px/1 system-ui,sans-serif;cursor:pointer;}` +
+      `.${MSG_BULK_CLASS} .career-bulk-stop:hover{background:#f6f7f9;}` +
+      `.${MSG_BULK_CLASS} .career-bulk-stop:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
       `.${MSG_BULK_CLASS} .career-bulk-btn{display:inline-flex;align-items:center;justify-content:center;height:24px;padding:0 12px;border:0;border-radius:6px;background:#00c68d;color:#fff;font-family:system-ui,sans-serif;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.18);}` +
       `.${MSG_BULK_CLASS} .career-bulk-btn:hover{filter:brightness(.95);}` +
       `.${MSG_BULK_CLASS} .career-bulk-btn:focus-visible{outline:2px solid ${focus};outline-offset:2px;}` +
@@ -2586,21 +2638,14 @@
   /** 实际派发一条消息列表评估：内联 JD 直传 + 复用卡片的多 URL 收尾轮询。 */
   async function startMsgRowEval(key, choice) {
     const res = msgResolved.get(key);
-    if (!res) {
-      markMsgBulkDispatched(key);
-      return false;
-    }
+    if (!res) return false;
     const primaryKey = normalizeUrl(res.url);
-    if (!primaryKey) {
-      markMsgBulkDispatched(key);
-      return false;
-    }
+    if (!primaryKey) return false;
     if (
       msgEvalInFlight.has(primaryKey) ||
       cardEvalsInFlight.has(primaryKey) ||
       chatEvalInFlight.has(primaryKey)
     ) {
-      markMsgBulkDispatched(primaryKey);
       return false;
     }
     msgEvalInFlight.add(primaryKey);
@@ -2625,18 +2670,7 @@
     } catch (err) {
       fail(err && err.message ? err.message : String(err));
       return false;
-    } finally {
-      markMsgBulkDispatched(primaryKey);
     }
-  }
-
-  /** 批量派发进度：按主键移除目标；全部派发完后收起进度态。 */
-  function markMsgBulkDispatched(key) {
-    if (!msgBulkRun || !key || !msgBulkRun.keys.has(key)) return;
-    msgBulkRun.keys.delete(key);
-    msgBulkRun.done = msgBulkRun.total - msgBulkRun.keys.size;
-    if (msgBulkRun.keys.size === 0) msgBulkRun = null;
-    if (!invalidated) renderMsgList();
   }
 
   /** 消息列表评估收尾：解锁按钮；列表场景不自动切走报告页，只提示结果。 */
@@ -2785,6 +2819,24 @@
     el.className = MSG_BULK_CLASS;
     el.setAttribute(MSG_BULK_ATTR, "1");
     el.addEventListener("click", (ev) => ev.stopPropagation());
+    const status = document.createElement("span");
+    status.className = "career-bulk-status";
+    status.hidden = true;
+    const spin = document.createElement("span");
+    spin.className = "career-bulk-spin";
+    spin.hidden = true;
+    const text = document.createElement("span");
+    text.className = "career-bulk-text";
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "career-bulk-stop";
+    stop.hidden = true;
+    stop.textContent = "停止";
+    stop.title = "停止后不再派发新的评估，已派发的继续在后台运行";
+    stop.addEventListener("click", onMsgBulkStop);
+    status.appendChild(spin);
+    status.appendChild(text);
+    status.appendChild(stop);
     const split = document.createElement("span");
     split.className = "career-bulk-split";
     const btn = document.createElement("button");
@@ -2810,6 +2862,7 @@
     });
     split.appendChild(btn);
     split.appendChild(arrow);
+    el.appendChild(status);
     el.appendChild(split);
     msgBulkEl = el;
     return el;
@@ -2841,20 +2894,46 @@
   }
 
   function paintMsgBulk(el, view) {
-    const fp = `${view.visible ? 1 : 0}:${view.disabled ? 1 : 0}:${view.text}:${view.title}`;
+    const fp = [
+      view.visible ? 1 : 0,
+      view.disabled ? 1 : 0,
+      view.showSplit ? 1 : 0,
+      view.showStop ? 1 : 0,
+      view.showSpin ? 1 : 0,
+      view.tone || "",
+      view.text || "",
+      view.title || "",
+    ].join("|");
     if (el.dataset.careerMsgBulkFp === fp) return;
     el.dataset.careerMsgBulkFp = fp;
     el.hidden = !view.visible;
+    el.classList.remove("tone-idle", "tone-done", "tone-stopped");
+    if (view.tone) el.classList.add("tone-" + view.tone);
+    const status = el.querySelector(".career-bulk-status");
+    const spin = el.querySelector(".career-bulk-spin");
+    const text = el.querySelector(".career-bulk-text");
+    const stop = el.querySelector(".career-bulk-stop");
+    const split = el.querySelector(".career-bulk-split");
     const btn = el.querySelector(".career-bulk-btn");
     const arrow = el.querySelector(".career-bulk-arrow");
     if (!btn) return;
+    // 运行/汇总时状态区显示文字；空闲时只留分段按钮。
+    const showStatus = !!view.showStop || !!view.showSpin || !view.showSplit;
+    if (status) status.hidden = !showStatus;
+    if (spin) spin.hidden = !view.showSpin;
+    if (stop) stop.hidden = !view.showStop;
+    if (text) {
+      text.textContent = view.text || "";
+      text.title = view.title || "";
+    }
+    if (split) split.hidden = !view.showSplit;
     btn.disabled = !!view.disabled;
-    btn.textContent = view.text;
+    btn.textContent = view.text || "";
     btn.title = view.title || "";
     if (arrow) arrow.disabled = !!view.disabled;
   }
 
-  function renderMsgBulk(pending) {
+  function renderMsgBulk() {
     if (
       typeof site.msgListBulkMount !== "function" ||
       !CHIPS ||
@@ -2863,13 +2942,26 @@
       removeMsgBulk();
       return;
     }
-    const view = CHIPS.msgBulkView({
-      pending,
-      active: !!msgBulkRun,
-      preparing: msgBulkPreparing,
-      total: msgBulkRun ? msgBulkRun.total : 0,
-      done: msgBulkRun ? msgBulkRun.done : 0,
-    });
+    let view;
+    const task = msgBulkTask;
+    if (task) {
+      if (task.phase === "loading") {
+        view = CHIPS.msgBulkView({ phase: "loading", loaded: task.loaded });
+      } else if (task.phase === "checking") {
+        view = CHIPS.msgBulkView({ phase: "checking", checked: task.checked, total: task.total });
+      } else {
+        view = CHIPS.msgBulkView({ phase: "evaluating", done: task.done, total: task.total });
+      }
+    } else if (msgBulkSummaryView) {
+      view = CHIPS.msgBulkView({
+        phase: "summary",
+        tone: msgBulkSummaryView.tone,
+        text: msgBulkSummaryView.text,
+        title: msgBulkSummaryView.title,
+      });
+    } else {
+      view = CHIPS.msgBulkView({ phase: "idle" });
+    }
     if (!view.visible) {
       removeMsgBulk();
       return;
@@ -2889,7 +2981,63 @@
     paintMsgBulk(el, view);
   }
 
-  function collectMsgBulkCandidates() {
+  function msgBulkSleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function clearMsgBulkSummary() {
+    if (msgBulkSummaryTimer) {
+      clearTimeout(msgBulkSummaryTimer);
+      msgBulkSummaryTimer = null;
+    }
+    msgBulkSummaryView = null;
+  }
+
+  /** 收尾汇总：栏上显示一段文字，几秒后回到空闲态（期间可再次点击主按钮）。 */
+  function showMsgBulkSummary(view) {
+    if (msgBulkSummaryTimer) clearTimeout(msgBulkSummaryTimer);
+    msgBulkSummaryView = { tone: view.tone || "done", text: view.text || "", title: view.title || "" };
+    msgBulkSummaryTimer = trackTimer(
+      setTimeout(() => {
+        msgBulkSummaryTimer = null;
+        if (msgBulkSummaryView) {
+          msgBulkSummaryView = null;
+          if (!invalidated) renderMsgList();
+        }
+      }, MSG_BULK_SUMMARY_MS),
+    );
+    if (!invalidated) renderMsgList();
+  }
+
+  function onMsgBulkStop(ev) {
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    if (msgBulkTask) msgBulkTask.stop = true;
+  }
+
+  /** 聊天页会话列表的滚动容器：从行元素向上找第一个可滚动祖先（懒加载由它触发）。 */
+  function msgBulkScrollBox() {
+    if (typeof document === "undefined" || !site || typeof site.msgListSelector !== "string") return null;
+    let row = null;
+    try {
+      row = document.querySelector(site.msgListSelector);
+    } catch {
+      row = null;
+    }
+    let p = row ? row.parentElement : null;
+    while (p && p !== document.body && p !== document.documentElement) {
+      if (p.scrollHeight > p.clientHeight + 10) {
+        const oy = typeof getComputedStyle === "function" ? getComputedStyle(p).overflowY : "";
+        if (/(auto|scroll)/.test(oy)) return p;
+      }
+      p = p.parentElement;
+    }
+    return null;
+  }
+
+  function collectMsgRowKeys() {
     const out = [];
     if (!site || typeof site.msgListSelector !== "string" || typeof site.msgListRowKey !== "function") return out;
     let rows;
@@ -2899,66 +3047,253 @@
       return out;
     }
     const seen = new Set();
-    rows.forEach((row) => {
+    for (const row of rows) {
       let key = "";
       try {
         key = site.msgListRowKey(row) || "";
       } catch {
         key = "";
       }
-      if (!key || seen.has(key)) return;
-      const res = msgResolved.get(key);
-      if (!res) return;
-      const st = msgStateFor(res);
-      if (st.full || st.run || st.inFlight) return;
-      const primaryKey = msgLivenessKey(res);
-      if (!primaryKey) return;
+      if (!key || seen.has(key)) continue;
       seen.add(key);
-      out.push({ key, res, primaryKey });
-    });
+      out.push(key);
+    }
     return out;
   }
 
-  /** 「全部评估」：先等未完成的下线判定，再对未下线且未评估的行逐个派发。 */
+  /**
+   * 等某行解析出职位 URL（或超时）。解析失败由渲染层按退避重试；这里只等结果，
+   * 停止时立刻返回 null。
+   */
+  async function msgBulkWaitResolved(key, timeoutMs, task) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const res = msgResolved.get(key);
+      if (res) return res;
+      if (!task || task.stop) return null;
+      if (Date.now() >= deadline) return null;
+      await msgBulkSleep(150);
+    }
+  }
+
+  /** 加载阶段：滚到容器底部触发懒加载，直到行数连续 3 轮不再增加（最多 40 轮）。 */
+  async function msgBulkLoadAll(task) {
+    const countRows = () => {
+      try {
+        return document.querySelectorAll(site.msgListSelector).length;
+      } catch {
+        return 0;
+      }
+    };
+    const remember = () => {
+      for (const key of collectMsgRowKeys()) msgBulkLoadedSeen.add(key);
+    };
+    task.loaded = countRows();
+    remember();
+    if (!invalidated) renderMsgList();
+    const box = msgBulkScrollBox();
+    if (!box) return;
+    const origTop = box.scrollTop;
+    let last = task.loaded;
+    let stable = 0;
+    for (let i = 0; i < MSG_BULK_LOAD_MAX_ROUNDS && stable < MSG_BULK_LOAD_STABLE_ROUNDS; i++) {
+      if (task.stop) break;
+      box.scrollTop = box.scrollHeight;
+      try {
+        box.dispatchEvent(new Event("scroll", { bubbles: true }));
+      } catch {
+        /* 事件派发失败不影响滚动本身 */
+      }
+      await msgBulkSleep(MSG_BULK_LOAD_WAIT_MS);
+      const n = countRows();
+      remember();
+      if (n !== task.loaded) {
+        task.loaded = n;
+        if (!invalidated) renderMsgList();
+      }
+      if (n === last) stable += 1;
+      else {
+        stable = 0;
+        last = n;
+      }
+    }
+    try {
+      box.scrollTop = origTop;
+    } catch {
+      /* 滚动还原失败无碍 */
+    }
+    remember();
+    task.loaded = countRows();
+  }
+
+  /**
+   * 检查阶段：逐行解析职位、剔除已评估 / 在途 / 职位已下线，返回待评估目标
+   * （按 primaryKey 去重，保持列表顺序）。
+   */
+  async function msgBulkCheck(task) {
+    const keys = Array.from(new Set(collectMsgRowKeys().concat(Array.from(msgBulkLoadedSeen))));
+    task.phase = "checking";
+    task.total = keys.length;
+    task.checked = 0;
+    if (!invalidated) renderMsgList();
+    const counts = task.counts;
+    const results = new Map();
+    let lastPaint = 0;
+    const bump = () => {
+      task.checked += 1;
+      const now = Date.now();
+      if (now - lastPaint >= 120) {
+        lastPaint = now;
+        if (!invalidated) renderMsgList();
+      }
+    };
+    await Promise.all(
+      keys.map(async (key) => {
+        if (task.stop) {
+          bump();
+          return;
+        }
+        const res = await msgBulkWaitResolved(key, MSG_BULK_RESOLVE_WAIT_MS, task);
+        if (task.stop) {
+          bump();
+          return;
+        }
+        if (!res) {
+          counts.unresolved += 1;
+          bump();
+          return;
+        }
+        const st = msgStateFor(res);
+        if (st.full) {
+          counts.evaluated += 1;
+          bump();
+          return;
+        }
+        if (st.run || st.inFlight) {
+          counts.inFlight += 1;
+          bump();
+          return;
+        }
+        const primaryKey = msgLivenessKey(res);
+        if (!primaryKey) {
+          counts.unresolved += 1;
+          bump();
+          return;
+        }
+        const offline = await ensureMsgLiveness(key, res).catch(() => false);
+        if (task.stop) {
+          bump();
+          return;
+        }
+        if (offline) {
+          counts.offline += 1;
+          bump();
+          return;
+        }
+        results.set(key, { key, res, primaryKey });
+        bump();
+      }),
+    );
+    const seen = new Set();
+    const targets = [];
+    for (const key of keys) {
+      const t = results.get(key);
+      if (!t || seen.has(t.primaryKey)) continue;
+      seen.add(t.primaryKey);
+      targets.push(t);
+    }
+    return targets;
+  }
+
+  /** 评估阶段：按目标顺序逐个派发；停止后不派发剩余目标。 */
+  async function msgBulkEvaluate(task) {
+    const engines = Array.isArray(task.picks) ? task.picks : [];
+    const targets = task.targets;
+    task.phase = "evaluating";
+    task.total = targets.length;
+    task.done = 0;
+    if (!invalidated) renderMsgList();
+    for (let idx = 0; idx < targets.length; idx++) {
+      if (task.stop) break;
+      // 批量菜单选了多个工具时按目标行顺序轮流分配；未选（主按钮）仍走当前设置。
+      const pick = engines.length ? engines[idx % engines.length] : null;
+      const ok = await startMsgRowEval(targets[idx].key, pick);
+      if (ok) task.counts.eval += 1;
+      else task.counts.fail += 1;
+      task.done = idx + 1;
+      if (!invalidated) renderMsgList();
+    }
+  }
+
+  function msgBulkSummaryFor(task) {
+    const stopped = !!task.stop;
+    if (typeof CHIPS.msgBulkSummary !== "function") {
+      return {
+        tone: stopped ? "stopped" : "done",
+        text: stopped ? "已停止" : `完成：评估 ${task.counts.eval}`,
+        title: "",
+      };
+    }
+    if (stopped) {
+      return CHIPS.msgBulkSummary(task.counts, {
+        stopped: true,
+        phase: task.phase,
+        done: task.done,
+        remaining: Math.max(0, task.total - task.done),
+      });
+    }
+    return CHIPS.msgBulkSummary(task.counts);
+  }
+
+  /**
+   * 「全部评估」：自动滚动加载全部会话 → 逐行检查（剔除已评估 / 在途 / 已下线 /
+   * 解析不到）→ 按所选工具逐个派发未评估职位，并给出阶段进度与收尾汇总。
+   */
   async function onMsgBulkEval(ev, picks) {
     if (ev) {
       ev.preventDefault();
       ev.stopPropagation();
     }
-    if (msgBulkRun || msgBulkPreparing) return;
-    msgBulkPreparing = true;
-    renderMsgList();
+    if (msgBulkTask) return;
+    clearMsgBulkSummary();
+    msgBulkLoadedSeen = new Set();
+    const task = {
+      phase: "loading",
+      picks: Array.isArray(picks) ? picks : [],
+      loaded: 0,
+      checked: 0,
+      total: 0,
+      done: 0,
+      stop: false,
+      counts: { evaluated: 0, offline: 0, inFlight: 0, unresolved: 0, eval: 0, fail: 0 },
+      targets: [],
+    };
+    msgBulkTask = task;
+    let summary = null;
     try {
-      const candidates = collectMsgBulkCandidates();
-      if (!candidates.length) {
-        showToast("没有未下线且未评估的职位", true);
-        return;
+      if (!invalidated) renderMsgList();
+      // 先刷新评估地图与任务快照：检查阶段靠它们排除已评估 / 在途，避免旧数据误判。
+      await refreshEvaluated();
+      await refreshActiveRuns();
+      await msgBulkLoadAll(task);
+      if (!task.stop) {
+        task.targets = await msgBulkCheck(task);
+        if (!task.stop && task.targets.length) await msgBulkEvaluate(task);
       }
-      await Promise.all(candidates.map((c) => ensureMsgLiveness(c.key, c.res).catch(() => false)));
-      const seenTargets = new Set();
-      const targets = collectMsgBulkCandidates().filter((c) => {
-        if (seenTargets.has(c.primaryKey)) return false;
-        const hit = msgLiveness.get(c.primaryKey);
-        if (hit && hit.offline === true) return false;
-        seenTargets.add(c.primaryKey);
-        return true;
-      });
-      if (!targets.length) {
-        showToast("没有未下线且未评估的职位", true);
-        return;
-      }
-      msgBulkRun = { keys: new Set(targets.map((t) => t.primaryKey)), total: targets.length, done: 0 };
-      msgBulkPreparing = false;
-      renderMsgList();
-      // 批量菜单选了多个工具时按目标行顺序轮流分配；未选（主按钮）仍走当前设置。
-      const engines = Array.isArray(picks) ? picks : [];
-      targets.forEach((t, idx) => {
-        const pick = engines.length ? engines[idx % engines.length] : null;
-        startMsgRowEval(t.key, pick);
-      });
+      summary = msgBulkSummaryFor(task);
+    } catch (err) {
+      summary = {
+        tone: "stopped",
+        text: "批量评估中断",
+        title: err && err.message ? String(err.message) : "",
+      };
     } finally {
-      if (msgBulkPreparing) msgBulkPreparing = false;
-      renderMsgList();
+      msgBulkTask = null;
+      if (summary) showMsgBulkSummary(summary);
+      else if (!invalidated) renderMsgList();
+    }
+    if (summary && summary.tone === "done" && /^没有/.test(summary.text || "") && !invalidated) {
+      showToast(summary.text, true);
     }
   }
 
@@ -3972,6 +4307,7 @@
   /** 单张卡的按钮收尾：出在飞集合、恢复按钮。toast 可选（轮询到期用）。 */
   function settleCardEval(key, toast) {
     cardEvalsInFlight.delete(key);
+    bulkEvalKeys.delete(key);
     const btn = cardEvalBtns.get(key);
     cardEvalBtns.delete(key);
     if (btn) {
@@ -3979,6 +4315,13 @@
       btn.textContent = "评估";
     }
     if (toast) showToast(toast, true);
+  }
+
+  /** 批量评估派发的卡收尾：只解锁按钮 + 刷快照，不逐张自动弹报告。 */
+  function finalizeBulkEval(key) {
+    cardEvalPolls.delete(key);
+    settleCardEval(key, null);
+    refreshActiveRuns();
   }
 
   /**
@@ -4025,6 +4368,7 @@
         if (evaluated[url]) {
           if (msgEvalKeys.has(url)) finalizeMsgEval(url);
           else if (chatEvalKeys.has(url)) finalizeChatEval(url);
+          else if (bulkEvalKeys.has(url)) finalizeBulkEval(url);
           else finalizeCardEval(url);
           continue;
         }
@@ -4185,6 +4529,7 @@
     renderDetailPanel();
     renderChatBar();
     renderMsgList();
+    renderApplyBulk();
     if (typeof site.ensureRightPaneButton === "function") site.ensureRightPaneButton();
     requestUrlBackfill();
   }
@@ -4682,6 +5027,7 @@
     // card-status-pure.js 同理：拿不到就不画胶囊（按钮照常可用，不至于整排操作区消失）。
     CHIPS = (typeof window !== "undefined" && window.__careerOpsCardStatusPure) || null;
     EVAL_MENU = (typeof window !== "undefined" && window.__careerOpsEvalMenuPure) || null;
+    APPLY_BULK = (typeof window !== "undefined" && window.__careerOpsApplyBulkPure) || null;
 
     // Diag: snapshot + report DOM state to the background (BOSS blocks DevTools
     // by resizing/kicking the page, so the popup reads this instead). Re-sent on
@@ -4793,6 +5139,7 @@
     renderDetailPanel();
     renderChatBar();
     renderMsgList();
+    renderApplyBulk();
     scheduleAppliedDateSync();
     scheduleBossChatAppliedSync();
 
@@ -4817,6 +5164,8 @@
       renderChatBar();
       // 消息列表：重排/新消息/筛选切换后补动作区（解析未返回的行不占位）。
       renderMsgList();
+      // 51job 投递记录页：列表重渲染后补回「全部评估」栏。
+      renderApplyBulk();
       // 投递记录页 / BOSS 会话：DOM 稳定后自动同步真实投递日期（内部防抖+指纹短路）。
       scheduleAppliedDateSync();
       scheduleBossChatAppliedSync();
@@ -4824,7 +5173,13 @@
     observer.observe(document.body, { childList: true, subtree: true });
 
     // Even if existing + listen for a first sync of the evaluated map.
-    refreshEvaluated().then(() => snap());
+    refreshEvaluated().then(() => {
+      snap();
+      // 51job 投递记录页翻页续跑：评估地图就绪后再分类（避免把已评估误判成待评估）。
+      maybeResumeApplyBulk();
+    });
+    // 用户手动点状态标签 / 分页链接时终止本次「全部评估」，不续跑。
+    document.addEventListener("click", onApplyBulkNavClick, true);
     // Also sync the quick-score map so a detail page opened directly still shows
     // a previous list-page quick eval's badge.
     refreshQuick().then(() => snap());
@@ -5010,6 +5365,560 @@
         })
         .catch(() => {});
     }, 1500);
+  }
+
+  // ---- 51job 投递记录页「全部评估（自动翻页）」 ------------------------------
+  //
+  // my_apply.php 是服务端分页（?page=N 整页跳转）。点「全部评估」后：
+  //   1) 不在第 1 页先整页跳到第 1 页；运行态存 sessionStorage，换页后自动续跑；
+  //   2) 每页等评估地图/任务快照就绪，逐卡派发（已评估 / 在途跳过，页内去重）；
+  //   3) 沿站点自己的「下一页」链接翻到末页，末页收尾显示汇总。
+  // 停止 / 用户点状态标签或分页链接 → 清掉运行态，不再翻页派发。
+  const APPLY_BULK_STORE_PREFIX = "career-ext-apply-bulk:";
+  const APPLY_BULK_CSS_ID = "career-ext-apply-bulk-css";
+  const APPLY_BULK_EL_ID = "career-ext-apply-bulk";
+  const APPLY_BULK_LOAD_WAIT_MS = 8000;
+  let applyBulkEl = null;
+  let applyBulkRun = null; // { active, startedAt, picks, counts, seenUrls:Set, stop, finished }
+  let applyBulkStatus = { text: "", title: "" };
+  let applyBulkSummary = null; // { text, title, tone }
+  let applyBulkSummaryTimer = null;
+  let applyBulkResumeChecked = false;
+  let applyBulkPendingTimer = null;
+
+  function applyBulkSleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function applyBulkStoreKey() {
+    let path = "";
+    try {
+      path = location.pathname || "";
+    } catch {
+      path = "";
+    }
+    return APPLY_BULK_STORE_PREFIX + ((site && site.source) || "site") + ":" + path;
+  }
+
+  function saveApplyRun(run) {
+    if (!APPLY_BULK || !run) return;
+    try {
+      const payload = {
+        active: run.active !== false,
+        startedAt: run.startedAt,
+        picks: run.picks,
+        counts: run.counts,
+        seenUrls: Array.from(run.seenUrls || []),
+      };
+      sessionStorage.setItem(applyBulkStoreKey(), APPLY_BULK.serializeApplyRun(payload));
+    } catch {
+      /* sessionStorage 不可用（隐私模式等）：翻页续跑失效，其余流程照常 */
+    }
+  }
+
+  function loadStoredApplyRun() {
+    if (!APPLY_BULK) return null;
+    try {
+      const raw = sessionStorage.getItem(applyBulkStoreKey());
+      if (!raw) return null;
+      return APPLY_BULK.parseApplyRun(raw, Date.now());
+    } catch {
+      return null;
+    }
+  }
+
+  function clearStoredApplyRun() {
+    try {
+      sessionStorage.removeItem(applyBulkStoreKey());
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function ensureApplyBulkCss() {
+    if (typeof document === "undefined" || document.getElementById(APPLY_BULK_CSS_ID)) return;
+    const style = document.createElement("style");
+    style.id = APPLY_BULK_CSS_ID;
+    style.textContent =
+      ".career-apply-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:39px;padding:7px 20px;border-bottom:1px solid #f2f3f5;background:#fff;box-sizing:border-box;}" +
+      ".career-apply-bar[hidden],.career-apply-bar [hidden]{display:none!important;}" +
+      ".career-apply-status{display:flex;align-items:center;gap:8px;min-width:0;font-family:system-ui,sans-serif;font-size:12px;line-height:1;}" +
+      ".career-apply-spin{width:11px;height:11px;flex:0 0 auto;border-radius:50%;border:2px solid #d5ece4;border-top-color:#00c68d;animation:career-apply-spin .8s linear infinite;}" +
+      "@keyframes career-apply-spin{to{transform:rotate(360deg);}}" +
+      ".career-apply-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#1f2329;}" +
+      ".career-apply-bar.tone-idle .career-apply-text{color:#6b7280;}" +
+      ".career-apply-bar.tone-done .career-apply-text{color:#047857;}" +
+      ".career-apply-bar.tone-stopped .career-apply-text{color:#b45309;}" +
+      ".career-apply-stop{flex:0 0 auto;height:22px;padding:0 8px;border:1px solid #d9dde3;border-radius:5px;background:#fff;color:#495060;font:500 11.5px/1 system-ui,sans-serif;cursor:pointer;}" +
+      ".career-apply-stop:hover{background:#f6f7f9;}" +
+      ".career-apply-split{display:inline-flex;align-items:stretch;height:24px;flex:none;margin-left:auto;border-radius:6px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.18);}" +
+      ".career-apply-btn{display:inline-flex;align-items:center;justify-content:center;height:24px;padding:0 10px;border:0;background:#00c68d;color:#fff;font:600 12px/1 system-ui,sans-serif;cursor:pointer;white-space:nowrap;}" +
+      ".career-apply-arrow{display:inline-flex;align-items:center;justify-content:center;width:24px;padding:0;border:0;border-left:1px solid rgba(0,0,0,.16);background:#00b17e;color:#fff;cursor:pointer;}" +
+      ".career-apply-btn:hover,.career-apply-arrow:hover{filter:brightness(.95);}" +
+      ".career-apply-btn:focus-visible,.career-apply-arrow:focus-visible,.career-apply-stop:focus-visible{outline:2px solid #3370ff;outline-offset:2px;}" +
+      ".career-apply-btn[disabled],.career-apply-arrow[disabled]{opacity:.68;cursor:default;filter:none;}";
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function ensureApplyBulkEl() {
+    if (applyBulkEl && applyBulkEl.parentNode) return applyBulkEl;
+    const el = document.createElement("div");
+    el.id = APPLY_BULK_EL_ID;
+    el.className = "career-apply-bar tone-idle";
+    el.setAttribute("data-career-apply-bulk", "1");
+    el.addEventListener("click", (ev) => ev.stopPropagation());
+    const status = document.createElement("div");
+    status.className = "career-apply-status";
+    const spin = document.createElement("span");
+    spin.className = "career-apply-spin";
+    spin.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    text.className = "career-apply-text";
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "career-apply-stop";
+    stop.textContent = "停止";
+    stop.hidden = true;
+    stop.addEventListener("click", onApplyBulkStop);
+    status.appendChild(spin);
+    status.appendChild(text);
+    status.appendChild(stop);
+    const split = document.createElement("span");
+    split.className = "career-apply-split";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "career-apply-btn";
+    btn.textContent = (CHIPS && CHIPS.MSG_BULK_TEXT) || "全部评估";
+    btn.title = "自动翻页评估全部投递记录里的未评估职位（已评估、在途的自动跳过）";
+    btn.addEventListener("click", onApplyBulkMain);
+    const arrow = document.createElement("button");
+    arrow.type = "button";
+    arrow.className = "career-apply-arrow";
+    arrow.title = "选择本次批量评估用的 AI 工具";
+    arrow.setAttribute("aria-label", "选择本次批量评估用的 AI 工具");
+    arrow.setAttribute("aria-haspopup", "menu");
+    arrow.innerHTML = CHEVRON_SVG;
+    arrow.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (applyBulkRun && applyBulkRun.active) return;
+      openEvalMenu(arrow, (picks) => startApplyBulk(picks), {
+        mode: "batch",
+        total: applyBulkPendingCount(),
+      });
+    });
+    split.appendChild(btn);
+    split.appendChild(arrow);
+    el.appendChild(status);
+    el.appendChild(split);
+    applyBulkEl = el;
+    return el;
+  }
+
+  function removeApplyBulk() {
+    if (applyBulkEl && applyBulkEl.parentNode) applyBulkEl.parentNode.removeChild(applyBulkEl);
+    applyBulkEl = null;
+  }
+
+  function placeApplyBulk(el, mount) {
+    const before = mount.before && mount.before.parentNode === mount.parent ? mount.before : null;
+    if (before) {
+      if (el.parentNode !== mount.parent || el.nextSibling !== before) mount.parent.insertBefore(el, before);
+      return;
+    }
+    if (el.parentNode !== mount.parent) mount.parent.insertBefore(el, mount.parent.firstChild);
+  }
+
+  function paintApplyBulk(el, view) {
+    const fp = [
+      view.visible ? 1 : 0,
+      view.busy ? 1 : 0,
+      view.showSplit ? 1 : 0,
+      view.showStop ? 1 : 0,
+      view.showSpin ? 1 : 0,
+      view.tone,
+      view.text,
+      view.title,
+    ].join("|");
+    if (el.dataset.careerApplyBulkFp === fp) return;
+    el.dataset.careerApplyBulkFp = fp;
+    el.hidden = !view.visible;
+    el.className = "career-apply-bar tone-" + view.tone;
+    const spin = el.querySelector(".career-apply-spin");
+    const txt = el.querySelector(".career-apply-text");
+    const stop = el.querySelector(".career-apply-stop");
+    const split = el.querySelector(".career-apply-split");
+    const btn = el.querySelector(".career-apply-btn");
+    const arrow = el.querySelector(".career-apply-arrow");
+    if (spin) spin.hidden = !view.showSpin;
+    if (stop) stop.hidden = !view.showStop;
+    if (split) split.hidden = !view.showSplit;
+    if (txt) {
+      txt.textContent = view.text;
+      txt.title = view.title || "";
+    }
+    if (btn) {
+      btn.disabled = !!view.busy;
+      if (view.showSplit) btn.textContent = (CHIPS && CHIPS.MSG_BULK_TEXT) || "全部评估";
+    }
+    if (arrow) arrow.disabled = !!view.busy;
+  }
+
+  function applyPageCards() {
+    const out = [];
+    if (!site || typeof site.cardIsList !== "function") return out;
+    let nodes;
+    try {
+      nodes = document.querySelectorAll(site.cardSelector);
+    } catch {
+      return out;
+    }
+    nodes.forEach((card) => {
+      let ok = false;
+      try {
+        ok = site.cardIsList(card);
+      } catch {
+        ok = false;
+      }
+      if (!ok) return;
+      const url = typeof site.cardUrl === "function" ? site.cardUrl(card) : null;
+      if (!url) return;
+      const key = normalizeUrl(url);
+      if (!key) return;
+      out.push({ card, url, key });
+    });
+    return out;
+  }
+
+  function applyBulkPendingCount() {
+    let pending = 0;
+    for (const c of applyPageCards()) {
+      if (evaluated[c.key]) continue;
+      if (activeRunsByKey[c.key] || cardEvalsInFlight.has(c.key)) continue;
+      pending += 1;
+    }
+    return pending;
+  }
+
+  function renderApplyBulk() {
+    if (!site || typeof site.applyBulkMount !== "function") {
+      removeApplyBulk();
+      return;
+    }
+    let mount = null;
+    try {
+      mount = site.applyBulkMount();
+    } catch {
+      mount = null;
+    }
+    if (!mount || !mount.parent) {
+      removeApplyBulk();
+      return;
+    }
+    if (!APPLY_BULK) return;
+    ensureApplyBulkCss();
+    let info = null;
+    try {
+      info = typeof site.applyPageInfo === "function" ? site.applyPageInfo() : null;
+    } catch {
+      info = null;
+    }
+    let view;
+    if (applyBulkRun && applyBulkRun.active) {
+      view = APPLY_BULK.applyBulkView({ phase: "busy", text: applyBulkStatus.text, title: applyBulkStatus.title });
+    } else if (applyBulkSummary) {
+      view = APPLY_BULK.applyBulkView({
+        phase: applyBulkSummary.tone === "stopped" ? "stopped" : "done",
+        text: applyBulkSummary.text,
+        title: applyBulkSummary.title,
+      });
+    } else {
+      const page = info ? info.page : 1;
+      const totalPages = info ? info.totalPages : 1;
+      view = APPLY_BULK.applyBulkView({
+        phase: "idle",
+        text: APPLY_BULK.applyIdleHint(page, totalPages, applyBulkPendingCount()),
+        title: "自动翻页评估全部投递记录里的未评估职位（已评估、在途的自动跳过）",
+      });
+    }
+    const el = ensureApplyBulkEl();
+    placeApplyBulk(el, mount);
+    paintApplyBulk(el, view);
+  }
+
+  function setApplyBusy(text, title) {
+    applyBulkStatus = { text: text || "", title: title || "" };
+    renderApplyBulk();
+  }
+
+  function clearApplySummaryTimer() {
+    if (applyBulkSummaryTimer) {
+      clearTimeout(applyBulkSummaryTimer);
+      applyBulkSummaryTimer = null;
+    }
+  }
+
+  function clearApplySummary() {
+    clearApplySummaryTimer();
+    applyBulkSummary = null;
+  }
+
+  function showApplySummary(summary, holdMs) {
+    if (!summary || !APPLY_BULK) return;
+    clearApplySummaryTimer();
+    applyBulkSummary = { text: summary.text, title: summary.title || "", tone: summary.tone || "done" };
+    renderApplyBulk();
+    if (summary.toast) showToast(summary.toast, false);
+    if (holdMs > 0) {
+      applyBulkSummaryTimer = trackTimer(
+        setTimeout(() => {
+          applyBulkSummaryTimer = null;
+          if (applyBulkSummary && applyBulkSummary.text === summary.text) {
+            applyBulkSummary = null;
+            renderApplyBulk();
+          }
+        }, holdMs),
+      );
+    }
+  }
+
+  function waitApplyCards(run) {
+    const deadline = Date.now() + APPLY_BULK_LOAD_WAIT_MS;
+    const ready = () => {
+      if (applyPageCards().length > 0) return true;
+      // 无记录的空页：分页条或 .apox 出现即视为页面已就绪，按 0 条处理。
+      return !!(document.querySelector(".exrt .apox") || document.querySelector(".dw_page"));
+    };
+    if (ready()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const tick = () => {
+        if (run && (run.stop || run.finished)) {
+          resolve();
+          return;
+        }
+        if (ready() || Date.now() >= deadline) {
+          resolve();
+          return;
+        }
+        applyBulkPendingTimer = setTimeout(tick, 250);
+      };
+      applyBulkPendingTimer = setTimeout(tick, 250);
+    });
+  }
+
+  async function dispatchApplyBulkCard(run, c, pick) {
+    return startCardEval(c.card, c.url, pick, {
+      bulk: true,
+      shouldAbort: () => !!(run && (run.stop || run.finished)),
+    });
+  }
+
+  async function runApplyBulkPage(run, info) {
+    const page = info.page || 1;
+    const totalPages = info.totalPages || 1;
+    if (!info.resumed) setApplyBusy("第 " + page + "/" + totalPages + " 页 · 准备评估…", "正在读取已评估记录");
+    try {
+      await refreshEvaluated();
+      await refreshActiveRuns();
+    } catch {
+      /* 读不到就按当前页内状态判定 */
+    }
+    if (run.stop || run.finished) return;
+    await waitApplyCards(run);
+    if (run.stop || run.finished) return;
+
+    const cards = applyPageCards();
+    let skipEval = 0;
+    let skipInFlight = 0;
+    const cands = [];
+    for (const c of cards) {
+      if (run.seenUrls.has(c.key)) continue;
+      run.seenUrls.add(c.key);
+      if (evaluated[c.key]) {
+        skipEval += 1;
+        run.counts.skipEvaluated += 1;
+        continue;
+      }
+      if (activeRunsByKey[c.key] || cardEvalsInFlight.has(c.key)) {
+        skipInFlight += 1;
+        run.counts.skipInFlight += 1;
+        continue;
+      }
+      cands.push(c);
+    }
+    if (skipEval || skipInFlight) saveApplyRun(run);
+
+    if (!cands.length) {
+      setApplyBusy(
+        "第 " + page + "/" + totalPages + " 页 · 没有需要评估的职位",
+        "本页 " + cards.length + " 条：已评估 " + skipEval + " · 在途 " + skipInFlight,
+      );
+      await applyBulkSleep(420);
+      if (run.stop || run.finished) return finishApplyStopped(run);
+    } else {
+      setApplyBusy(
+        "第 " + page + "/" + totalPages + " 页 · 评估中 0/" + cands.length,
+        "本页待评估 " + cands.length + " 个",
+      );
+      let dispatched = 0;
+      for (const c of cands) {
+        if (run.stop || run.finished) return finishApplyStopped(run);
+        const pick = run.picks.length ? run.picks[dispatched % run.picks.length] : null;
+        setApplyBusy(
+          "第 " + page + "/" + totalPages + " 页 · 评估中 " + dispatched + "/" + cands.length,
+          "本页待评估 " + cands.length + " 个",
+        );
+        const ok = await dispatchApplyBulkCard(run, c, pick);
+        if (run.stop || run.finished) return finishApplyStopped(run);
+        if (ok) run.counts.eval += 1;
+        else run.counts.fail += 1;
+        dispatched += 1;
+        saveApplyRun(run);
+        setApplyBusy(
+          "第 " + page + "/" + totalPages + " 页 · 评估中 " + dispatched + "/" + cands.length,
+          "已派发累计 " + run.counts.eval + " 个",
+        );
+        await applyBulkSleep(60);
+      }
+    }
+    if (run.stop || run.finished) return finishApplyStopped(run);
+
+    if (info.nextUrl) {
+      saveApplyRun(run);
+      setApplyBusy("正在翻到第 " + (page + 1) + " 页…", "共 " + totalPages + " 页");
+      await applyBulkSleep(300);
+      if (run.stop || run.finished) return finishApplyStopped(run);
+      location.href = info.nextUrl;
+      return;
+    }
+    finishApplyDone(run);
+  }
+
+  function finishApplyDone(run) {
+    if (!run || run.finished) return;
+    run.finished = true;
+    run.active = false;
+    if (applyBulkRun === run) applyBulkRun = null;
+    clearStoredApplyRun();
+    const summary = APPLY_BULK.applySummary(run.counts, {});
+    const empty = summary.text === "没有需要评估的职位";
+    showApplySummary(summary, empty ? 3200 : 5200);
+  }
+
+  function finishApplyStopped(run) {
+    if (!run || run.finished) return;
+    run.finished = true;
+    run.stop = true;
+    run.active = false;
+    if (applyBulkRun === run) applyBulkRun = null;
+    clearStoredApplyRun();
+    const summary = APPLY_BULK.applySummary(run.counts, { stopped: true });
+    showApplySummary(summary, 3200);
+  }
+
+  async function startApplyBulk(rawPicks) {
+    if (applyBulkRun && applyBulkRun.active) return;
+    if (!APPLY_BULK || typeof site.applyBulkMount !== "function") return;
+    let info = null;
+    try {
+      info = typeof site.applyPageInfo === "function" ? site.applyPageInfo() : null;
+    } catch {
+      info = null;
+    }
+    if (!info) {
+      showToast("当前页面不支持全部评估", true);
+      return;
+    }
+    clearApplySummary();
+    const run = {
+      active: true,
+      startedAt: Date.now(),
+      picks: APPLY_BULK.cleanPicks(rawPicks || []),
+      counts: APPLY_BULK.newCounts(),
+      seenUrls: new Set(),
+      stop: false,
+      finished: false,
+    };
+    applyBulkRun = run;
+    if ((info.page || 1) > 1 && info.page1Url) {
+      saveApplyRun(run);
+      setApplyBusy("正在回到第 1 页…", "从第 1 页开始自动翻页评估");
+      await applyBulkSleep(320);
+      if (run.stop || run.finished) return finishApplyStopped(run);
+      location.href = info.page1Url;
+      return;
+    }
+    await runApplyBulkPage(run, info);
+  }
+
+  function onApplyBulkMain(ev) {
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    startApplyBulk(null);
+  }
+
+  function onApplyBulkStop(ev) {
+    if (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    if (!applyBulkRun || !applyBulkRun.active) return;
+    const run = applyBulkRun;
+    run.stop = true;
+    finishApplyStopped(run);
+  }
+
+  async function maybeResumeApplyBulk() {
+    if (applyBulkResumeChecked) return;
+    applyBulkResumeChecked = true;
+    if (!APPLY_BULK || typeof site.applyBulkMount !== "function") return;
+    const stored = loadStoredApplyRun();
+    if (!stored) return;
+    let info = null;
+    try {
+      info = typeof site.applyPageInfo === "function" ? site.applyPageInfo() : null;
+    } catch {
+      info = null;
+    }
+    if (!info) {
+      clearStoredApplyRun();
+      return;
+    }
+    clearApplySummary();
+    const run = {
+      active: true,
+      startedAt: stored.startedAt,
+      picks: stored.picks,
+      counts: stored.counts,
+      seenUrls: new Set(stored.seenUrls || []),
+      stop: false,
+      finished: false,
+    };
+    applyBulkRun = run;
+    await runApplyBulkPage(run, Object.assign({}, info, { resumed: true }));
+  }
+
+  /** 用户手动点状态标签 / 分页链接：终止本次运行，翻页后不续跑。 */
+  function onApplyBulkNavClick(ev) {
+    if (!applyBulkRun || !applyBulkRun.active) return;
+    const target = ev && ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    if (applyBulkEl && applyBulkEl.contains(target)) return;
+    const a = target.closest("a[href]");
+    if (!a) return;
+    const href = a.getAttribute("href") || "";
+    const inPager = !!(a.closest(".dw_page") || a.closest(".myStates") || /[?&]page=\d+/.test(href));
+    if (!inPager) return;
+    const run = applyBulkRun;
+    run.stop = true;
+    run.finished = true;
+    run.active = false;
+    applyBulkRun = null;
+    clearStoredApplyRun();
+    clearApplySummary();
+    renderApplyBulk();
   }
 
   function start(siteDef) {

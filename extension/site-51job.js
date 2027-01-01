@@ -270,6 +270,88 @@
     return null;
   }
 
+  // ---- 投递记录页「全部评估（自动翻页）」挂载与分页信息 --------------------
+
+  /** 投递记录页的列表容器：.exmsg（状态标签下方、.apox 上方）属该页独有。 */
+  function applyBulkMount() {
+    if (typeof document === "undefined" || typeof location === "undefined") return null;
+    if (!/my_apply\.php/i.test(location.pathname || "")) return null;
+    const exmsg = document.querySelector(".exmsg");
+    if (!exmsg) return null;
+    const apox = exmsg.querySelector(".apox");
+    return { parent: exmsg, before: apox && apox.parentNode === exmsg ? apox : null };
+  }
+
+  /**
+   * 投递记录页分页信息（服务端分页，?page=N 整页跳转）：
+   *   page 当前页 / totalPages 总页数 / nextUrl 下一页链接（末页为空串）/ page1Url 首页地址。
+   * 当前页优先取 URL 的 page 参数，缺省再看分页条当前项；首页地址 = 当前 URL 去掉 page 参数
+   * （保留当前 tagType 筛选），这样从第 2 页点「全部评估」先回到当前筛选的第 1 页。
+   */
+  function applyPageInfo() {
+    if (typeof document === "undefined" || typeof location === "undefined") return null;
+    const exmsg = document.querySelector(".exmsg");
+    if (!exmsg) return null;
+    const href = typeof location.href === "string" ? location.href : "";
+    let u = null;
+    try {
+      u = new URL(href, "https://i.51job.com");
+    } catch {
+      u = null;
+    }
+    const path = (u && u.pathname) || location.pathname || "";
+    if (!/\/userset\/my_apply\.php$/i.test(path)) return null;
+
+    let page = 1;
+    if (u) {
+      const q = Number(u.searchParams.get("page"));
+      if (Number.isFinite(q) && q >= 1) page = Math.trunc(q);
+    }
+    if (page === 1) {
+      const on = document.querySelector(".dw_page .p_in li.on");
+      const m = on ? /^(\d+)$/.exec((on.textContent || "").replace(/\s+/g, "")) : null;
+      if (m) page = Number(m[1]) || 1;
+    }
+
+    const dw = document.querySelector(".dw_page");
+    let totalPages = 1;
+    const dwText = dw ? (dw.textContent || "").replace(/\s+/g, "") : "";
+    const tm = /共(\d+)页/.exec(dwText);
+    if (tm) {
+      totalPages = Math.max(1, Number(tm[1]) || 1);
+    } else if (dw) {
+      for (const a of dw.querySelectorAll("a[href]")) {
+        const hm = /[?&]page=(\d+)/.exec(a.getAttribute("href") || "");
+        if (hm) totalPages = Math.max(totalPages, Number(hm[1]) || 1);
+      }
+      for (const li of dw.querySelectorAll(".p_in li")) {
+        const nm = /^(\d+)$/.exec((li.textContent || "").replace(/\s+/g, ""));
+        if (nm) totalPages = Math.max(totalPages, Number(nm[1]) || 1);
+      }
+    }
+
+    let nextUrl = "";
+    if (dw) {
+      for (const a of dw.querySelectorAll("a[href]")) {
+        if (!/下一页/.test((a.textContent || "").replace(/\s+/g, ""))) continue;
+        try {
+          const nu = new URL(a.getAttribute("href") || "", href || "https://i.51job.com/");
+          if (/^https?:$/.test(nu.protocol)) nextUrl = nu.href;
+        } catch {
+          nextUrl = "";
+        }
+        break;
+      }
+    }
+
+    let page1Url = "";
+    if (u) {
+      u.searchParams.delete("page");
+      page1Url = u.href;
+    }
+    return { page, totalPages, nextUrl, page1Url };
+  }
+
   // ---- 每卡操作区（快评 / 评估 + 状态胶囊）--------------------------------
 
   /**
@@ -364,6 +446,9 @@
       if (!parent) return null;
       return { parent, before: parent.firstElementChild || null };
     },
+    // 投递记录页「全部评估」栏挂载点与分页信息（自动翻页用）。
+    applyBulkMount,
+    applyPageInfo,
   };
 
   // 浏览器环境：交给 core 启动；非浏览器（node 单测）只导出纯函数，
@@ -381,6 +466,8 @@
         extractDetailJd,
         extractPosterName,
         findNextPageBtn,
+        applyBulkMount,
+        applyPageInfo,
       };
     }
     return;

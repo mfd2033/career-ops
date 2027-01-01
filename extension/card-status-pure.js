@@ -216,7 +216,7 @@
   const MSG_OFFLINE_TITLE = "职位已下线，无法评估";
   // 列表顶部「全部评估」按钮文案。
   const MSG_BULK_TEXT = "全部评估";
-  const MSG_BULK_TITLE = "评估所有未下线且未评估的职位";
+  const MSG_BULK_TITLE = "自动滚动加载全部会话，剔除已评估和职位已下线的，再按所选 AI 工具评估";
 
   /**
    * 卡片「评估」按钮的状态派生：与状态胶囊同源（/api/active-runs 快照 + 页内在飞）。
@@ -318,25 +318,141 @@
   }
 
   /**
-   * 消息列表顶部「全部评估」操作栏视图。
-   * 只要列表里还有「未下线且未评估」的行就显示；批量派发期间显示进度并禁用，
-   * 派发结束后若无剩余可评估行则隐藏。
-   * @param {{pending?: number, active?: boolean, total?: number, done?: number, preparing?: boolean}} [p]
+   * 消息列表顶部「全部评估」操作栏视图（自动加载全部会话 → 检查 → 评估）。
+   * 栏固定显示：空闲时只出分段按钮；运行中显示转圈 + 进度文字 + 停止，隐藏按钮；
+   * 收尾时显示一行汇总（完成 / 没有需要评估的职位 / 已停止）。
+   * @param {{phase?: "idle"|"loading"|"checking"|"evaluating"|"summary",
+   *   loaded?: number, checked?: number, total?: number, done?: number,
+   *   tone?: "done"|"stopped", text?: string, title?: string}} [p]
    */
   function msgBulkView(p = {}) {
-    const pending = Number.isFinite(Number(p.pending)) ? Math.max(0, Math.floor(Number(p.pending))) : 0;
-    const active = !!p.active || !!p.preparing;
-    const total = Number.isFinite(Number(p.total)) ? Math.max(0, Math.floor(Number(p.total))) : 0;
-    const doneRaw = Number.isFinite(Number(p.done)) ? Math.max(0, Math.floor(Number(p.done))) : 0;
-    const done = total > 0 ? Math.min(doneRaw, total) : doneRaw;
-    const visible = active || pending > 0;
-    let text = MSG_BULK_TEXT;
-    if (active) text = total > 0 ? `评估中 ${done}/${total}…` : "评估中…";
+    const num = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
+    const phase = typeof p.phase === "string" ? p.phase : "idle";
+    if (phase === "loading") {
+      return {
+        visible: true,
+        disabled: true,
+        busy: true,
+        showSplit: false,
+        showStop: true,
+        showSpin: true,
+        tone: "busy",
+        text: `加载会话中… ${num(p.loaded)} 条`,
+        title: "正在滚动加载全部会话",
+      };
+    }
+    if (phase === "checking") {
+      const total = num(p.total);
+      const checked = total > 0 ? Math.min(num(p.checked), total) : num(p.checked);
+      return {
+        visible: true,
+        disabled: true,
+        busy: true,
+        showSplit: false,
+        showStop: true,
+        showSpin: true,
+        tone: "busy",
+        text: `检查会话 ${checked}/${total}`,
+        title: "逐个检查会话：剔除已评估、职位已下线、在途的会话",
+      };
+    }
+    if (phase === "evaluating") {
+      const total = num(p.total);
+      const done = total > 0 ? Math.min(num(p.done), total) : num(p.done);
+      return {
+        visible: true,
+        disabled: true,
+        busy: true,
+        showSplit: false,
+        showStop: true,
+        showSpin: true,
+        tone: "busy",
+        text: total > 0 ? `评估中 ${done}/${total}` : "评估中…",
+        title: "按所选 AI 工具逐个派发评估",
+      };
+    }
+    if (phase === "summary") {
+      return {
+        visible: true,
+        disabled: false,
+        busy: false,
+        showSplit: false,
+        showStop: false,
+        showSpin: false,
+        tone: p.tone === "stopped" ? "stopped" : "done",
+        text: String(p.text || ""),
+        title: String(p.title || ""),
+      };
+    }
     return {
-      visible,
-      disabled: active,
-      text,
-      title: active ? "正在批量评估" : MSG_BULK_TITLE,
+      visible: true,
+      disabled: false,
+      busy: false,
+      showSplit: true,
+      showStop: false,
+      showSpin: false,
+      tone: "idle",
+      text: MSG_BULK_TEXT,
+      title: MSG_BULK_TITLE,
+    };
+  }
+
+  /**
+   * 聊天页「全部评估」收尾汇总文案。
+   * counts: { evaluated, offline, inFlight, unresolved, eval, fail }
+   * opts: { stopped?, phase?: "loading"|"checking"|"evaluating", done?, remaining? }
+   */
+  function msgBulkSummary(counts, opts = {}) {
+    const num = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
+    const c = counts && typeof counts === "object" ? counts : {};
+    const evaluated = num(c.evaluated);
+    const offline = num(c.offline);
+    const inFlight = num(c.inFlight);
+    const unresolved = num(c.unresolved);
+    const fail = num(c.fail);
+    if (opts.stopped) {
+      const phase = typeof opts.phase === "string" ? opts.phase : "evaluating";
+      if (phase === "evaluating") {
+        const done = num(opts.done);
+        const remaining = num(opts.remaining);
+        return {
+          tone: "stopped",
+          text: `已停止：已派发 ${done} 个，剩余 ${remaining} 个未开始`,
+          title: `已停止：已派发 ${done} 个，剩余 ${remaining} 个未开始；已派发的评估继续在后台运行`,
+        };
+      }
+      const phaseName = phase === "checking" ? "检查" : "加载";
+      return {
+        tone: "stopped",
+        text: `已停止：在${phaseName}阶段中止，未派发评估`,
+        title: `已停止：在${phaseName}阶段中止，未派发评估`,
+      };
+    }
+    const evalCount = num(opts.eval != null ? opts.eval : c.eval);
+    if (!evalCount) {
+      const extra = inFlight ? ` · 在途 ${inFlight}` : "";
+      return {
+        tone: "done",
+        text: "没有需要评估的职位",
+        title:
+          "没有需要评估的职位（已评估 " +
+          evaluated +
+          " · 已下线 " +
+          offline +
+          extra +
+          (fail ? ` · 失败 ${fail}` : "") +
+          "）",
+      };
+    }
+    const skipped = evaluated + offline + inFlight + unresolved;
+    const parts = [`已评估 ${evaluated}`, `已下线 ${offline}`];
+    if (inFlight) parts.push(`在途 ${inFlight}`);
+    if (unresolved) parts.push(`未识别 ${unresolved}`);
+    if (fail) parts.push(`失败 ${fail}`);
+    return {
+      tone: "done",
+      text: `完成：评估 ${evalCount} · 跳过 ${skipped}`,
+      title: `完成：评估 ${evalCount} 个 · 跳过 ${skipped} 个（${parts.join(" · ")}）`,
     };
   }
 
@@ -362,6 +478,7 @@
     msgRowView,
     msgRowFingerprint,
     msgBulkView,
+    msgBulkSummary,
   };
 
   // content script（页面全局）：挂 self。

@@ -32,6 +32,7 @@ const {
   msgRowView,
   msgRowFingerprint,
   msgBulkView,
+  msgBulkSummary,
   MSG_EVAL_BTN_COLOR,
   MSG_OFFLINE_TEXT,
   MSG_OFFLINE_TITLE,
@@ -616,25 +617,72 @@ test("msgRowFingerprint：在线/下线切换会改变指纹", () => {
   assert.notEqual(msgRowFingerprint(msgRowView({})), msgRowFingerprint(msgRowView({ offline: true })));
 });
 
-test("msgBulkView：无待评估行且未在批量时隐藏；有待评估行时显示「全部评估」", () => {
-  const hidden = msgBulkView({ pending: 0 });
-  assert.equal(hidden.visible, false);
-  assert.equal(hidden.disabled, false);
-  const idle = msgBulkView({ pending: 2 });
+test("msgBulkView：空闲态显示「全部评估」分段按钮，不显示进度与停止", () => {
+  const idle = msgBulkView();
   assert.equal(idle.visible, true);
   assert.equal(idle.disabled, false);
+  assert.equal(idle.showSplit, true);
+  assert.equal(idle.showStop, false);
+  assert.equal(idle.showSpin, false);
+  assert.equal(idle.tone, "idle");
   assert.equal(idle.text, MSG_BULK_TEXT);
 });
 
-test("msgBulkView：批量准备/派发期间显示进度并禁用，派发完隐藏", () => {
-  const preparing = msgBulkView({ pending: 2, preparing: true });
-  assert.equal(preparing.visible, true);
-  assert.equal(preparing.disabled, true);
-  assert.equal(preparing.text, "评估中…");
-  const running = msgBulkView({ pending: 0, active: true, total: 3, done: 1 });
-  assert.equal(running.visible, true);
-  assert.equal(running.disabled, true);
-  assert.equal(running.text, "评估中 1/3…");
-  const done = msgBulkView({ pending: 0, active: false, total: 3, done: 3 });
-  assert.equal(done.visible, false);
+test("msgBulkView：加载 / 检查 / 评估三个阶段显示进度与停止", () => {
+  const loading = msgBulkView({ phase: "loading", loaded: 12 });
+  assert.equal(loading.visible, true);
+  assert.equal(loading.showSplit, false);
+  assert.equal(loading.showStop, true);
+  assert.equal(loading.showSpin, true);
+  assert.equal(loading.text, "加载会话中… 12 条");
+
+  const checking = msgBulkView({ phase: "checking", checked: 3, total: 10 });
+  assert.equal(checking.text, "检查会话 3/10");
+  assert.equal(checking.showStop, true);
+
+  const evaluating = msgBulkView({ phase: "evaluating", done: 1, total: 4 });
+  assert.equal(evaluating.text, "评估中 1/4");
+  assert.equal(evaluating.showSplit, false);
+
+  const evaluatingUnknown = msgBulkView({ phase: "evaluating", done: 0, total: 0 });
+  assert.equal(evaluatingUnknown.text, "评估中…");
+});
+
+test("msgBulkView：汇总态只显示一行文字，不再显示停止与分段按钮", () => {
+  const done = msgBulkView({ phase: "summary", tone: "done", text: "完成：评估 2 · 跳过 1", title: "明细" });
+  assert.equal(done.visible, true);
+  assert.equal(done.showSplit, false);
+  assert.equal(done.showStop, false);
+  assert.equal(done.showSpin, false);
+  assert.equal(done.tone, "done");
+  assert.equal(done.text, "完成：评估 2 · 跳过 1");
+  assert.equal(done.title, "明细");
+  const stopped = msgBulkView({ phase: "summary", tone: "stopped", text: "已停止：已派发 1 个，剩余 2 个未开始" });
+  assert.equal(stopped.tone, "stopped");
+});
+
+test("msgBulkSummary：完成 / 没有需要评估 / 停止三种收尾文案", () => {
+  const done = msgBulkSummary({ evaluated: 3, offline: 1, inFlight: 1, unresolved: 0, eval: 2, fail: 0 });
+  assert.equal(done.tone, "done");
+  assert.equal(done.text, "完成：评估 2 · 跳过 5");
+  assert.match(done.title, /已评估 3/);
+  assert.match(done.title, /已下线 1/);
+  assert.match(done.title, /在途 1/);
+
+  const none = msgBulkSummary({ evaluated: 4, offline: 2, inFlight: 0, unresolved: 0, eval: 0, fail: 0 });
+  assert.equal(none.text, "没有需要评估的职位");
+  assert.match(none.title, /已评估 4/);
+
+  const stoppedEval = msgBulkSummary(
+    { evaluated: 0, offline: 0, inFlight: 0, unresolved: 0, eval: 2, fail: 0 },
+    { stopped: true, phase: "evaluating", done: 2, remaining: 3 },
+  );
+  assert.equal(stoppedEval.tone, "stopped");
+  assert.equal(stoppedEval.text, "已停止：已派发 2 个，剩余 3 个未开始");
+
+  const stoppedLoading = msgBulkSummary({}, { stopped: true, phase: "loading" });
+  assert.equal(stoppedLoading.text, "已停止：在加载阶段中止，未派发评估");
+
+  const stoppedChecking = msgBulkSummary({}, { stopped: true, phase: "checking" });
+  assert.equal(stoppedChecking.text, "已停止：在检查阶段中止，未派发评估");
 });
