@@ -932,6 +932,7 @@
     let scanned = 0;
     let noDate = 0; // 点开后 12s 内解析不出首条消息时间（无消息会话/渲染未就绪）
     let noUrl = 0; // 有日期但解析不出职位 URL（chatStore 无匹配职位）
+    const names = []; // 已点开的会话名（诊断用）
     const waitSelected = async (name) => {
       // 按会话名等选中：列表可能虚拟重渲染，行元素引用会失效，身份字段才是稳定锚
       const deadline = Date.now() + 8000;
@@ -959,6 +960,7 @@
         const nameEl = row.querySelector(".name-text");
         const name = normText(nameEl ? nameEl.textContent : "");
         scanned++;
+        if (name) names.push(name);
         try {
           row.click();
         } catch {
@@ -983,7 +985,7 @@
         }
         await sleepMs(CHAT_TRAVERSE_STEP_MS);
       }
-      return { items, scanned, total: rows.length, noDate, noUrl, error: "" };
+      return { items, scanned, total: rows.length, noDate, noUrl, names, error: "" };
     };
     return run();
   }
