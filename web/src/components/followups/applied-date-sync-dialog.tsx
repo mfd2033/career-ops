@@ -8,16 +8,17 @@ import { useI18n } from "@/lib/i18n/context";
 
 // 一键同步投递日期（跟进页批量操作条 → 同步投递日期）。
 // 读：扩展 SW 逐平台打开记录页采集卡片上的真实投递日（进度经 applied-date-progress
-//     事件逐站推送），BOSS 只读已打开的会话页。
+//     事件逐站推送）；BOSS 自动遍历会话列表逐个点开会话采首条消息时间（上限可配）。
 // 写：SW 整批 POST /api/applied-dates（tracker Notes 的 Applied 日期），本组件只
 //     呈现进度与汇总，不直接写数据。
 
-// 51job 逐页整页跳转 + 智联/猎聘加载，全程可能超过一分钟：给足超时，
-// 期间进度事件持续到达，即使应答超时弹窗也能靠事件走到终态
+// 51job 逐页整页跳转 + 智联/猎聘加载 + BOSS 逐会话点开，全程可能超过一分钟：
+// 给足超时，期间进度事件持续到达，即使应答超时弹窗也能靠事件走到终态
 const SYNC_TIMEOUT_MS = 420_000;
 
 const SYNC_PLATFORMS = ["51job", "zhaopin", "liepin", "boss"] as const;
 const MAX_PAGES_STORE_KEY = "career-ops:applied-sync-max-pages";
+const BOSS_LIMIT_STORE_KEY = "career-ops:applied-sync-boss-limit";
 
 type PlatStatus = "pending" | "running" | "done" | "limited" | "error" | "stopped";
 
@@ -61,6 +62,12 @@ function readMaxPages(): number {
   return Number.isFinite(n) && n >= 1 ? Math.min(50, Math.trunc(n)) : 10;
 }
 
+function readBossLimit(): number {
+  if (typeof window === "undefined") return 20;
+  const n = Number(window.localStorage.getItem(BOSS_LIMIT_STORE_KEY));
+  return Number.isFinite(n) && n >= 1 ? Math.min(50, Math.trunc(n)) : 20;
+}
+
 /** 平台行的状态 chip 文案与配色（与全局 4 种语义色对齐）。 */
 function statusChip(status: PlatStatus, count: number, t: (key: string) => string) {
   if (status === "running")
@@ -98,12 +105,14 @@ export function AppliedDateSyncDialog({
   const [phase, setPhase] = useState<"idle" | "running" | "done" | "error">("idle");
   const [progress, setProgress] = useState<Progress>(initialProgress);
   const [maxPages, setMaxPages] = useState(10);
+  const [bossLimit, setBossLimit] = useState(20);
   const [errorMsg, setErrorMsg] = useState("");
   const stoppedRef = useRef(false);
   const runningRef = useRef(false);
 
   useEffect(() => {
     setMaxPages(readMaxPages());
+    setBossLimit(readBossLimit());
   }, []);
 
   const finish = useCallback(
@@ -138,7 +147,8 @@ export function AppliedDateSyncDialog({
     setErrorMsg("");
     setPhase("running");
     window.localStorage.setItem(MAX_PAGES_STORE_KEY, String(maxPages));
-    const res = await extRequest({ type: "applied-date-sync-all", maxPages }, SYNC_TIMEOUT_MS);
+    window.localStorage.setItem(BOSS_LIMIT_STORE_KEY, String(bossLimit));
+    const res = await extRequest({ type: "applied-date-sync-all", maxPages, bossLimit }, SYNC_TIMEOUT_MS);
     if (stoppedRef.current) return;
     if (res.ok === true) {
       // 进度事件丢失时用应答里的汇总兜底（SW 应答带 ...totals）
@@ -162,7 +172,7 @@ export function AppliedDateSyncDialog({
     } else {
       finish(false, typeof res.error === "string" && res.error ? res.error : t("followups.appliedSync.extUnavailable"));
     }
-  }, [finish, maxPages, t]);
+  }, [finish, maxPages, bossLimit, t]);
 
   const stop = useCallback(() => {
     stoppedRef.current = true;
@@ -242,6 +252,17 @@ export function AppliedDateSyncDialog({
                 max={50}
                 value={maxPages}
                 onChange={(e) => setMaxPages(Math.min(50, Math.max(1, Math.trunc(Number(e.target.value) || 1))))}
+                className="w-16 rounded-md border border-border bg-surface px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              />
+            </label>
+            <label className="mt-2 flex items-center gap-2 text-xs text-muted">
+              {t("followups.appliedSync.bossLimit")}
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={bossLimit}
+                onChange={(e) => setBossLimit(Math.min(50, Math.max(1, Math.trunc(Number(e.target.value) || 1))))}
                 className="w-16 rounded-md border border-border bg-surface px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
               />
             </label>

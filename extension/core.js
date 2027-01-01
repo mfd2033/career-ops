@@ -5069,6 +5069,31 @@
       })();
       return true;
     }
+    if (msg && msg.type === "collect-applied-chat-list") {
+      // BOSS 一键同步：自动遍历会话列表（上限可配）逐个点开会话采首条消息时间。
+      // 每个会话经 applied-chat-progress 推一次进度，SW 转发回发起面板。
+      (async () => {
+        try {
+          if (!site || typeof site.collectAppliedChats !== "function") {
+            sendResponse({ ok: false, error: "boss chat list collect unavailable" });
+            return;
+          }
+          const out = await site.collectAppliedChats(msg.limit, (p) => {
+            sendMsg({ type: "applied-chat-progress", progress: p });
+          });
+          sendResponse({
+            ok: true,
+            items: Array.isArray(out.items) ? out.items : [],
+            scanned: out.scanned || 0,
+            total: out.total || 0,
+            error: out.error || "",
+          });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+      })();
+      return true;
+    }
     if (msg && msg.type === "evaluated-updated") {
       // 快速路径:消息能到说明 SW 活着;refreshEvaluated 完成后 map 已新,立即
       // 收尾。卡片评估按 URL 逐个收尾(并发池排队时可多个在飞);详情页仍走

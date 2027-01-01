@@ -334,7 +334,25 @@
     });
   }
 
-  /** 站内抓详情页并解析出 JD；失败一律抛带原因的 Error（调用方 toast）。 */
+  // 职位已删除/下线后 BOSS 详情页返回 404（「您访问的页面不存在-BOSS直聘」）。
+  // 旧版把它当网络错误抛「详情页抓取失败：HTTP 404」，聊天页/列表卡评估时只弹红框。
+  const JOB_MISSING_RE = /您访问的页面不存在|页面不存在-BOSS直聘/;
+
+  function isJobMissingHtml(html) {
+    return JOB_MISSING_RE.test(String(html || "").slice(0, 4000));
+  }
+
+  function jobOfflineError(status) {
+    const err = new Error(
+      status ? `职位已下线或已删除（详情页 HTTP ${status}）` : "职位已下线或已删除",
+    );
+    err.code = "job-offline";
+    return err;
+  }
+
+  /** 站内抓详情页并解析出 JD；失败一律抛带原因的 Error（调用方 toast）。
+   * 职位已删除/下线时 BOSS 返回 404（或 200 的「您访问的页面不存在」页）：抛
+   * code=job-offline，交给 core 按「职位已下线」处理，不再当网络故障弹红框。 */
   async function fetchCardJd(url) {
     let res;
     try {
@@ -342,8 +360,10 @@
     } catch (err) {
       throw new Error(`详情页抓取失败：${err && err.message ? err.message : err}`);
     }
+    if (res.status === 404 || res.status === 410) throw jobOfflineError(res.status);
     if (!res.ok) throw new Error(`详情页抓取失败：HTTP ${res.status}`);
     const html = await res.text();
+    if (isJobMissingHtml(html)) throw jobOfflineError(0);
     if (!isSecurityChallenge(res, html)) {
       const jd = parseDetailHtml(html);
       // 描述区存在即成功：BOSS 有正文只有几十个字的岗位，按字数判会把它们当失败。
@@ -437,6 +457,7 @@
   const MSG_LIST_SELECTOR = ".friend-content";
   let bossListCache = null; // { at, list }
   let bossListPending = null;
+  let bossListMeta = { total: 0, jobs: 0 }; // 最近一次 boss-chat-list：friendInfos 总数 / 带职位数
 
   function normText(v) {
     return String(v == null ? "" : v).replace(/\s+/g, " ").trim();
@@ -512,6 +533,13 @@
   function matchBossListEntry(list, parts) {
     const entries = (Array.isArray(list) ? list : []).filter((e) => e && e.encryptJobId);
     if (!entries.length || !parts) return null;
+    // 全量枚举构造的 key 带 uniqueId：先按会话唯一号精确命中，同名同公司同消息的
+    // 两段会话不能只靠身份字段区分。
+    const uid = normText(parts.uniqueId);
+    if (uid) {
+      const exact = entries.find((e) => normText(e.uniqueId) === uid);
+      if (exact) return exact;
+    }
     const name = normText(parts.name);
     const company = normText(parts.company);
     const lastText = normText(parts.lastText);
@@ -554,6 +582,12 @@
       C.sendMsg({ type: "boss-chat-list" }, (res) => {
         const list = res && res.ok && Array.isArray(res.list) ? res.list : [];
         if (list.length) bossListCache = { at: Date.now(), list };
+        if (res && res.ok) {
+          bossListMeta = {
+            total: Number(res.infoTotal) || 0,
+            jobs: Number(res.infoJobs) || 0,
+          };
+        }
         resolve(list);
       });
     });
@@ -562,6 +596,99 @@
       if (bossListPending === pending) bossListPending = null;
     });
     return pending;
+  }
+
+  /**
+   * 全量会话 → 「全部评估」目标（纯函数，node 单测直测）：只保留带 encryptJobId
+   * 的会话。key 带会话唯一号（uniqueId）而不是 DOM 下标，同名同公司同消息的两
+   * 段会话也能区分；返回项同时带 url 供 core 直接写解析缓存。
+   */
+  function bossBulkEntries(list) {
+    const out = [];
+    const seen = new Set();
+    for (const e of Array.isArray(list) ? list : []) {
+      if (!e || !e.encryptJobId) continue;
+      const url = bossChatUrl(e.encryptJobId);
+      if (!url) continue;
+      const name = normText(e.name);
+      const company = normText(e.brandName);
+      const lastText = normText(e.lastText);
+      const uniqueId = normText(e.uniqueId) || normText(e.encryptJobId);
+      const key = JSON.stringify({ name, company, lastText, index: -1, uniqueId });
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ key, url, company: String(e.brandName || ""), title: String(e.jobName || "") });
+    }
+    return out;
+  }
+
+  const BOSS_LOAD_ALL_MAX_MS = 45000;
+  const BOSS_LOAD_ALL_IDLE_MS = 2500;
+  const BOSS_LOAD_ALL_STEP_MS = 350;
+  let bossLoadAllPromise = null;
+
+  /**
+   * 滚动会话列表把 BOSS 分页会话全部拉完：虚拟列表每次滚到底才请求下一页，
+   * 分页到达前 chatStore.friendInfos 里只有已加载会话带 encryptJobId（实测
+   * 445 条会话首屏只有 112 条带职位）。用 boss-chat-list 的 infoTotal /
+   * infoJobs 判断是否加载完整，结束后还原滚动位置；并发调用共用同一轮加载。
+   */
+  function loadAllBossConversations(onProgress) {
+    if (bossLoadAllPromise) return bossLoadAllPromise;
+    bossLoadAllPromise = (async () => {
+      const box = document.querySelector(".user-list-content");
+      if (!box) return;
+      const origTop = box.scrollTop;
+      const startedAt = Date.now();
+      let lastJobs = -1;
+      let lastProgressAt = Date.now();
+      try {
+        while (Date.now() - startedAt < BOSS_LOAD_ALL_MAX_MS) {
+          await getBossChatList(true);
+          const total = bossListMeta.total;
+          const jobs = bossListMeta.jobs;
+          if (jobs !== lastJobs) {
+            lastJobs = jobs;
+            lastProgressAt = Date.now();
+            if (typeof onProgress === "function" && jobs > 0) onProgress(jobs);
+          }
+          if (total > 0 && jobs >= total) break;
+          if (Date.now() - lastProgressAt > BOSS_LOAD_ALL_IDLE_MS) break;
+          box.scrollTop = box.scrollHeight;
+          try {
+            box.dispatchEvent(new Event("scroll", { bubbles: true }));
+          } catch {
+            /* 事件派发失败不影响滚动本身 */
+          }
+          await new Promise((r) => setTimeout(r, BOSS_LOAD_ALL_STEP_MS));
+        }
+      } finally {
+        try {
+          box.scrollTop = origTop;
+          box.dispatchEvent(new Event("scroll", { bubbles: true }));
+        } catch {
+          /* 还原失败无碍 */
+        }
+      }
+    })().finally(() => {
+      bossLoadAllPromise = null;
+    });
+    return bossLoadAllPromise;
+  }
+
+  /**
+   * 「全部评估」加载阶段的全量会话枚举（供 core msgBulkLoadAll 优先调用）：
+   * BOSS 聊天会话列表是虚拟滚动，DOM 只渲染窗口内约 40 行、滚动到底才分页拉下
+   * 一页，靠滚 DOM 收集不全；先把列表滚到底把全部分页拉完（见
+   * loadAllBossConversations），再读 chatStore.friendInfos 全量会话（带
+   * encryptJobId），由后台 boss-chat-list 一次取回。取不到全量（列表空/请求
+   * 失败）返回 null，让 core 回退 DOM 滚动加载。
+   */
+  async function msgBulkEnumerate(onProgress) {
+    await loadAllBossConversations(onProgress);
+    const list = await getBossChatList(true);
+    if (!Array.isArray(list) || !list.length) return null;
+    return bossBulkEntries(list);
   }
 
   async function resolveMsgListJob(key) {
@@ -779,6 +906,70 @@
     return pure.earliestBossDate(texts, new Date());
   }
 
+  // ---- 一键同步：自动遍历会话列表采首条消息时间（上限可配，默认 20）----------
+  // 逐个点开左侧会话行（与人工点击同源，会话间停顿放慢节奏），等该行选中且聊天
+  // 记录渲染后读首条消息时间（chatAppliedDate）+ 会话身份（chatKey）→ 职位 URL。
+  // 没消息的会话（刚打招呼还没聊）解析不出日期，跳过不猜。
+  const CHAT_TRAVERSE_STEP_MS = 1500; // 会话之间的停顿，降低自动化痕迹
+
+  function collectAppliedChats(limit, report) {
+    const cap = Math.max(1, Math.min(Math.trunc(Number(limit) || 20), 50));
+    const rows =
+      typeof document !== "undefined" && isChatPath(location.pathname)
+        ? Array.prototype.slice.call(document.querySelectorAll(MSG_LIST_SELECTOR))
+        : [];
+    const items = [];
+    let scanned = 0;
+    const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const waitSelected = async (row) => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        if (row.classList.contains("selected")) return true;
+        await sleepMs(300);
+      }
+      return false;
+    };
+    const waitChatDate = async () => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        const date = chatAppliedDate();
+        if (date) return date;
+        await sleepMs(300);
+      }
+      return null;
+    };
+    const run = async () => {
+      for (const row of rows) {
+        if (scanned >= cap) break; // 上限按「点开了几个会话」计，不是按采到几条
+        const nameEl = row.querySelector(".name-text");
+        const name = normText(nameEl ? nameEl.textContent : "");
+        scanned++;
+        try {
+          row.click();
+        } catch {
+          continue;
+        }
+        await waitSelected(row);
+        const date = await waitChatDate();
+        if (date) {
+          const key = chatKey();
+          const job = key ? await Promise.resolve(resolveChatJob(key)).catch(() => null) : null;
+          if (job && job.url) items.push({ url: job.url, date, name });
+        }
+        if (typeof report === "function") {
+          try {
+            report({ scanned, cap, total: rows.length, name, found: items.length });
+          } catch {
+            /* 进度回调失败不影响采集 */
+          }
+        }
+        await sleepMs(CHAT_TRAVERSE_STEP_MS);
+      }
+      return { items, scanned, total: rows.length, error: "" };
+    };
+    return run();
+  }
+
   const BOSS_SITE = {
     hostMatch: /(^|\.)zhipin\.com$/i,
     // scan mode 上报的 source 根:web 侧按 browser-{source} 归属平台(BROWSER_SOURCES)。
@@ -812,11 +1003,15 @@
     msgListMount,
     prepareMsgListRow,
     msgListBulkMount,
+    // 「全部评估」加载阶段的全量会话枚举（虚拟列表滚不全，改用 chatStore 全量）。
+    msgBulkEnumerate,
     msgFocusColor: "#3370ff",
     resolveMsgListJob,
     checkMsgJobOffline,
     // BOSS 没有投递记录页日期字段：会话首条消息时间即首次沟通日（投递日）。
     chatAppliedDate,
+    // 一键同步：自动遍历会话列表逐个点开会话采首条消息时间（上限可配）。
+    collectAppliedChats,
     // 声明详情页评估内联 DOM 提取的 JD 全文 + 雇主名,绕开服务端 WebFetch
     // (BOSS 被风控拦截返回空,会导致 agent 落 browser-extract 卡死)。
     evaluateInlineJd: true,
@@ -828,7 +1023,7 @@
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
         readJdFromDoc, parseDetailHtml, isSecurityChallenge, loadJdViaIframe, fetchCardJd,
-        BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossJobOfflineHint, chatAppliedDate,
+        BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossBulkEntries, bossJobOfflineHint, chatAppliedDate,
       };
     }
     return;
