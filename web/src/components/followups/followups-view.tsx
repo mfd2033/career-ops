@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Ban, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, ScanSearch, Search, Trash2, Users, Zap } from "lucide-react";
+import { ArrowLeft, Ban, CalendarClock, ChevronDown, ChevronRight, Loader2, NotebookPen, Pin, RefreshCw, ScanSearch, Search, Trash2, Users, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { fieldCls } from "@/components/ui/field-styles";
 import { CompanyLogo } from "@/components/company-logo";
 import { AutoFollowupDialog } from "@/components/followups/auto-followup-dialog";
+import { AppliedDateSyncDialog } from "@/components/followups/applied-date-sync-dialog";
 import { BatchAutoDialog } from "@/components/followups/batch-auto-dialog";
 import { BatchCheckDialog } from "@/components/followups/batch-check-dialog";
 import { BatchSameHrDialog } from "@/components/followups/batch-same-hr-dialog";
@@ -158,6 +159,8 @@ export function FollowupsView() {
   // 「查同 HR 多职位」独立弹窗（四站含前程无忧）：已选行优先，否则查当前列表全部
   const [sameHrScope, setSameHrScope] = useState<{ mode: "selected" | "all"; entries: CadenceEntry[] } | null>(null);
   const [autoEntries, setAutoEntries] = useState<CadenceEntry[] | null>(null);
+  // 一键同步投递日期（四平台记录页采集 → 写回 Applied 日期），全局动作不依赖勾选
+  const [appliedSyncOpen, setAppliedSyncOpen] = useState(false);
   const [batchToast, setBatchToast] = useState<string | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -649,6 +652,14 @@ export function FollowupsView() {
                 ? t("followups.batch.autoSelected", { n: selectedEntries.length })
                 : t("followups.batch.auto")}
             </button>
+            <button
+              type="button"
+              onClick={() => setAppliedSyncOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover"
+            >
+              <RefreshCw className="size-3.5" aria-hidden />
+              {t("followups.appliedSync.button")}
+            </button>
           </div>
         </div>
       )}
@@ -774,6 +785,13 @@ export function FollowupsView() {
       )}
       {autoEntries && (
         <BatchAutoDialog entries={autoEntries} onClose={() => setAutoEntries(null)} onChanged={refetch} />
+      )}
+      {appliedSyncOpen && (
+        <AppliedDateSyncDialog
+          onClose={() => setAppliedSyncOpen(false)}
+          onChanged={refetch}
+          onToast={(message) => setBatchToast(message)}
+        />
       )}
       {batchToast && (
         <div className="fixed inset-x-0 bottom-6 z-[60] flex justify-center px-4">

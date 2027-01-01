@@ -999,6 +999,34 @@
     return out;
   }
 
+  /**
+   * 求职进展页一键同步前置：当前停在「被查看 / 有意向 / 不合适」tab 时先点回
+   * 「成功投递」tab（只有该 tab 的卡片时间才是投递日），等卡片内容刷新后再采。
+   * tab 切换是 SPA 原地复用卡片节点（ADR-0006），点完等一拍 DOM 即可；
+   * 非求职进展页（无 .st-nav）或找不到目标 tab 时静默跳过。
+   */
+  async function ensureAppliedTab() {
+    if (typeof document === "undefined") return;
+    const nav = document.querySelector(".scheduletab .st-nav");
+    if (!nav) return;
+    let target = null;
+    for (const el of nav.querySelectorAll("li, a, span")) {
+      if (/成功投递|投递成功/.test(String(el.textContent || ""))) {
+        target = el;
+        break;
+      }
+    }
+    if (!target) return;
+    const cls = String(target.className || "");
+    if (/\b(on|active|cur|selected)\b/.test(cls) || target.querySelector(".on, .active")) return;
+    // active 元素可能挂在目标节点的子层或父层，与 class 命名无关：看 active 节点文本是否即目标
+    const activeEl = nav.querySelector('[class*="on"], [class*="active"], [class*="cur"]');
+    if (activeEl && target.contains(activeEl)) return;
+    if (activeEl && /成功投递|投递成功/.test(String(activeEl.textContent || ""))) return;
+    target.click();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+
   function msgListBulkMount() {
     if (typeof document === "undefined") return null;
     const list = document.querySelector(".im-session-list__virtual");
@@ -1036,6 +1064,7 @@
     // 投递记录页（求职反馈「投递成功」tab）真实投递日期
     cardAppliedDate: scheduleCardAppliedDate,
     collectAppliedDates,
+    ensureAppliedTab,
     appliedSyncMount: () => {
       if (typeof document === "undefined") return null;
       const nav = document.querySelector(".scheduletab .st-nav");
@@ -1074,7 +1103,7 @@
     if (typeof module !== "undefined" && module.exports) {
       module.exports = {
         ZHAOPIN_SITE, isDetailPath, cardIsList, cardUrl, currentActiveUrl,
-        collectAppliedDates, scheduleCardAppliedDate, canonicalDetailUrl,
+        collectAppliedDates, scheduleCardAppliedDate, canonicalDetailUrl, ensureAppliedTab,
         extractDetailJd, extractPosterName, extractListPaneJd, parseDetailHtml,
         extractWorkLocationFromText, extractDetailLocation, extractLocationFromRoot,
         // url 缓存链路（缺缓存→补→重算），node 单测可直接驱动。

@@ -152,9 +152,10 @@
 
   // ---- DOM 工具 ------------------------------------------------------------
 
-  function showToast(text, isError) {
+  function showToast(text, isError, tone) {
     // 错误一律改走持久错误框：自动消失的气泡来不及看清/复制错误信息，且停留到
-    // 用户手动关闭是明确要求。成功提示保留 2.6s 自动消失的轻量气泡。
+    // 用户手动关闭是明确要求。成功提示保留 2.6s 自动消失的轻量气泡；tone=warn
+    // 用中性灰（职位已下线这类「做不了但不算故障」的提示，不用成功绿也不弹红框）。
     if (isError) {
       showErrorBox(text);
       return;
@@ -164,10 +165,15 @@
     t.style.cssText =
       "position:fixed;right:16px;bottom:16px;z-index:2147483647;" +
       "padding:10px 14px;border-radius:8px;color:#fff;font-size:13px;" +
-      "background:#00c68d;box-shadow:0 4px 12px rgba(0,0,0,.3);" +
+      `background:${tone === "warn" ? "#4b5563" : "#00c68d"};box-shadow:0 4px 12px rgba(0,0,0,.3);` +
       "font-family:system-ui,sans-serif;";
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 2600);
+  }
+
+  /** 职位已下线/已删除时的统一轻提示（不弹持久错误框）。 */
+  function showOfflineToast() {
+    showToast("职位已下线，无法评估", false, "warn");
   }
 
   const ERR_BOX_ID = "career-ext-error-box";
@@ -221,6 +227,19 @@
   /** 快评错误沿用独立标题，便于与「评估」等其他操作的错误区分。 */
   function showQuickError(text) {
     showErrorBox(text, "快评出错");
+  }
+
+  /** 站点抓详情页发现职位已下线/已删除（site.fetchCardJd 抛 code=job-offline）。 */
+  function isJobOfflineError(err) {
+    return !!(err && err.code === "job-offline");
+  }
+
+  /** 抓 JD 时才发现职位下线：记进离线表并重绘列表行，让该行直接显示「职位已下线」。 */
+  function markMsgOfflineByUrl(url) {
+    const urlKey = normalizeUrl(url || "");
+    if (!urlKey) return;
+    msgLiveness.set(urlKey, { at: Date.now(), offline: true });
+    if (!invalidated) renderMsgList();
   }
 
   /** 创建统一风格按钮（site 文件组装右栏面板按钮时复用）。 */
@@ -1484,6 +1503,10 @@
       );
     } catch (err) {
       reset();
+      if (isJobOfflineError(err)) {
+        showOfflineToast();
+        return;
+      }
       showQuickError(err && err.message ? err.message : String(err));
     }
   }
@@ -1583,6 +1606,12 @@
       refreshActiveRuns();
       return true;
     } catch (err) {
+      if (isJobOfflineError(err)) {
+        cardEvalPolls.delete(key);
+        settleCardEval(key, null);
+        showOfflineToast();
+        return false;
+      }
       fail(err && err.message ? err.message : String(err));
       return false;
     }
@@ -2276,6 +2305,13 @@
         fail,
       );
     } catch (err) {
+      if (isJobOfflineError(err)) {
+        chatQuickInFlightKey = "";
+        markMsgOfflineByUrl(res.url);
+        renderChatBar();
+        showOfflineToast();
+        return;
+      }
       fail(err && err.message ? err.message : String(err));
     }
   }
@@ -2321,6 +2357,13 @@
       });
       refreshActiveRuns();
     } catch (err) {
+      if (isJobOfflineError(err)) {
+        cardEvalPolls.delete(key);
+        settleChatEval(key, null);
+        markMsgOfflineByUrl(res.url);
+        showOfflineToast();
+        return;
+      }
       fail(err && err.message ? err.message : String(err));
     }
   }
@@ -2373,7 +2416,7 @@
   const msgLivenessPending = new Map(); // 归一 URL → Promise<boolean>
   const msgLivenessQueue = [];
   let msgLivenessActive = 0;
-  let msgBulkTask = null; // 聊天页「全部评估」运行态：{ phase, picks, loaded, checked, total, done, stop, counts, targets }
+  let msgBulkTask = null; // 聊天页「全部评估」运行态：{ phase, picks, loaded, resolved, checked, total, done, stop, counts, targets }
   let msgBulkEl = null;
   let msgBulkPendingCount = 0;
   let msgBulkSummaryView = null; // { tone, text, title }
@@ -2383,7 +2426,12 @@
   const MSG_BULK_LOAD_WAIT_MS = 900; // 每轮滚到底后的等待（懒加载请求回来）
   const MSG_BULK_LOAD_MAX_ROUNDS = 40;
   const MSG_BULK_LOAD_STABLE_ROUNDS = 3;
-  const MSG_BULK_RESOLVE_WAIT_MS = 4000;
+  // 检查阶段先等各行的职位解析到达终态（猎聘用后台串行 job-preview，会话多时要
+  // 十几到几十秒）。有进展就继续等；连续 SETTLE 时间没有新解析且没有在途请求
+  // （只剩失败退避的行）就收手；BUDGET 是绝对上限，防后台异常长时间卡住流程。
+  const MSG_BULK_RESOLVE_POLL_MS = 200;
+  const MSG_BULK_RESOLVE_SETTLE_MS = 1500;
+  const MSG_BULK_RESOLVE_BUDGET_MS = 60000;
   const MSG_BULK_SUMMARY_MS = 5200;
 
   function ensureMsgCss() {
@@ -2663,6 +2711,13 @@
       refreshActiveRuns();
       return true;
     } catch (err) {
+      if (isJobOfflineError(err)) {
+        cardEvalPolls.delete(primaryKey);
+        markMsgOfflineByUrl(res.url);
+        settleMsgEval(primaryKey, null);
+        showOfflineToast();
+        return false;
+      }
       fail(err && err.message ? err.message : String(err));
       return false;
     }
@@ -2942,6 +2997,8 @@
     if (task) {
       if (task.phase === "loading") {
         view = CHIPS.msgBulkView({ phase: "loading", loaded: task.loaded });
+      } else if (task.phase === "resolving") {
+        view = CHIPS.msgBulkView({ phase: "resolving", resolved: task.resolved || 0, total: task.total });
       } else if (task.phase === "checking") {
         view = CHIPS.msgBulkView({ phase: "checking", checked: task.checked, total: task.total });
       } else {
@@ -3057,22 +3114,89 @@
   }
 
   /**
-   * 等某行解析出职位 URL（或超时）。解析失败由渲染层按退避重试；这里只等结果，
-   * 停止时立刻返回 null。
+   * 检查前置：等全部行的职位解析抵达终态。猎聘会话行本身不带职位，每行要经后台
+   * 串行队列打一次 job-preview，230 条就要 15~25 秒；旧做法每行固定只等 4 秒，
+   * 排在后面的行全被误判为「未识别」跳过。现在改为有进展就继续等：全部解析完
+   * 立刻结束；连续 SETTLE 时间没有新解析且没有在途请求（只剩失败退避的行）就
+   * 收手，交给检查阶段记为未识别；连续 BUDGET 时间无进展是绝对上限。等待期间
+   * 持续 renderMsgList，驱动未解析行进入解析队列并刷新「解析职位」进度。
    */
-  async function msgBulkWaitResolved(key, timeoutMs, task) {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const res = msgResolved.get(key);
-      if (res) return res;
-      if (!task || task.stop) return null;
-      if (Date.now() >= deadline) return null;
-      await msgBulkSleep(150);
+  async function msgBulkWaitResolutions(keys, task) {
+    const total = keys.length;
+    if (!total) return;
+    const countResolved = () => {
+      let n = 0;
+      for (const key of keys) if (msgResolved.has(key)) n += 1;
+      return n;
+    };
+    const hasPending = () => {
+      for (const key of keys) if (msgResolvePending.has(key)) return true;
+      return false;
+    };
+    let resolved = 0;
+    let lastChangeAt = Date.now();
+    task.phase = "resolving";
+    task.resolved = 0;
+    if (!invalidated) renderMsgList();
+    while (!task.stop) {
+      const n = countResolved();
+      if (n !== resolved) {
+        resolved = n;
+        task.resolved = n;
+        lastChangeAt = Date.now();
+        if (n >= total) break;
+        if (!invalidated) renderMsgList();
+      } else {
+        const quiet = Date.now() - lastChangeAt;
+        if (!hasPending() && quiet >= MSG_BULK_RESOLVE_SETTLE_MS) break;
+        if (quiet >= MSG_BULK_RESOLVE_BUDGET_MS) break;
+      }
+      await msgBulkSleep(MSG_BULK_RESOLVE_POLL_MS);
     }
+    task.resolved = resolved;
   }
 
-  /** 加载阶段：滚到容器底部触发懒加载，直到行数连续 3 轮不再增加（最多 40 轮）。 */
+  /**
+   * 加载阶段：站点若提供 msgBulkEnumerate（BOSS 会话列表是虚拟滚动，DOM 只渲染
+   * 窗口内几十行、滚到底才分页拉下一页，靠滚动拿不全全部会话），直接采用站点
+   * 全量会话写入解析缓存并返回待检查 key；返回 null/非数组视为不可用，回退滚动
+   * 加载。返回空数组表示全量里确实没有可评估会话，不再回退。
+   */
   async function msgBulkLoadAll(task) {
+    if (typeof site.msgBulkEnumerate === "function") {
+      let entries = null;
+      try {
+        entries = await site.msgBulkEnumerate((n) => {
+          if (typeof n !== "number" || n === task.loaded) return;
+          task.loaded = n;
+          if (!invalidated) renderMsgList();
+        });
+      } catch {
+        entries = null;
+      }
+      if (Array.isArray(entries)) {
+        const keys = [];
+        for (const entry of entries) {
+          if (!entry || typeof entry.key !== "string" || !entry.key) continue;
+          const res = parseChatResolution(entry);
+          if (!res) continue;
+          msgResolved.set(entry.key, res);
+          msgResolveFailed.delete(entry.key);
+          if (!msgBulkLoadedSeen.has(entry.key)) {
+            msgBulkLoadedSeen.add(entry.key);
+            keys.push(entry.key);
+          }
+        }
+        task.loaded = keys.length;
+        if (!invalidated) renderMsgList();
+        return keys;
+      }
+    }
+    return msgBulkScrollLoadAll(task);
+  }
+
+  /** 加载阶段兜底：滚到容器底部触发懒加载，直到行数连续 3 轮不再增加（最多 40 轮）。 */
+  async function msgBulkScrollLoadAll(task) {
     const countRows = () => {
       try {
         return document.querySelectorAll(site.msgListSelector).length;
@@ -3087,7 +3211,7 @@
     remember();
     if (!invalidated) renderMsgList();
     const box = msgBulkScrollBox();
-    if (!box) return;
+    if (!box) return Array.from(new Set(collectMsgRowKeys().concat(Array.from(msgBulkLoadedSeen))));
     const origTop = box.scrollTop;
     let last = task.loaded;
     let stable = 0;
@@ -3119,14 +3243,25 @@
     }
     remember();
     task.loaded = countRows();
+    return Array.from(new Set(collectMsgRowKeys().concat(Array.from(msgBulkLoadedSeen))));
   }
 
   /**
    * 检查阶段：逐行解析职位、剔除已评估 / 在途 / 职位已下线，返回待评估目标
-   * （按 primaryKey 去重，保持列表顺序）。
+   * （按 primaryKey 去重，保持列表顺序）。presetKeys 由加载阶段给出（站点全量
+   * 枚举时为全量会话 key）；缺省回退收集当前 DOM 行与滚动期间见过的行。
    */
-  async function msgBulkCheck(task) {
-    const keys = Array.from(new Set(collectMsgRowKeys().concat(Array.from(msgBulkLoadedSeen))));
+  async function msgBulkCheck(task, presetKeys) {
+    const keys = Array.isArray(presetKeys)
+      ? presetKeys
+      : Array.from(new Set(collectMsgRowKeys().concat(Array.from(msgBulkLoadedSeen))));
+    task.phase = "checking";
+    task.total = keys.length;
+    task.checked = 0;
+    if (!invalidated) renderMsgList();
+    // 先把各行的职位解析等齐（见 msgBulkWaitResolutions 说明），再逐行判定；
+    // 解析没到的行按未识别计数，不再因固定等待太短被静默跳过。
+    await msgBulkWaitResolutions(keys, task);
     task.phase = "checking";
     task.total = keys.length;
     task.checked = 0;
@@ -3148,11 +3283,7 @@
           bump();
           return;
         }
-        const res = await msgBulkWaitResolved(key, MSG_BULK_RESOLVE_WAIT_MS, task);
-        if (task.stop) {
-          bump();
-          return;
-        }
+        const res = msgResolved.get(key);
         if (!res) {
           counts.unresolved += 1;
           bump();
@@ -3270,9 +3401,9 @@
       // 先刷新评估地图与任务快照：检查阶段靠它们排除已评估 / 在途，避免旧数据误判。
       await refreshEvaluated();
       await refreshActiveRuns();
-      await msgBulkLoadAll(task);
+      const keys = await msgBulkLoadAll(task);
       if (!task.stop) {
-        task.targets = await msgBulkCheck(task);
+        task.targets = await msgBulkCheck(task, keys);
         if (!task.stop && task.targets.length) await msgBulkEvaluate(task);
       }
       summary = msgBulkSummaryFor(task);
@@ -4872,6 +5003,70 @@
       // content script(或干脆没有),它的 scan 是 null,如实答否,后台据此把该驱动
       // 按结束处理(摘登记 + 收尾),而不是让用户停在验证页上。
       sendResponse({ ok: true, active: !!scan, scanId: scan ? scan.scanId : null });
+      return true;
+    }
+    if (msg && msg.type === "collect-applied-dates") {
+      // 一键同步投递日期（web 面板驱动）：SW 已把本 tab 带到记录页，这里只读当前
+      // DOM 卡片上的真实投递日期（与页面右上角手动按钮同一个采集函数，不写任何东西）。
+      // 51job 额外回分页信息（applyPageInfo）供 SW 驱动翻页；智联求职进展页当前
+      // 不在「成功投递」tab 时先点回去再采。本分支无状态，翻页续采天然幂等。
+      (async () => {
+        try {
+          if (!site || typeof site.collectAppliedDates !== "function") {
+            sendResponse({ ok: false, error: "collect unavailable" });
+            return;
+          }
+          if (typeof site.ensureAppliedTab === "function") {
+            try {
+              await site.ensureAppliedTab();
+            } catch {
+              /* 点不动 tab 就按当前 tab 采 */
+            }
+          }
+          const items = site.collectAppliedDates() || [];
+          const pageInfo =
+            typeof site.applyPageInfo === "function"
+              ? (() => {
+                  try {
+                    return site.applyPageInfo();
+                  } catch {
+                    return null;
+                  }
+                })()
+              : null;
+          sendResponse({ ok: true, items, pageInfo });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+      })();
+      return true;
+    }
+    if (msg && msg.type === "collect-applied-chat") {
+      // BOSS 会话页一键同步：当前会话首条消息时间 = 投递日（与切会话自动记录同源）。
+      // 没开着会话 / 解析不出职位 URL → item 为 null，SW 按该 tab 无记录处理。
+      (async () => {
+        try {
+          if (
+            !site ||
+            typeof site.chatAppliedDate !== "function" ||
+            typeof site.resolveChatJob !== "function" ||
+            typeof site.chatKey !== "function"
+          ) {
+            sendResponse({ ok: false, error: "chat collect unavailable" });
+            return;
+          }
+          const key = site.chatKey() || "";
+          const date = site.chatAppliedDate() || null;
+          if (!key || !date) {
+            sendResponse({ ok: true, item: null });
+            return;
+          }
+          const job = await Promise.resolve(site.resolveChatJob(key)).catch(() => null);
+          sendResponse({ ok: true, item: job && job.url ? { url: job.url, date } : null });
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+      })();
       return true;
     }
     if (msg && msg.type === "evaluated-updated") {

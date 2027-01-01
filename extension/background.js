@@ -1821,6 +1821,155 @@ const FOLLOWUP_SCAN_TABS = {
     match: (u) => /^https?:\/\/(?:c|www)\.liepin\.com\/(\?.*)?$/i.test(u),
   },
 };
+
+// ---- 一键同步投递日期（web 面板驱动，跨平台采集 → /api/applied-dates） ----
+//
+// 与 followup-chat-check 同构：web 弹窗发 applied-date-sync-all → 本 SW 逐平台
+// findOrOpenConfigTab 打开/复用记录页 → chrome.tabs.sendMessage 让内容脚本读
+// 卡片上的真实投递日（collect-applied-dates / collect-applied-chat）→ 整批 POST
+// /api/applied-dates 写回 tracker。进度经 applied-date-progress 推回发起面板。
+const APPLIED_DATE_TABS = {
+  "51job": {
+    open: "https://i.51job.com/userset/my_apply.php",
+    match: (u) => /i\.51job\.com\/userset\/my_apply\.php/i.test(u),
+  },
+  zhaopin: {
+    // 求职进展页；collect-applied-dates 里 ensureAppliedTab 会自动点回「成功投递」tab
+    open: "https://i.zhaopin.com/schedule",
+    match: (u) => /i\.zhaopin\.com\/schedule/i.test(u),
+  },
+  liepin: {
+    open: "https://c.liepin.com/job/record/apply",
+    match: (u) => /liepin\.com\/job\/record\/apply/i.test(u),
+  },
+};
+const APPLIED_DATE_PLATFORMS = ["51job", "zhaopin", "liepin", "boss"];
+const APPLIED_DATE_MAX_ITEMS = 300; // /api/applied-dates 的单批上限
+const APPLIED_DATE_COLLECT_TRIES = 4; // SPA 首屏可能还没渲染完：0 条时重试几轮再下结论
+
+let appliedDateStopFlag = null; // 当前一轮一键同步的停止开关（web 发 stop 消息时置位）
+
+function appliedDateProgressSnapshot(state) {
+  return {
+    phase: state.phase,
+    platforms: state.platforms.map((p) => ({ ...p })),
+    totals: state.totals ? { ...state.totals } : null,
+    unmatched: state.unmatched ? state.unmatched.slice(0, 10) : [],
+    error: state.error || "",
+  };
+}
+
+/** 等一个 tab 到 load complete（新建/整页跳转后都要等）；超时返回 false 不视为致命。 */
+async function appliedDateWaitTabComplete(tabId, timeoutMs = 25000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const cur = await chrome.tabs.get(tabId).catch(() => null);
+    if (cur && cur.status === "complete" && cur.url) return true;
+    await scanSleep(500);
+  }
+  return false;
+}
+
+/**
+ * 让某记录页 tab 采集当前 DOM 的投递日期。0 条时短等重试（SPA 首屏 / 智联切 tab
+ * 后卡片重渲染有延迟）；非分页站点（无 pageInfo）短等一轮仍 0 条就认输——
+ * 那大概率是本页真没有记录。返回 { items, pageInfo, error }。
+ */
+async function appliedDateCollectFromTab(tabId) {
+  let last = { items: [], pageInfo: null, error: "" };
+  for (let attempt = 0; attempt < APPLIED_DATE_COLLECT_TRIES; attempt++) {
+    if (attempt > 0) await scanSleep(1200);
+    let res = null;
+    try {
+      res = await chrome.tabs.sendMessage(tabId, { type: "collect-applied-dates" });
+    } catch {
+      res = null; // 内容脚本未注入（未登录跳到登录页 / 扩展刚重载）
+    }
+    if (res && res.ok && Array.isArray(res.items) && res.items.length) {
+      return { items: res.items, pageInfo: res.pageInfo || null, error: "" };
+    }
+    if (res && res.ok) {
+      last = { items: [], pageInfo: res.pageInfo || null, error: "" };
+      // 非分页站点没有翻页信息可等：短等一轮仍 0 条即收
+      if (!last.pageInfo && attempt >= 1) return last;
+      continue;
+    }
+    last = {
+      items: [],
+      pageInfo: null,
+      error: res && res.error ? String(res.error) : "页面未响应采集（可能未登录或不在记录页）",
+    };
+  }
+  return last;
+}
+
+/** 51job 记录页逐页采集：从当前页开始沿 nextUrl 整页跳转，maxPages 封顶防失控。 */
+async function appliedDateCollect51job(tabId, maxPages, onPlatform) {
+  const all = [];
+  let detail = "";
+  let error = "";
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+    await appliedDateWaitTabComplete(tabId);
+    const out = await appliedDateCollectFromTab(tabId);
+    all.push(...out.items);
+    error = out.error;
+    const info = out.pageInfo;
+    const page = info ? info.page : pageIndex + 1;
+    const totalPages = info ? info.totalPages : pageIndex + 1;
+    const capped = info && totalPages > maxPages;
+    detail = `第 ${page}/${Math.min(totalPages, maxPages)} 页 · 已采 ${all.length} 条${capped ? "（超过翻页上限，只采前几页）" : ""}`;
+    onPlatform({ status: "running", count: all.length, detail, error });
+    const hasNext =
+      info && typeof info.nextUrl === "string" && info.nextUrl && (!totalPages || page < totalPages) && pageIndex + 1 < maxPages;
+    if (!hasNext) break;
+    await chrome.tabs.update(tabId, { url: info.nextUrl }).catch(() => {});
+    await scanSleep(1200);
+  }
+  return { items: all, detail, error };
+}
+
+/** BOSS：没有记录页，只从当前已打开的会话 tab 读（与切会话自动记录同源）。 */
+async function appliedDateCollectBoss(onPlatform) {
+  const all = [];
+  let touched = 0;
+  let error = "";
+  const tabs = await chrome.tabs.query({ url: "https://*.zhipin.com/*" }).catch(() => []);
+  const chatTabs = (tabs || []).filter((t) => typeof t.id === "number" && /\/web\/geek\/chat/i.test(t.url || ""));
+  for (const tab of chatTabs) {
+    let res = null;
+    try {
+      res = await chrome.tabs.sendMessage(tab.id, { type: "collect-applied-chat" });
+    } catch {
+      res = null;
+    }
+    if (res && res.ok && res.item && res.item.url && res.item.date) {
+      all.push({ url: res.item.url, date: res.item.date });
+      touched++;
+    } else if (res && !res.ok && res.error) {
+      error = String(res.error);
+    }
+  }
+  const detail = chatTabs.length ? `${touched}/${chatTabs.length} 个会话页有记录` : "没有已打开的会话页，跳过";
+  onPlatform({ status: chatTabs.length ? "done" : "limited", count: all.length, detail, error });
+  return { items: all, detail, error };
+}
+
+/** 整批 POST /api/applied-dates（sync-applied-dates 单站路径复用同一通道）。 */
+async function postAppliedDates(items) {
+  const base = `http://127.0.0.1:${await ensureLivePort()}`;
+  const res = await localFetch(`${base}/api/applied-dates`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body || body.ok !== true) {
+    const err = new Error((body && body.error) || `投递日期同步失败（HTTP ${res.status}）`);
+    err.httpStatus = res.status;
+    throw err;
+  }
+  return body;
+}
 // 系统卡片类预览（「附件简历已发送」之类）不是一句人发的话，分不清谁发的就留给用户核对
 // 「撤回了一条消息」也是系统提示（不是一句真话），谁撤的都不能当成跟进或回复
 // 智联等平台的投递流水/催促提示（「你投递了 研发部经理」「HR还未回复，再主动沟通一下吧~」）同理；
@@ -1888,7 +2037,7 @@ function normalizeScanSession(platform, raw) {
   };
 }
 
-async function findOrOpenScanTab(key, created, onNote) {
+async function findOrOpenConfigTab(cfg, created, onNote) {
   const note = (detail) => {
     if (typeof onNote !== "function") return;
     try {
@@ -1897,7 +2046,6 @@ async function findOrOpenScanTab(key, created, onNote) {
       /* 进度备注失败不影响扫描 */
     }
   };
-  const cfg = FOLLOWUP_SCAN_TABS[key];
   const tabs = await chrome.tabs.query({});
   const hit = (tabs || []).find((t) => t && t.url && cfg.match(t.url));
   if (hit && typeof hit.id === "number") {
@@ -1915,6 +2063,10 @@ async function findOrOpenScanTab(key, created, onNote) {
   }
   await scanSleep(1800); // SPA 首屏渲染
   return tab.id;
+}
+
+async function findOrOpenScanTab(key, created, onNote) {
+  return findOrOpenConfigTab(FOLLOWUP_SCAN_TABS[key], created, onNote);
 }
 
 // 滚动展开会话列表期间定时数一次已渲染行数（loadAllScanRows 每轮滚动也是 900ms），
@@ -4028,22 +4180,130 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             sendResponse({ ok: true, updated: 0, unchanged: 0, unmatched: 0, ambiguous: 0, invalid: 0, items: [] });
             break;
           }
-          const base = `http://127.0.0.1:${await ensureLivePort()}`;
-          const res = await localFetch(`${base}/api/applied-dates`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ items }),
-          });
-          const body = await res.json().catch(() => null);
-          if (!res.ok || !body || body.ok !== true) {
-            sendResponse({ ok: false, error: (body && body.error) || `投递日期同步失败（HTTP ${res.status}）` });
-            break;
-          }
+          const body = await postAppliedDates(items);
           if (body.updated > 0) notifyContentScripts();
           sendResponse(body);
         } catch (err) {
           sendResponse({ ok: false, error: (err && err.message) || String(err) });
         }
+        break;
+      }
+      case "applied-date-sync-all": {
+        // 一键同步投递日期：四平台逐站采集 → 整批写回。长任务，先应答「已启动」，
+        // 进度与结果全部经 applied-date-progress 事件推回发起面板（web 弹窗订阅）。
+        try {
+          const webTabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+          const maxPages = Math.min(50, Math.max(1, Math.trunc(Number(msg && msg.maxPages) || 10)));
+          const stopFlag = { stopped: false };
+          appliedDateStopFlag = stopFlag;
+          const state = {
+            phase: "collecting",
+            platforms: APPLIED_DATE_PLATFORMS.map((platform) => ({ platform, status: "pending", count: 0, detail: "", error: "" })),
+            totals: null,
+            unmatched: [],
+            error: "",
+          };
+          const emit = () => {
+            if (webTabId == null) return;
+            try {
+              chrome.tabs
+                .sendMessage(webTabId, { type: "applied-date-progress", progress: appliedDateProgressSnapshot(state) })
+                .catch(() => {});
+            } catch {
+              /* 面板已关就丢弃进度 */
+            }
+          };
+          const setPlat = (platform, patch) => {
+            const row = state.platforms.find((p) => p.platform === platform);
+            if (row) Object.assign(row, patch);
+            emit();
+          };
+          const createdTabs = [];
+          const all = [];
+          try {
+            for (const platform of ["51job", "zhaopin", "liepin"]) {
+              if (stopFlag.stopped) break;
+              setPlat(platform, { status: "running", detail: "打开记录页…" });
+              let collected;
+              try {
+                const tabId = await findOrOpenConfigTab(APPLIED_DATE_TABS[platform], createdTabs);
+                if (platform === "51job") {
+                  collected = await appliedDateCollect51job(tabId, maxPages, (patch) => setPlat(platform, patch));
+                } else {
+                  await appliedDateWaitTabComplete(tabId);
+                  const out = await appliedDateCollectFromTab(tabId);
+                  collected = out;
+                  setPlat(platform, {
+                    status: "running",
+                    count: out.items.length,
+                    detail: out.items.length ? `本页 ${out.items.length} 条` : out.error || "本页 0 条",
+                    error: out.error,
+                  });
+                }
+              } catch (err) {
+                collected = { items: [], detail: "", error: (err && err.message) || String(err) };
+              }
+              all.push(...collected.items);
+              const failed = !!collected.error && collected.items.length === 0;
+              setPlat(platform, {
+                status: stopFlag.stopped ? "stopped" : failed ? "error" : collected.items.length || !collected.error ? "done" : "error",
+                count: collected.items.length,
+                detail: collected.detail || (collected.items.length ? `${collected.items.length} 条` : collected.error || "0 条"),
+                error: collected.error,
+              });
+            }
+            if (!stopFlag.stopped) {
+              setPlat("boss", { status: "running", detail: "检查已打开的会话页…" });
+              const boss = await appliedDateCollectBoss((patch) => setPlat("boss", patch));
+              all.push(...boss.items);
+            } else {
+              setPlat("boss", { status: "stopped" });
+            }
+
+            if (stopFlag.stopped) {
+              state.phase = "stopped";
+              state.error = "已停止（本次未写入任何数据）";
+              emit();
+              sendResponse({ ok: true, stopped: true });
+              break;
+            }
+
+            state.phase = "writing";
+            emit();
+            const capped = all.slice(0, APPLIED_DATE_MAX_ITEMS);
+            const totals = capped.length
+              ? await postAppliedDates(capped)
+              : { updated: 0, unchanged: 0, unmatched: 0, ambiguous: 0, invalid: 0, items: [] };
+            if (totals.updated > 0) notifyContentScripts();
+            const resultItems = Array.isArray(totals.items) ? totals.items : [];
+            state.totals = {
+              collected: all.length,
+              capped: all.length - capped.length,
+              updated: totals.updated || 0,
+              unchanged: totals.unchanged || 0,
+              unmatched: totals.unmatched || 0,
+              ambiguous: totals.ambiguous || 0,
+              invalid: totals.invalid || 0,
+            };
+            state.unmatched = resultItems
+              .filter((it) => it && it.status === "unmatched")
+              .map((it) => ({ url: it.url, date: it.date }));
+            state.phase = "done";
+            emit();
+            sendResponse({ ok: true, ...state.totals });
+          } finally {
+            if (appliedDateStopFlag === stopFlag) appliedDateStopFlag = null;
+            // 只关本次新建的 tab，复用的用户标签页原样保留
+            for (const id of createdTabs) chrome.tabs.remove(id).catch(() => {});
+          }
+        } catch (err) {
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        }
+        break;
+      }
+      case "applied-date-sync-stop": {
+        if (appliedDateStopFlag) appliedDateStopFlag.stopped = true;
+        sendResponse({ ok: true });
         break;
       }
       case "fetch-detail-html": {
@@ -4528,6 +4788,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                   }
                   return "";
                 };
+                const totalInfos = infoList.length;
+                const infosWithJob = infoList.reduce((n, v) => n + (v && v.encryptJobId ? 1 : 0), 0);
                 const list = entries
                   .filter((e) => e && typeof e === "object")
                   .map((e) => {
@@ -4563,18 +4825,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                       offline,
                     };
                   });
-                return { ok: true, list };
+                return { ok: true, list, infoTotal: totalInfos, infoJobs: infosWithJob };
               } catch (e) {
-                return { ok: false, error: String((e && e.message) || e), list: [] };
+                return { ok: false, error: String((e && e.message) || e), list: [], infoTotal: 0, infoJobs: 0 };
               }
             },
           })
           .then((res) => {
-            const r = (res && res[0] && res[0].result) || { ok: false, error: "no result", list: [] };
+            const r = (res && res[0] && res[0].result) || { ok: false, error: "no result", list: [], infoTotal: 0, infoJobs: 0 };
             sendResponse(r);
           })
           .catch((err) => {
-            sendResponse({ ok: false, error: String((err && err.message) || err), list: [] });
+            sendResponse({ ok: false, error: String((err && err.message) || err), list: [], infoTotal: 0, infoJobs: 0 });
           });
         break;
       }

@@ -65,6 +65,15 @@
       }
       return undefined;
     }
+    // 一键同步投递日期的逐站进度/汇总（applied-date-sync-all 期间推送）→ 转给页面订阅者
+    if (msg && msg.type === "applied-date-progress") {
+      try {
+        window.postMessage({ tag: `${TAG}:evt`, event: "applied-date-progress", data: msg.progress || null }, "*");
+      } catch {
+        /* page tearing down - drop the event */
+      }
+      return undefined;
+    }
     // 聊天页点的「未跟进 / 已回复」标记：转给页面（弹窗落标记并划掉该行）。
     if (msg && msg.type === "followup-issue-mark") {
       try {
