@@ -1855,10 +1855,10 @@ const APPLIED_DATE_COLLECT_TRIES = 4; // SPA 首屏可能还没渲染完：0 条
 let appliedDateStopFlag = null; // 当前一轮一键同步的停止开关（web 发 stop 消息时置位）
 let oneClickEvalStopFlag = null; // 一键评估收集阶段的停止开关（同上，两个长任务互不干扰）
 
-function appliedDateProgressSnapshot(state) {
+function appliedDateProgressSnapshot(state, platformsOverride) {
   return {
     phase: state.phase,
-    platforms: state.platforms.map((p) => ({ ...p })),
+    platforms: (platformsOverride || state.platforms).map((p) => ({ ...p })),
     totals: state.totals ? { ...state.totals } : null,
     unmatched: state.unmatched ? state.unmatched.slice(0, 10) : [],
     error: state.error || "",
@@ -2083,7 +2083,7 @@ async function collectAppliedPlatforms({ maxPages, bossLimit, stopFlag, onPlatfo
   const setPlat = (platform, patch) => {
     const row = platforms.find((p) => p.platform === platform);
     if (row) Object.assign(row, patch);
-    onPlatform();
+    onPlatform(platforms);
   };
   try {
     for (const platform of ["51job", "zhaopin", "liepin"]) {
@@ -2129,7 +2129,7 @@ async function collectAppliedPlatforms({ maxPages, bossLimit, stopFlag, onPlatfo
       setPlat("boss", { status: "stopped" });
     }
   } finally {
-    onPlatform();
+    onPlatform(platforms);
   }
   return { platforms, all, byPlatform };
 }
@@ -4368,11 +4368,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             unmatched: [],
             error: "",
           };
-          const emit = () => {
+          const emit = (platformsOverride) => {
             if (webTabId == null) return;
             try {
               chrome.tabs
-                .sendMessage(webTabId, { type: "applied-date-progress", progress: appliedDateProgressSnapshot(state) })
+                .sendMessage(webTabId, {
+                  type: "applied-date-progress",
+                  progress: appliedDateProgressSnapshot(state, platformsOverride),
+                })
                 .catch(() => {});
             } catch {
               /* 面板已关就丢弃进度 */
