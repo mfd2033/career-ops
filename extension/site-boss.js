@@ -983,7 +983,7 @@
         }
         await sleepMs(CHAT_TRAVERSE_STEP_MS);
       }
-      return { items, scanned, total: rows.length, error: "" };
+      return { items, scanned, total: rows.length, noDate, noUrl, error: "" };
     };
     return run();
   }

@@ -1950,6 +1950,8 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
   let error = "";
   let scanned = 0;
   let total = 0;
+  let noDate = 0;
+  let noUrl = 0;
   const CHAT_URL_RE = /\/web\/geek\/chat/i;
   // 等 tab URL 真正落到会话页（SPA 完成后还可能整页跳转：登录态检查/安全验证）
   const waitChatUrl = async (tabId) => {
@@ -2036,6 +2038,8 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
       if (res.error) error = String(res.error);
       if (typeof res.scanned === "number") scanned = res.scanned;
       if (typeof res.total === "number") total = res.total;
+      if (typeof res.noDate === "number") noDate = res.noDate;
+      if (typeof res.noUrl === "number") noUrl = res.noUrl;
     } else {
       error = (res && res.error) || "会话页未响应采集（可能未登录或不在会话页）";
     }
@@ -2043,7 +2047,8 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
     chrome.runtime.onMessage.removeListener(onChatProgress);
   }
   const capText = scanned ? `已点开 ${Math.min(scanned, bossLimit)} 个会话` : "会话列表为空";
-  const detail = `${capText} · 采到 ${all.length} 条`;
+  const skipText = noDate || noUrl ? `（无消息时间 ${noDate} · 无职位 URL ${noUrl}）` : "";
+  const detail = `${capText} · 采到 ${all.length} 条${skipText}`;
   onPlatform({ status: all.length ? "done" : error ? "error" : "done", count: all.length, detail, error: all.length ? "" : error });
   return { items: all, detail, error };
 }
