@@ -1954,7 +1954,14 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
     if (Array.isArray(createdTabs)) createdTabs.push(tab.id);
     chatTab = tab;
     await appliedDateWaitTabComplete(tab.id);
-    await scanSleep(1800); // SPA 首屏渲染
+    // BOSS SPA 完成后还可能整页跳转（登录态检查/安全验证）：等 URL 真正落到会话页
+    const chatDeadline = Date.now() + 20000;
+    while (Date.now() < chatDeadline) {
+      const cur = await chrome.tabs.get(tab.id).catch(() => null);
+      if (cur && cur.url && /\/web\/geek\/chat/i.test(cur.url)) break;
+      await scanSleep(800);
+    }
+    await scanSleep(1200);
   }
   // 内容脚本逐会话推进度（applied-chat-progress）→ 只认这个 tab 发来的
   const onChatProgress = (msg2, sender) => {
@@ -1972,10 +1979,15 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
   chrome.runtime.onMessage.addListener(onChatProgress);
   try {
     let res = null;
-    try {
-      res = await chrome.tabs.sendMessage(chatTab.id, { type: "collect-applied-chat-list", limit: bossLimit });
-    } catch {
-      res = null; // 内容脚本未注入（未登录跳到登录页 / 扩展刚重载）
+    // 新开页注入/重渲染有延迟：多发几次再下结论（与 51job 通道同口径）
+    for (let attempt = 0; attempt < APPLIED_DATE_COLLECT_TRIES; attempt++) {
+      if (attempt > 0) await scanSleep(1500);
+      try {
+        res = await chrome.tabs.sendMessage(chatTab.id, { type: "collect-applied-chat-list", limit: bossLimit });
+      } catch {
+        res = null; // 内容脚本未注入（未登录跳到登录页 / 扩展刚重载）
+      }
+      if (res && (res.ok || res.error)) break;
     }
     if (res && res.ok && Array.isArray(res.items)) {
       for (const it of res.items) {
