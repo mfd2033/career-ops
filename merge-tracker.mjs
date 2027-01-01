@@ -959,6 +959,13 @@ for (const file of tsvFiles) {
   if (addition === STATUS_REJECT) { skipped++; failedAdditions.push(file); continue; }
   if (!addition) { skipped++; continue; }
 
+  // 评估产物不得自动跳过（2027-01-01）：Skip 结论只是建议，新行状态保持 Evaluated，
+  // 由用户经 /api/status / set-status.mjs 决定是否写 SKIP（见 modes/_custom.md）。
+  if (addition.status === 'SKIP') {
+    console.warn(`⚠️  ${file}: incoming status SKIP treated as a suggestion only — new row keeps status Evaluated (the candidate decides whether to skip).`);
+    addition.status = 'Evaluated';
+  }
+
   // A via= tag can only be stored if the tracker has a Via column — warn
   // instead of dropping the channel silently (#1596). Clear the value too:
   // existing rows parse with via='' on this layout, so a set addition.via would

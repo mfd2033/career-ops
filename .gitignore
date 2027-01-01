@@ -306,3 +306,8 @@ data/agent-inbox.md
 # 上面的 `!…/skills/**` 放行规则在文件末尾生效，会盖掉上文的 `*.bak*`（上次匹配优先），
 # 导致各 CLI 目录下的 SKILL.md.bak 之类备份重新变成未跟踪。末尾补一条把它按回来。
 *.bak*
+
+# 临时输入/截图目录与本地调试日志，不入库
+.qoder-input-files/
+.qoder-input-images/
+debug.log

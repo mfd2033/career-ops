@@ -513,6 +513,8 @@ Column order is important:
 
 Valid canonical statuses are defined in `templates/states.yml`: `Evaluated`, `Applied`, `Responded`, `Interview`, `Offer`, `Rejected`, `Expired`, `Discarded`, `SKIP`. When the posting is closed or expired, write `Expired` (not `Evaluated`) as the TSV status and note the closure evidence.
 
+**Never write `SKIP` for a new evaluation.** A Skip / don't-apply verdict (low score, low advertised salary — which may be inaccurate or negotiable —, a hard_stop, or a mismatch) is a suggestion only: keep the Status field `Evaluated` (or `Expired` when the posting is closed) and put the suggestion in notes (e.g. `建议跳过：…`). `SKIP` is only ever set when the candidate explicitly decides to skip.
+
 Use `{{REPORT_NUM}}` as the tracker `num`. The batch coordinator reserves this number before launching the worker, so do not calculate a local `max+1`.
 
 ### Step 6 — Final JSON

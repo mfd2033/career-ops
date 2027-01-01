@@ -412,8 +412,9 @@ ${BLOCKED_BOARDS_STEP}
 ${reserveStep}
    b. Write the full report to reports/{num}-{company-slug}-${today}.md  (company-slug = company lowercased, non-alphanumerics → hyphens).
    c. Append ONE row of 10 TAB-separated columns to batch/tracker-additions/{num}-{company-slug}.tsv, in THIS exact order (real \\t tabs, status BEFORE score). ALWAYS write all 10 fields — leave the last one EMPTY if there is no posting URL, never "N/A" or "-":
-      {num}\t${today}\t{Company}\t{Role}\t{CanonicalStatus — Evaluated, or Expired if the posting is closed}\t{score}/5\t❌\t[{num}](reports/{num}-{company-slug}-${today}.md)\t{one-line note}${postedSegment}\t{posting URL, or empty}${appliedSegment}
+      {num}\t${today}\t{Company}\t{Role}\t{CanonicalStatus — Evaluated, or Expired if the posting is closed (NEVER SKIP)}\t{score}/5\t❌\t[{num}](reports/{num}-{company-slug}-${today}.md)\t{one-line note}${postedSegment}\t{posting URL, or empty}${appliedSegment}
       POSTING CLOSED / EXPIRED: if the posting page, extracted text, or browser-extractor result shows the job is closed or expired (e.g. 职位已关闭 / 岗位已关闭 / 职位已失效 / 职位已下线 / 停止招聘 / 已暂停招聘 / 该职位已结束 / no longer available / posting closed), do NOT stop and do NOT leave the run empty: still write the report and the TSV row, but write \`Expired\` in the Status field above (NOT \`Evaluated\`), add \`posting_closed\` to the Machine Summary \`discard_reasons\`, and state the closed evidence in \`hard_stops\`, the report's Legitimacy line, and the one-line note. A live posting keeps \`Evaluated\`.
+      NEVER AUTO-SKIP: a Skip / don't-apply verdict (low score, low advertised salary — which may be inaccurate or negotiable —, a hard_stop, or a mismatch) is a SUGGESTION only. Keep the Status field \`Evaluated\` (or \`Expired\` when closed) and put the suggestion in the one-line note (e.g. \`建议跳过：…\`). Do NOT write \`SKIP\` in the TSV status — only the candidate decides whether to skip.
    d. Merge into the tracker: run \`node merge-tracker.mjs\` (it dedupes by company+role+report-num, validates the status, and writes data/applications.md — NEVER edit applications.md by hand).
 ${EVAL_TIMING_SINGLE}
 

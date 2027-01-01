@@ -670,7 +670,7 @@
 - Via（有该列时）—— 中介/猎头公司；直投写 `—`。在 tracker 追加 TSV 里用带标签的额外字段：`via={Agency}`。
 - 岗位名
 - 评分：按维度平均（1-5）—— 先读 `modes/_custom.md` → `## Scoring Rules`，存在则在那里应用覆盖（中国口径见 `modes/zh/_shared.md` 的「中国大陆市场」段）。默认（缺失或未提及）：维度得分的平均值。
-- 状态：`Evaluated`（链接存活检查判定职位已关闭/失效时写 `Expired`）
+- 状态：`Evaluated`（链接存活检查判定职位已关闭/失效时写 `Expired`）。**不要自行写 `SKIP`** —— 低分、低薪（广告薪资可能不准，也可能面谈调整）、hard_stop、匹配度差等 Skip 结论只算建议：写进报告建议与 Notes（`建议跳过：…`），状态保持 `Evaluated`，由用户决定是否跳过。
 - PDF：❌（`auto-pipeline` 生成了 PDF 时写 ✅）
 - 报告：根目录相对链接 `[001](reports/001-company-2026-01-01.md)`（经 `merge-tracker.mjs` 合并时会归一成相对 tracker 目录的形式，如 `../reports/...`；见 #760）
 - 备注 —— pipeline 条目带 `| posted: {YYYY-MM-DD}` 段时（扫描器从 provider 的 `offer.postedAt` 写入，见 `modes/pipeline.md`），把它作为独立的尾部段带过来：`…; posted: 2026-08-07`。这是发布日进入 tracker 的唯一路径，仪表盘的 POSTED 列（岗位年龄、"这岗位还在推进吗"）就从这个备注读。逐字复制；条目没有该段时什么都别写，不要推断日期 —— 该列把缺失日期渲染为 `—`，而猜一个日期会把几个月前的旧岗报成新鲜岗。
