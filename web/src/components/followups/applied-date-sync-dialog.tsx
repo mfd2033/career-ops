@@ -241,16 +241,10 @@ export function AppliedDateSyncDialog({
 
         {phase === "idle" && (
           <>
-            <div className="mt-3 grid gap-1.5">
-              {SYNC_PLATFORMS.map((platform) => (
-                <div key={platform} className="flex items-center gap-3 rounded-lg border border-border px-3 py-2">
-                  <span className="min-w-20 text-[13px] font-semibold">{platformLabelFor(platform, platform)}</span>
-                  <span className="flex-1 text-xs text-muted">
-                    {platform === "boss" ? t("followups.appliedSync.descBoss") : t("followups.appliedSync.descRecord")}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <p className="mt-3 text-xs text-muted">
+              {t("followups.appliedSync.platformsLabel")}
+              {SYNC_PLATFORMS.map((platform) => platformLabelFor(platform, platform)).join(" · ")}
+            </p>
             <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
               {t("followups.appliedSync.maxPages")}
               <input
