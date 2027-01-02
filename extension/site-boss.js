@@ -906,15 +906,46 @@
     return pure.earliestBossDate(texts, new Date());
   }
 
-  // ---- 一键同步：自动遍历会话列表采首条消息时间（上限可配，默认 20）----------
+  // ---- 一键同步：自动遍历会话列表采首条消息时间（上限可配，默认 20；0 = 全部）----
   // 逐个点开左侧会话行（与人工点击同源，会话间停顿放慢节奏），等该行选中且聊天
   // 记录渲染后读首条消息时间（chatAppliedDate）+ 会话身份（chatKey）→ 职位 URL。
   // 没消息的会话（刚打招呼还没聊）解析不出日期，跳过不猜。
+  //
+  // v2 storage 收割：每采完一个会话就把累计快照写入 chrome.storage.local（按 runId
+  // 隔离），SW 轮询收割；不再依赖 sendResponse 长挂应答链（MV3 长任务会把应答链
+  // 弄断）。同时 SW 中途死亡也不丢已采数据。
   const CHAT_TRAVERSE_STEP_MS = 1500; // 会话之间的停顿，降低自动化痕迹
+  const BOSS_APPLIED_STATE_KEY = "careerOps.appliedDateBoss.v2";
+  const BOSS_APPLIED_STOP_KEY = "careerOps.appliedDateBoss.v2.stop";
   const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  function collectAppliedChats(limit, report) {
-    const cap = Math.max(1, Math.min(Math.trunc(Number(limit) || 20), 50));
+  function bossAppliedWriteState(runId, state) {
+    if (!runId) return;
+    try {
+      if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return;
+      chrome.storage.local
+        .set({ [BOSS_APPLIED_STATE_KEY]: { v: 2, runId, updatedAt: Date.now(), ...state } })
+        .catch(() => {});
+    } catch {
+      /* 存储写入失败不阻断采集；SW 端按超时收尾 */
+    }
+  }
+
+  async function bossAppliedStopRequested(runId) {
+    if (!runId) return false;
+    try {
+      if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return false;
+      const got = await chrome.storage.local.get(BOSS_APPLIED_STOP_KEY);
+      return !!(got && got[BOSS_APPLIED_STOP_KEY] === runId);
+    } catch {
+      return false;
+    }
+  }
+
+  function collectAppliedChats(limit, report, runId) {
+    const rawLimit = limit === 0 || limit === "0" ? 0 : Number(limit);
+    const unlimited = rawLimit === 0; // 0 = 不设上限，点开全部会话
+    const cap = unlimited ? Infinity : Math.max(1, Math.min(Math.trunc(rawLimit) || 20, 50));
     // 刷新/新开页后 SPA 渲染有延迟：等会话列表真正出现再取行（最多 10s）
     const waitRows = async () => {
       const deadline = Date.now() + 10000;
@@ -930,9 +961,25 @@
     };
     const items = [];
     let scanned = 0;
+    let total = 0;
     let noDate = 0; // 点开后 12s 内解析不出首条消息时间（无消息会话/渲染未就绪）
     let noUrl = 0; // 有日期但解析不出职位 URL（chatStore 无匹配职位）
+    let aborted = false;
     const names = []; // 已点开的会话名（诊断用）
+    const persist = (extra) => {
+      bossAppliedWriteState(runId, {
+        items: items.map((it) => ({ url: it.url, date: it.date, name: it.name || "" })),
+        scanned,
+        total,
+        noDate,
+        noUrl,
+        names: names.slice(0, 600),
+        done: false,
+        error: "",
+        aborted,
+        ...(extra || {}),
+      });
+    };
     const waitSelected = async (name) => {
       // 按会话名等选中：列表可能虚拟重渲染，行元素引用会失效，身份字段才是稳定锚
       const deadline = Date.now() + 8000;
@@ -953,41 +1000,161 @@
       }
       return null;
     };
+    const processRow = async (row) => {
+      const nameEl = row.querySelector(".name-text");
+      const name = normText(nameEl ? nameEl.textContent : "");
+      scanned++;
+      if (name) names.push(name);
+      try {
+        row.click();
+      } catch {
+        persist();
+        return;
+      }
+      await waitSelected(name);
+      const date = await waitChatDate();
+      if (date) {
+        const key = chatKey();
+        const job = key ? await Promise.resolve(resolveChatJob(key)).catch(() => null) : null;
+        if (job && job.url) items.push({ url: job.url, date, name });
+        else noUrl++;
+      } else {
+        noDate++;
+      }
+      persist();
+      if (typeof report === "function") {
+        try {
+          report({ scanned, cap: unlimited ? 0 : cap, total, name, found: items.length, noDate, noUrl, unlimited });
+        } catch {
+          /* 进度回调失败不影响采集 */
+        }
+      }
+    };
+    const rowVisitKey = (row) => {
+      const parts = bossMsgRowParts ? bossMsgRowParts(row) : null;
+      if (!parts) return "";
+      return `${parts.name}\u0001${parts.company}\u0001${parts.lastText}`;
+    };
+    // 不设上限：BOSS 左侧会话列表是虚拟滚动（DOM 只渲染窗口内约 40 行），必须边滚
+    // 边扫才能点开全部会话。先复用全量加载把分页会话拉完（拿到总数），再从顶部按
+    // 屏向下滚，每屏把当前渲染且未访问过的行逐个点开；按身份去重防虚拟列表重渲染。
+    const traverseAllRows = async () => {
+      const box = typeof document !== "undefined" ? document.querySelector(".user-list-content") : null;
+      if (!box) {
+        // 找不到滚动容器：退化为当前已渲染行全量点开
+        for (const row of await waitRows()) {
+          if (await bossAppliedStopRequested(runId)) {
+            aborted = true;
+            break;
+          }
+          await processRow(row);
+          await sleepMs(CHAT_TRAVERSE_STEP_MS);
+        }
+        return;
+      }
+      try {
+        await loadAllBossConversations();
+      } catch {
+        /* 全量加载失败仍按已渲染列表逐屏扫 */
+      }
+      if (bossListMeta && bossListMeta.total > 0) total = bossListMeta.total;
+      persist();
+      const visited = new Set();
+      const scrollToTop = () => {
+        try {
+          box.scrollTop = 0;
+          box.dispatchEvent(new Event("scroll", { bubbles: true }));
+        } catch {
+          /* 滚动失败不致命 */
+        }
+      };
+      scrollToTop();
+      await sleepMs(600);
+      let stagnant = 0;
+      for (let round = 0; round < 4000; round++) {
+        if (await bossAppliedStopRequested(runId)) {
+          aborted = true;
+          break;
+        }
+        let progressed = false;
+        for (let inner = 0; inner < 300; inner++) {
+          if (await bossAppliedStopRequested(runId)) {
+            aborted = true;
+            break;
+          }
+          const current = Array.prototype.slice.call(document.querySelectorAll(MSG_LIST_SELECTOR));
+          let fresh = null;
+          let freshKey = "";
+          for (const r of current) {
+            const k = rowVisitKey(r);
+            if (!k || visited.has(k)) continue;
+            fresh = r;
+            freshKey = k;
+            break;
+          }
+          if (!fresh) break;
+          visited.add(freshKey);
+          await processRow(fresh);
+          progressed = true;
+          await sleepMs(CHAT_TRAVERSE_STEP_MS);
+        }
+        if (aborted) break;
+        const beforeTop = box.scrollTop;
+        const nearBottom = beforeTop + box.clientHeight >= box.scrollHeight - 4;
+        if (nearBottom) {
+          // 到底后再等一轮，虚拟列表/分页可能延迟补行
+          await sleepMs(800);
+          const current = Array.prototype.slice.call(document.querySelectorAll(MSG_LIST_SELECTOR));
+          const hasFresh = current.some((r) => {
+            const k = rowVisitKey(r);
+            return k && !visited.has(k);
+          });
+          if (hasFresh) {
+            stagnant = 0;
+            continue;
+          }
+          stagnant++;
+          if (stagnant >= 3) break;
+        } else {
+          box.scrollTop = Math.min(box.scrollHeight, beforeTop + Math.max(240, Math.floor(box.clientHeight * 0.85)));
+          try {
+            box.dispatchEvent(new Event("scroll", { bubbles: true }));
+          } catch {
+            /* 滚动失败不致命 */
+          }
+          await sleepMs(700);
+          stagnant = progressed ? 0 : stagnant + 1;
+          if (stagnant >= 12) break;
+        }
+      }
+      scrollToTop();
+    };
     const run = async () => {
       const rows = await waitRows();
-      for (const row of rows) {
-        if (scanned >= cap) break; // 上限按「点开了几个会话」计，不是按采到几条
-        const nameEl = row.querySelector(".name-text");
-        const name = normText(nameEl ? nameEl.textContent : "");
-        scanned++;
-        if (name) names.push(name);
-        try {
-          row.click();
-        } catch {
-          continue;
-        }
-        await waitSelected(name);
-        const date = await waitChatDate();
-        if (date) {
-          const key = chatKey();
-          const job = key ? await Promise.resolve(resolveChatJob(key)).catch(() => null) : null;
-          if (job && job.url) items.push({ url: job.url, date, name });
-          else noUrl++;
-        } else {
-          noDate++;
-        }
-        if (typeof report === "function") {
-          try {
-            report({ scanned, cap, total: rows.length, name, found: items.length, noDate, noUrl });
-          } catch {
-            /* 进度回调失败不影响采集 */
+      total = rows.length;
+      persist();
+      if (unlimited) {
+        await traverseAllRows();
+      } else {
+        for (const row of rows) {
+          if (scanned >= cap) break; // 上限按「点开了几个会话」计，不是按采到几条
+          if (await bossAppliedStopRequested(runId)) {
+            aborted = true;
+            break;
           }
+          await processRow(row);
+          await sleepMs(CHAT_TRAVERSE_STEP_MS);
         }
-        await sleepMs(CHAT_TRAVERSE_STEP_MS);
       }
-      return { items, scanned, total: rows.length, noDate, noUrl, names, error: "" };
+      const result = { items, scanned, total, noDate, noUrl, names, error: "", aborted };
+      persist({ done: true, error: "", aborted });
+      return result;
     };
-    return run();
+    return run().catch((err) => {
+      const error = (err && err.message) || String(err);
+      persist({ done: true, error, aborted });
+      return { items, scanned, total, noDate, noUrl, names, error, aborted };
+    });
   }
 
   const BOSS_SITE = {

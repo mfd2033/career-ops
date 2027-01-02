@@ -15,6 +15,8 @@ import { useI18n } from "@/lib/i18n/context";
 // 51job 逐页整页跳转 + 智联/猎聘加载 + BOSS 逐会话点开，全程可能超过一分钟：
 // 给足超时，期间进度事件持续到达，即使应答超时弹窗也能靠事件走到终态
 const SYNC_TIMEOUT_MS = 420_000;
+// 任一项设了 0（全部页 / 全部会话）时可能跑很久，给足 6 小时（SW 侧同口径）
+const UNLIMITED_SYNC_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
 const SYNC_PLATFORMS = ["51job", "zhaopin", "liepin", "boss"] as const;
 const MAX_PAGES_STORE_KEY = "career-ops:applied-sync-max-pages";
@@ -58,14 +60,18 @@ function initialProgress(): Progress {
 
 function readMaxPages(): number {
   if (typeof window === "undefined") return 10;
-  const n = Number(window.localStorage.getItem(MAX_PAGES_STORE_KEY));
-  return Number.isFinite(n) && n >= 1 ? Math.min(50, Math.trunc(n)) : 10;
+  const raw = window.localStorage.getItem(MAX_PAGES_STORE_KEY);
+  if (raw === null || raw === "") return 10;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.min(50, Math.trunc(n)) : 10; // 0 = 全部页
 }
 
 function readBossLimit(): number {
   if (typeof window === "undefined") return 20;
-  const n = Number(window.localStorage.getItem(BOSS_LIMIT_STORE_KEY));
-  return Number.isFinite(n) && n >= 1 ? Math.min(50, Math.trunc(n)) : 20;
+  const raw = window.localStorage.getItem(BOSS_LIMIT_STORE_KEY);
+  if (raw === null || raw === "") return 20;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.min(50, Math.trunc(n)) : 20; // 0 = 全部会话
 }
 
 /** 平台行的状态 chip 文案与配色（与全局 4 种语义色对齐）。 */
@@ -148,7 +154,8 @@ export function AppliedDateSyncDialog({
     setPhase("running");
     window.localStorage.setItem(MAX_PAGES_STORE_KEY, String(maxPages));
     window.localStorage.setItem(BOSS_LIMIT_STORE_KEY, String(bossLimit));
-    const res = await extRequest({ type: "applied-date-sync-all", maxPages, bossLimit }, SYNC_TIMEOUT_MS);
+    const timeoutMs = maxPages === 0 || bossLimit === 0 ? UNLIMITED_SYNC_TIMEOUT_MS : SYNC_TIMEOUT_MS;
+    const res = await extRequest({ type: "applied-date-sync-all", maxPages, bossLimit }, timeoutMs);
     if (stoppedRef.current) return;
     if (res.ok === true) {
       // 进度事件丢失时用应答里的汇总兜底（SW 应答带 ...totals）
@@ -244,27 +251,29 @@ export function AppliedDateSyncDialog({
                 </div>
               ))}
             </div>
-            <label className="mt-3 flex items-center gap-2 text-xs text-muted">
+            <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
               {t("followups.appliedSync.maxPages")}
               <input
                 type="number"
-                min={1}
+                min={0}
                 max={50}
                 value={maxPages}
-                onChange={(e) => setMaxPages(Math.min(50, Math.max(1, Math.trunc(Number(e.target.value) || 1))))}
+                onChange={(e) => setMaxPages(Math.min(50, Math.max(0, Math.trunc(Number(e.target.value) || 0))))}
                 className="w-16 rounded-md border border-border bg-surface px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
               />
+              <span className="text-[11px] text-faint">{t("followups.appliedSync.maxPagesAllHint")}</span>
             </label>
-            <label className="mt-2 flex items-center gap-2 text-xs text-muted">
+            <label className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
               {t("followups.appliedSync.bossLimit")}
               <input
                 type="number"
-                min={1}
+                min={0}
                 max={50}
                 value={bossLimit}
-                onChange={(e) => setBossLimit(Math.min(50, Math.max(1, Math.trunc(Number(e.target.value) || 1))))}
+                onChange={(e) => setBossLimit(Math.min(50, Math.max(0, Math.trunc(Number(e.target.value) || 0))))}
                 className="w-16 rounded-md border border-border bg-surface px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
               />
+              <span className="text-[11px] text-faint">{t("followups.appliedSync.bossLimitAllHint")}</span>
             </label>
             <div className="mt-4 flex items-center justify-between gap-3">
               <span className="text-[11px] text-faint">{t("followups.appliedSync.loginHint")}</span>

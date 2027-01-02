@@ -5070,29 +5070,29 @@
       return true;
     }
     if (msg && msg.type === "collect-applied-chat-list") {
-      // BOSS 一键同步：自动遍历会话列表（上限可配）逐个点开会话采首条消息时间。
-      // 每个会话经 applied-chat-progress 推一次进度，SW 转发回发起面板。
-      (async () => {
-        try {
-          if (!site || typeof site.collectAppliedChats !== "function") {
-            sendResponse({ ok: false, error: "boss chat list collect unavailable" });
-            return;
-          }
-          const out = await site.collectAppliedChats(msg.limit, (p) => {
-            sendMsg({ type: "applied-chat-progress", progress: p });
-          });
-          sendResponse({
-            ok: true,
-            items: Array.isArray(out.items) ? out.items : [],
-            scanned: out.scanned || 0,
-            total: out.total || 0,
-            error: out.error || "",
-          });
-        } catch (err) {
-          sendResponse({ ok: false, error: (err && err.message) || String(err) });
-        }
-      })();
-      return true;
+      // BOSS 一键同步：自动遍历会话列表（上限可配，0 = 全部）逐个点开会话采首条
+      // 消息时间。v2：立即应答启动确认，采集结果由内容脚本写入 storage，SW 轮询
+      // 收割（不依赖长挂 sendResponse 应答链）。进度仍经 applied-chat-progress 推送。
+      if (!site || typeof site.collectAppliedChats !== "function") {
+        sendResponse({ ok: false, error: "boss chat list collect unavailable" });
+        return;
+      }
+      const runId = typeof msg.runId === "string" ? msg.runId : "";
+      sendResponse({ ok: true, started: true, runId });
+      Promise.resolve()
+        .then(() =>
+          site.collectAppliedChats(
+            msg.limit,
+            (p) => {
+              sendMsg({ type: "applied-chat-progress", progress: p });
+            },
+            runId,
+          ),
+        )
+        .catch(() => {
+          /* 采集异常已在 collectAppliedChats 内部写入完成标记，这里吞掉避免未处理拒绝 */
+        });
+      return;
     }
     if (msg && msg.type === "evaluated-updated") {
       // 快速路径:消息能到说明 SW 活着;refreshEvaluated 完成后 map 已新,立即

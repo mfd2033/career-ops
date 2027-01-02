@@ -1917,12 +1917,17 @@ async function appliedDateCollectFromTab(tabId, allowReload = true) {
   return last;
 }
 
-/** 51job 记录页逐页采集：从当前页开始沿 nextUrl 整页跳转，maxPages 封顶防失控。 */
+/** 51job 记录页逐页采集：从当前页开始沿 nextUrl 整页跳转，maxPages 封顶防失控；
+ *  maxPages=0 表示不设上限（0 = 全部页，仍留安全硬上限防 nextUrl 异常死循环）。 */
 async function appliedDateCollect51job(tabId, maxPages, onPlatform) {
+  const SAFETY_MAX_PAGES = 500;
+  const unlimited = maxPages === 0;
+  const pageLimit = unlimited ? SAFETY_MAX_PAGES : maxPages;
   const all = [];
   let detail = "";
   let error = "";
-  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+  const seenNext = new Set();
+  for (let pageIndex = 0; pageIndex < pageLimit; pageIndex++) {
     await appliedDateWaitTabComplete(tabId);
     const out = await appliedDateCollectFromTab(tabId);
     all.push(...out.items);
@@ -1930,30 +1935,92 @@ async function appliedDateCollect51job(tabId, maxPages, onPlatform) {
     const info = out.pageInfo;
     const page = info ? info.page : pageIndex + 1;
     const totalPages = info ? info.totalPages : pageIndex + 1;
-    const capped = info && totalPages > maxPages;
-    detail = `第 ${page}/${Math.min(totalPages, maxPages)} 页 · 已采 ${all.length} 条${capped ? "（超过翻页上限，只采前几页）" : ""}`;
+    const capped = info && totalPages > pageLimit;
+    const totalText = unlimited || !info ? totalPages : Math.min(totalPages, pageLimit);
+    detail = `第 ${page}/${totalText} 页 · 已采 ${all.length} 条${capped ? `（超过安全上限 ${pageLimit} 页，只采前几页）` : ""}`;
     onPlatform({ status: "running", count: all.length, detail, error });
     const hasNext =
-      info && typeof info.nextUrl === "string" && info.nextUrl && (!totalPages || page < totalPages) && pageIndex + 1 < maxPages;
+      info && typeof info.nextUrl === "string" && info.nextUrl && (!totalPages || page < totalPages) && pageIndex + 1 < pageLimit;
     if (!hasNext) break;
+    if (seenNext.has(info.nextUrl)) break; // nextUrl 循环：防止无上限模式下死循环
+    seenNext.add(info.nextUrl);
     await chrome.tabs.update(tabId, { url: info.nextUrl }).catch(() => {});
     await scanSleep(1200);
   }
   return { items: all, detail, error };
 }
 
+// ---- BOSS 遍历 v2：storage 收割通道 ----
+// 内容脚本每采完一个会话就把累计快照写进 chrome.storage.local（按 runId 隔离），
+// SW 发起后轮询收割；不再长挂一条 sendMessage 等最终 sendResponse（MV3 长任务下
+// 应答链会断），SW 中途死亡也不丢已采数据。
+const BOSS_APPLIED_STATE_KEY = "careerOps.appliedDateBoss.v2";
+const BOSS_APPLIED_STOP_KEY = "careerOps.appliedDateBoss.v2.stop";
+const BOSS_APPLIED_POLL_MS = 1200;
+
+function bossAppliedReadState() {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.get(BOSS_APPLIED_STATE_KEY, (got) => {
+        resolve((got && got[BOSS_APPLIED_STATE_KEY]) || null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function bossAppliedWriteState(state) {
+  try {
+    chrome.storage.local.set({ [BOSS_APPLIED_STATE_KEY]: state }).catch(() => {});
+  } catch {
+    /* 忽略：轮询会按超时收尾 */
+  }
+}
+
+function bossAppliedRequestStop(runId) {
+  try {
+    chrome.storage.local.set({ [BOSS_APPLIED_STOP_KEY]: runId }).catch(() => {});
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 向会话页发起采集：只等「启动确认」立即应答（内容脚本在后台写 storage）。 */
+async function bossAppliedStartCollect(tabId, runId, bossLimit) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await scanSleep(1200);
+    let res = null;
+    try {
+      res = await Promise.race([
+        chrome.tabs.sendMessage(tabId, { type: "collect-applied-chat-list", limit: bossLimit, runId }),
+        scanSleep(6000).then(() => ({ ok: false, error: "start-ack-timeout" })),
+      ]);
+    } catch {
+      res = null; // 内容脚本未注入 / 旧页脚本已随扩展重载失效（orphaned）
+    }
+    if (res && res.ok && res.started) return true;
+  }
+  return false;
+}
+
 /** BOSS：没有记录页，自动遍历会话列表（collect-applied-chat-list）逐个点开
  *  会话采首条消息时间；没有可用会话页时新开一个（计入 createdTabs，结束自动关）。
- *  每个会话的进度（applied-chat-progress）在这里转成平台行进度推回面板。 */
-async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
-  const all = [];
+ *  bossLimit=0 表示不设上限（点开全部会话，虚拟列表边滚边扫）。
+ *  进度与结果统一从 storage 收割（每 BOSS_APPLIED_POLL_MS 读一次）。 */
+async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFlag) {
+  const unlimited = bossLimit === 0;
+  let all = [];
   let error = "";
   let scanned = 0;
   let total = 0;
   let noDate = 0;
   let noUrl = 0;
   let names = [];
+  let finished = null;
+  let aborted = false;
   const CHAT_URL_RE = /\/web\/geek\/chat/i;
+  const runId = `boss-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   // 等 tab URL 真正落到会话页（SPA 完成后还可能整页跳转：登录态检查/安全验证）
   const waitChatUrl = async (tabId) => {
     await appliedDateWaitTabComplete(tabId);
@@ -1965,100 +2032,136 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs) {
     }
     return false;
   };
-  const sendChatCollect = async (tabId) => {
-    // 新开页注入/重渲染有延迟：多发几次再下结论（与 51job 通道同口径）
-    let res = null;
-    for (let attempt = 0; attempt < APPLIED_DATE_COLLECT_TRIES; attempt++) {
-      if (attempt > 0) await scanSleep(1500);
-      try {
-        res = await chrome.tabs.sendMessage(tabId, { type: "collect-applied-chat-list", limit: bossLimit });
-      } catch {
-        res = null; // 内容脚本未注入 / 旧页脚本已随扩展重载失效（orphaned）
-      }
-      if (res && (res.ok || res.error)) break;
+  const applyState = (st) => {
+    if (!st || st.v !== 2 || st.runId !== runId) return false;
+    if (Array.isArray(st.items)) {
+      all = st.items.filter((it) => it && it.url && it.date).map((it) => ({ url: it.url, date: it.date }));
     }
-    return res;
+    if (typeof st.scanned === "number") scanned = st.scanned;
+    if (typeof st.total === "number") total = st.total;
+    if (typeof st.noDate === "number") noDate = st.noDate;
+    if (typeof st.noUrl === "number") noUrl = st.noUrl;
+    if (Array.isArray(st.names)) names = st.names.slice(0, 1000);
+    return true;
   };
-  const onChatProgress = (msg2, sender) => {
-    // 内容脚本逐会话推进度（applied-chat-progress）→ 只认当前采集 tab 发来的
-    if (!msg2 || msg2.type !== "applied-chat-progress") return;
-    if (!sender || !sender.tab || sender.tab.id !== chatTab.id) return;
-    const p = msg2.progress || {};
-    if (typeof p.scanned === "number") scanned = p.scanned;
-    if (typeof p.total === "number") total = p.total;
-    // MV3 SW 空闲回收：遍历期间 SW 侧可能长时间没有 API 调用，借每次进度事件
-    // 主动做一次轻量 API 调用续命，防止 sendResponse 应答链被打断
-    chrome.runtime.getPlatformInfo().catch(() => {});
-    const skipText =
-      p.noDate || p.noUrl
-        ? `（无消息时间 ${p.noDate || 0} · 无职位 URL ${p.noUrl || 0}）`
-        : "";
+  const pushProgress = () => {
+    const skipText = noDate || noUrl ? `（无消息时间 ${noDate} · 无职位 URL ${noUrl}）` : "";
+    const capText = unlimited
+      ? `已点开 ${scanned}${total ? `/${total}` : ""} 个会话`
+      : `已点开 ${Math.min(scanned, bossLimit)}${total ? `/${Math.min(total, bossLimit)}` : ""} 个会话`;
     onPlatform({
       status: "running",
-      count: typeof p.found === "number" ? p.found : all.length,
-      detail: `已点开 ${scanned}${p.cap ? `/${Math.min(total || scanned, p.cap)}` : ""} 个会话 · 采到 ${all.length} 条${skipText}`,
+      count: all.length,
+      detail: `${capText} · 采到 ${all.length} 条${skipText}`,
     });
   };
-  // 定位会话 tab：优先复用已打开的；全部无应答或没有可用页时兜底开新页
-  const tabs = await chrome.tabs.query({ url: "https://*.zhipin.com/*" }).catch(() => []);
-  const candidates = (tabs || []).filter((t) => typeof t.id === "number" && CHAT_URL_RE.test(t.url || ""));
   let chatTab = null;
-  let res = null;
-  chrome.runtime.onMessage.addListener(onChatProgress);
-  // MV3 SW 空闲回收保活：遍历/重试期间 SW 侧可能 30s+ 无 API 调用，20s 心跳续命
-  const keepAlive = setInterval(() => {
-    chrome.runtime.getPlatformInfo().catch(() => {});
-  }, 20000);
+  let started = false;
   try {
+    // 清理上一轮状态 + 写入本轮初始状态（runId 隔离，旧轮次残留不会被当成本轮结果）
+    try {
+      await new Promise((resolve) => {
+        chrome.storage.local.remove(BOSS_APPLIED_STOP_KEY, () => resolve());
+      });
+    } catch {
+      /* 忽略 */
+    }
+    bossAppliedWriteState({
+      v: 2,
+      runId,
+      items: [],
+      scanned: 0,
+      total: 0,
+      noDate: 0,
+      noUrl: 0,
+      names: [],
+      done: false,
+      error: "",
+      aborted: false,
+      updatedAt: Date.now(),
+    });
+    // 定位会话 tab：优先复用已打开的；复用页无应答先刷新自愈，仍无应答再兜底开新页
+    const tabs = await chrome.tabs.query({ url: "https://*.zhipin.com/*" }).catch(() => []);
+    const candidates = (tabs || []).filter((t) => typeof t.id === "number" && CHAT_URL_RE.test(t.url || ""));
     for (const tab of candidates) {
-      chatTab = tab;
-      res = await sendChatCollect(tab.id);
-      if (res) break;
-      chatTab = null;
-    }
-    if (!res) {
-      if (candidates.length) {
-        // 复用页无应答：大概率是扩展重载后旧页脚本失效——刷新该页再试（等同用户手动刷新）
-        const tab = candidates[0];
-        onPlatform({ status: "running", count: 0, detail: "会话页脚本失效，刷新重试…" });
-        await chrome.tabs.reload(tab.id).catch(() => {});
-        await waitChatUrl(tab.id);
+      if (stopFlag && stopFlag.stopped) break;
+      started = await bossAppliedStartCollect(tab.id, runId, bossLimit);
+      if (started) {
         chatTab = tab;
-        res = await sendChatCollect(tab.id);
-      } else {
-        const tab = await chrome.tabs.create({ url: APPLIED_DATE_TABS.boss.open, active: false }).catch(() => null);
-        if (!tab || typeof tab.id !== "number") {
-          const err = "无法打开 BOSS 会话页";
-          onPlatform({ status: "error", count: 0, detail: "", error: err });
-          return { items: [], detail: "", error: err };
+        break;
+      }
+    }
+    if (!started && candidates.length && !(stopFlag && stopFlag.stopped)) {
+      const tab = candidates[0];
+      onPlatform({ status: "running", count: 0, detail: "会话页脚本失效，刷新重试…" });
+      await chrome.tabs.reload(tab.id).catch(() => {});
+      await waitChatUrl(tab.id);
+      started = await bossAppliedStartCollect(tab.id, runId, bossLimit);
+      if (started) chatTab = tab;
+    }
+    if (!started && !(stopFlag && stopFlag.stopped)) {
+      const tab = await chrome.tabs.create({ url: APPLIED_DATE_TABS.boss.open, active: false }).catch(() => null);
+      if (!tab || typeof tab.id !== "number") {
+        const err = "无法打开 BOSS 会话页";
+        onPlatform({ status: "error", count: 0, detail: "", error: err });
+        return { items: [], detail: "", error: err };
+      }
+      if (Array.isArray(createdTabs)) createdTabs.push(tab.id);
+      await waitChatUrl(tab.id);
+      await scanSleep(1200);
+      started = await bossAppliedStartCollect(tab.id, runId, bossLimit);
+      if (started) chatTab = tab;
+    }
+    if (!started) {
+      if (stopFlag && stopFlag.stopped) {
+        onPlatform({ status: "stopped", count: 0, detail: "已停止" });
+        return { items: [], detail: "", error: "" };
+      }
+      error = "会话页未响应采集（可能未登录或不在会话页）";
+      onPlatform({ status: "error", count: 0, detail: "", error });
+      return { items: [], detail: "", error };
+    }
+    // 轮询收割：每轮读 storage 快照，直到完成标记 / 超时 / 用户停止
+    const timeoutMs = unlimited ? 6 * 60 * 60 * 1000 : Math.max(180000, bossLimit * 20000 + 90000);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (stopFlag && stopFlag.stopped) {
+        aborted = true;
+        bossAppliedRequestStop(runId);
+        break;
+      }
+      const st = await bossAppliedReadState();
+      if (applyState(st)) {
+        pushProgress();
+        if (st.done) {
+          finished = st;
+          break;
         }
-        if (Array.isArray(createdTabs)) createdTabs.push(tab.id);
-        await waitChatUrl(tab.id);
-        await scanSleep(1200);
-        chatTab = tab;
-        res = await sendChatCollect(tab.id);
       }
+      await scanSleep(BOSS_APPLIED_POLL_MS);
     }
-    if (res && res.ok && Array.isArray(res.items)) {
-      for (const it of res.items) {
-        if (it && it.url && it.date) all.push({ url: it.url, date: it.date });
-      }
-      if (res.error) error = String(res.error);
-      if (typeof res.scanned === "number") scanned = res.scanned;
-      if (typeof res.total === "number") total = res.total;
-      if (typeof res.noDate === "number") noDate = res.noDate;
-      if (typeof res.noUrl === "number") noUrl = res.noUrl;
-      if (Array.isArray(res.names)) names = res.names.slice(0, bossLimit);
-    } else {
-      error = (res && res.error) || "会话页未响应采集（可能未登录或不在会话页）";
+    if (!finished && !aborted) {
+      error = `等待会话采集超时（已收割 ${all.length} 条）`;
+      bossAppliedRequestStop(runId);
+    } else if (finished) {
+      error = finished.error ? String(finished.error) : "";
+      if (typeof finished.aborted === "boolean") aborted = aborted || finished.aborted;
     }
-  } finally {
-    clearInterval(keepAlive);
-    chrome.runtime.onMessage.removeListener(onChatProgress);
+  } catch (err) {
+    error = (err && err.message) || String(err);
   }
-  const capText = scanned ? `已点开 ${Math.min(scanned, bossLimit)} 个会话${names.length ? `（${names.join("、")}）` : ""}` : "会话列表为空";
+  if (aborted && stopFlag && stopFlag.stopped) {
+    const stoppedDetail = scanned ? `已点开 ${scanned} 个会话 · 已采 ${all.length} 条` : "";
+    onPlatform({ status: "stopped", count: all.length, detail: stoppedDetail });
+    return { items: all, detail: stoppedDetail, error: "" };
+  }
+  const capText = scanned
+    ? unlimited
+      ? `已点开 ${scanned}${total ? `/${total}` : ""} 个会话${names.length ? `（${names.slice(0, 20).join("、")}${names.length > 20 ? " 等" : ""}）` : ""}`
+      : `已点开 ${Math.min(scanned, bossLimit)} 个会话${names.length ? `（${names.slice(0, bossLimit).join("、")}）` : ""}`
+    : "会话列表为空";
   const skipText = noDate || noUrl ? `（无消息时间 ${noDate} · 无职位 URL ${noUrl}）` : "";
-  const detail = `${capText} · 采到 ${all.length} 条${skipText}`;
+  const detail = `${capText} · 采到 ${all.length} 条${skipText}${error && all.length ? `（${error}）` : ""}`;
   onPlatform({ status: all.length ? "done" : error ? "error" : "done", count: all.length, detail, error: all.length ? "" : error });
   return { items: all, detail, error };
 }
@@ -2140,7 +2243,7 @@ async function collectAppliedPlatforms({ maxPages, bossLimit, stopFlag, onPlatfo
     }
     if (!stopFlag.stopped) {
       setPlat("boss", { status: "running", detail: "打开会话页，逐个点开会话…" });
-      const boss = await appliedDateCollectBoss((patch) => setPlat("boss", patch), bossLimit, createdTabs);
+      const boss = await appliedDateCollectBoss((patch) => setPlat("boss", patch), bossLimit, createdTabs, stopFlag);
       const bossItems = boss.items.map((it) => ({ url: it.url, date: it.date, platform: "boss" }));
       byPlatform.set("boss", bossItems);
       all.push(...bossItems);
@@ -4376,8 +4479,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // 发起面板（web 弹窗订阅）。
         try {
           const webTabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
-          const maxPages = Math.min(50, Math.max(1, Math.trunc(Number(msg && msg.maxPages) || 10)));
-          const bossLimit = Math.min(50, Math.max(1, Math.trunc(Number(msg && msg.bossLimit) || 20)));
+          // maxPages=0 = 全部页；1..50 为翻页上限；缺省/非法回退默认 10
+          const rawMaxPages = Math.trunc(Number(msg && msg.maxPages != null ? msg.maxPages : NaN));
+          const maxPages = rawMaxPages === 0 ? 0 : Number.isFinite(rawMaxPages) && rawMaxPages >= 1 ? Math.min(50, rawMaxPages) : 10;
+          // bossLimit=0 = 全部会话；1..50 为会话数上限；缺省/非法回退默认 20
+          const rawBossLimit = Math.trunc(Number(msg && msg.bossLimit != null ? msg.bossLimit : NaN));
+          const bossLimit =
+            rawBossLimit === 0 ? 0 : Number.isFinite(rawBossLimit) && rawBossLimit >= 1 ? Math.min(50, rawBossLimit) : 20;
           const stopFlag = { stopped: false };
           appliedDateStopFlag = stopFlag;
           const state = {
