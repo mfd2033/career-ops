@@ -591,11 +591,24 @@
     return null;
   }
 
+  // SW 未应答（页面冻结 / 脚本孤立 / 通道断开）时回调可能永不触发：getBossChatList
+  // 是 loadAllBossConversations 与 resolveMsgListJob 的入口，不设超时会让全量遍历
+  // 永久挂在第一条请求上（实测卡在 0/40 且后续每轮复用同一个卡死的 pending）。
+  const BOSS_LIST_REPLY_TIMEOUT_MS = 8000;
   function getBossChatList(force) {
     if (!C || typeof C.sendMsg !== "function") return Promise.resolve([]);
     if (!force && bossListCache && Date.now() - bossListCache.at < 1500) return Promise.resolve(bossListCache.list);
     if (!force && bossListPending) return bossListPending;
     const pending = new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const finish = (list) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(list);
+      };
+      timer = setTimeout(() => finish([]), BOSS_LIST_REPLY_TIMEOUT_MS);
       C.sendMsg({ type: "boss-chat-list" }, (res) => {
         const list = res && res.ok && Array.isArray(res.list) ? res.list : [];
         if (list.length) bossListCache = { at: Date.now(), list };
@@ -605,7 +618,7 @@
             jobs: Number(res.infoJobs) || 0,
           };
         }
-        resolve(list);
+        finish(list);
       });
     });
     bossListPending = pending;
@@ -982,6 +995,7 @@
     let noDate = 0; // 点开后 12s 内解析不出首条消息时间（无消息会话/渲染未就绪）
     let noUrl = 0; // 有日期但解析不出职位 URL（chatStore 无匹配职位）
     let aborted = false;
+    let stage = ""; // 当前阶段（load-all 加载全量会话 / scan 逐屏扫描），进度展示与卡死定位用
     const names = []; // 已点开的会话名（诊断用）
     const persist = (extra) => {
       bossAppliedWriteState(runId, {
@@ -990,6 +1004,7 @@
         total,
         noDate,
         noUrl,
+        stage,
         names: names.slice(0, 600),
         done: false,
         error: "",
@@ -1085,12 +1100,15 @@
         }
         return;
       }
+      stage = "load-all";
+      persist();
       try {
         await loadAllBossConversations();
       } catch {
         /* 全量加载失败仍按已渲染列表逐屏扫 */
       }
       if (bossListMeta && bossListMeta.total > 0) total = bossListMeta.total;
+      stage = "scan";
       persist();
       const visited = new Set();
       const scrollToTop = () => {

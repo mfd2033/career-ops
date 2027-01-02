@@ -1876,6 +1876,37 @@ async function appliedDateWaitTabComplete(tabId, timeoutMs = 25000) {
   return false;
 }
 
+// 内容脚本应答超时：sendMessage 在页面是空壳/内容脚本卡住时可能永不 settle，
+// 不设上限会把整轮同步堵死在这一站（其余平台根本轮不到）。
+const APPLIED_DATE_TAB_MSG_TIMEOUT_MS = 10000;
+/** 向标签页发消息并带超时：超时 / 无接收方 / 抛错统一回 null（不抛，调用方按「未响应」处理）。 */
+async function appliedDateTabMessage(tabId, msg, timeoutMs = APPLIED_DATE_TAB_MSG_TIMEOUT_MS) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      chrome.tabs.sendMessage(tabId, msg).catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** 整个平台采集环节的总预算（防止某一站静默拖死全局）：到点抛错，由上层按失败跳过。 */
+function withTimeout(promise, ms, message) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 /**
  * 让某记录页 tab 采集当前 DOM 的投递日期。0 条时短等重试（SPA 首屏 / 智联切 tab
  * 后卡片重渲染有延迟）；非分页站点（无 pageInfo）短等一轮仍 0 条就认输——
@@ -1883,18 +1914,27 @@ async function appliedDateWaitTabComplete(tabId, timeoutMs = 25000) {
  */
 async function appliedDateCollectFromTab(tabId, allowReload = true) {
   let last = { items: [], pageInfo: null, error: "" };
+  let blank = 0;
   for (let attempt = 0; attempt < APPLIED_DATE_COLLECT_TRIES; attempt++) {
     if (attempt > 0) await scanSleep(1200);
     let res = null;
     try {
-      res = await chrome.tabs.sendMessage(tabId, { type: "collect-applied-dates" });
+      res = await appliedDateTabMessage(tabId, { type: "collect-applied-dates" });
     } catch {
       res = null; // 内容脚本未注入（未登录跳到登录页 / 扩展刚重载）
     }
-    if (res && res.ok && Array.isArray(res.items) && res.items.length) {
+    if (!res) {
+      // 无应答（未注入或超时）：重试一次仍无应答就认输，转去刷新自愈，别空等
+      blank += 1;
+      last = { items: [], pageInfo: null, error: "页面未响应采集（可能未登录或不在记录页）" };
+      if (blank >= 2) break;
+      continue;
+    }
+    blank = 0;
+    if (res.ok && Array.isArray(res.items) && res.items.length) {
       return { items: res.items, pageInfo: res.pageInfo || null, error: "" };
     }
-    if (res && res.ok) {
+    if (res.ok) {
       last = { items: [], pageInfo: res.pageInfo || null, error: "" };
       // 非分页站点没有翻页信息可等：短等一轮仍 0 条即收
       if (!last.pageInfo && attempt >= 1) return last;
@@ -1931,11 +1971,24 @@ async function appliedDateCollect51job(tabId, maxPages, onPlatform) {
   // 采完的第 N 页，直接从当前页出发只会采到后半段（实测停在第 2 页时只采到 4 条，漏掉第 1 页 15 条）。
   if (unlimited) {
     await appliedDateWaitTabComplete(tabId);
-    const probe = await appliedDateCollectFromTab(tabId);
-    const info = probe.pageInfo;
-    if (info && info.page > 1 && typeof info.page1Url === "string" && info.page1Url) {
+    // 0 = 全部页：必须从第 1 页开始。复用的 tab 可能停在上次采完的第 N 页，直接从当前页
+    // 出发只会采到后半段。看 tab URL 的 page 参数判页，不依赖 DOM 分页器是否已渲染出来
+    // （分页器没渲染时拿不到 pageInfo，会跳过回第 1 页：实测停在 page=2 只采到 4 条）。
+    const cur = await chrome.tabs.get(tabId).catch(() => null);
+    let page1Url = "";
+    try {
+      const u = new URL((cur && cur.url) || "");
+      const p = Number(u.searchParams.get("page") || "1");
+      if (Number.isFinite(p) && p > 1) {
+        u.searchParams.delete("page");
+        page1Url = u.href;
+      }
+    } catch {
+      page1Url = "";
+    }
+    if (page1Url) {
       onPlatform({ status: "running", count: 0, detail: "回到第 1 页从头采集…" });
-      await chrome.tabs.update(tabId, { url: info.page1Url }).catch(() => {});
+      await chrome.tabs.update(tabId, { url: page1Url }).catch(() => {});
       await scanSleep(1200);
       await appliedDateWaitTabComplete(tabId);
     }
@@ -2034,6 +2087,7 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
   let total = 0;
   let noDate = 0;
   let noUrl = 0;
+  let stage = "";
   let names = [];
   let finished = null;
   let aborted = false;
@@ -2059,6 +2113,7 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
     if (typeof st.total === "number") total = st.total;
     if (typeof st.noDate === "number") noDate = st.noDate;
     if (typeof st.noUrl === "number") noUrl = st.noUrl;
+    if (typeof st.stage === "string") stage = st.stage;
     if (Array.isArray(st.names)) names = st.names.slice(0, 1000);
     return true;
   };
@@ -2067,10 +2122,11 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
     const capText = unlimited
       ? `已点开 ${scanned}${total ? `/${total}` : ""} 个会话`
       : `已点开 ${Math.min(scanned, bossLimit)}${total ? `/${Math.min(total, bossLimit)}` : ""} 个会话`;
+    const loadingAll = unlimited && scanned === 0 && stage === "load-all";
     onPlatform({
       status: "running",
       count: all.length,
-      detail: `${capText} · 采到 ${all.length} 条${skipText}`,
+      detail: loadingAll ? "正在加载全部会话列表…" : `${capText} · 采到 ${all.length} 条${skipText}`,
     });
   };
   let chatTab = null;
@@ -2241,22 +2297,31 @@ async function collectAppliedPlatforms({ maxPages, bossLimit, stopFlag, onPlatfo
     for (const platform of ["51job", "zhaopin", "liepin"]) {
       if (stopFlag.stopped) break;
       setPlat(platform, { status: "running", detail: "打开记录页…" });
+      // 平台级总预算：任何一步卡住到点就放弃该站、接着跑下一站
+      const budgetMs =
+        platform === "51job"
+          ? maxPages === 0
+            ? 6 * 60 * 60 * 1000
+            : Math.max(180000, maxPages * 150000 + 120000)
+          : 180000;
       let collected;
-      try {
+      const runPlatform = async () => {
         const tabId = await findOrOpenConfigTab(APPLIED_DATE_TABS[platform], createdTabs);
         if (platform === "51job") {
-          collected = await appliedDateCollect51job(tabId, maxPages, (patch) => setPlat(platform, patch));
-        } else {
-          await appliedDateWaitTabComplete(tabId);
-          const out = await appliedDateCollectFromTab(tabId);
-          collected = out;
-          setPlat(platform, {
-            status: "running",
-            count: out.items.length,
-            detail: out.items.length ? `本页 ${out.items.length} 条` : out.error || "本页 0 条",
-            error: out.error,
-          });
+          return appliedDateCollect51job(tabId, maxPages, (patch) => setPlat(platform, patch));
         }
+        await appliedDateWaitTabComplete(tabId);
+        const out = await appliedDateCollectFromTab(tabId);
+        setPlat(platform, {
+          status: "running",
+          count: out.items.length,
+          detail: out.items.length ? `本页 ${out.items.length} 条` : out.error || "本页 0 条",
+          error: out.error,
+        });
+        return out;
+      };
+      try {
+        collected = await withTimeout(runPlatform(), budgetMs, "采集超时，已跳过该平台");
       } catch (err) {
         collected = { items: [], detail: "", error: (err && err.message) || String(err) };
       }
