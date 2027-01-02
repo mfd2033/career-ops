@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { DATA_SCOPE_TRACKER, publishDataChange } from "@/lib/data-events.mjs";
 
@@ -9,15 +11,34 @@ export const runtime = "nodejs";
 // 扩展在招聘站投递记录页读到的真实投递日期批量写回 tracker Notes
 // （`Applied YYYY-MM-DD`）。写入委托给 applied-date-sync.mjs：整批一次锁、
 // 一次原子写，解析与落盘规则都在核心 CLI 里，route 只管 HTTP 契约。
+// 注意：批量 JSON（最多 300 条）在 Windows 上超过命令行长度上限（约 32K），
+// 必须落临时文件走 --items-file，不能塞进 --items 参数。
 
 const SYNC_TIMEOUT_MS = 60_000;
 const MAX_ITEMS = 300;
 
 function runAppliedDateSync(itemsJson: string): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean; spawnFailed: boolean }> {
   return new Promise((resolve) => {
+    const tmpFile = path.join(os.tmpdir(), `applied-dates-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      try {
+        fs.unlinkSync(tmpFile);
+      } catch {
+        /* 临时文件已被清理不致命 */
+      }
+    };
+    try {
+      fs.writeFileSync(tmpFile, itemsJson, "utf8");
+    } catch (err) {
+      resolve({ code: -1, stdout: "", stderr: `cannot write items temp file: ${(err as Error).message}`, timedOut: false, spawnFailed: true });
+      return;
+    }
     execFile(
       process.execPath,
-      [rootScript("applied-date-sync"), "--items", itemsJson, "--json"],
+      [rootScript("applied-date-sync"), "--items-file", tmpFile, "--json"],
       {
         cwd: careerOpsRoot(),
         timeout: SYNC_TIMEOUT_MS,
@@ -25,6 +46,7 @@ function runAppliedDateSync(itemsJson: string): Promise<{ code: number; stdout: 
         env: { ...process.env, CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS: "10000" },
       },
       (err, stdout, stderr) => {
+        cleanup();
         const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
         const timedOut = e?.killed === true;
         const code = typeof e?.code === "number" ? e.code : e ? -1 : 0;

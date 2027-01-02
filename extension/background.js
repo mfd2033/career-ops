@@ -4619,15 +4619,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
             state.phase = "writing";
             emit();
-            const capped = collected.all.slice(0, APPLIED_DATE_MAX_ITEMS);
-            const totals = capped.length
-              ? await postAppliedDates(capped)
-              : { updated: 0, unchanged: 0, unmatched: 0, ambiguous: 0, invalid: 0, items: [] };
+            // 不分批上限丢弃：按每批 APPLIED_DATE_MAX_ITEMS 逐批 POST 并合并汇总
+            // （此前 slice(0, 300) 会静默丢掉全部会话采集的后段，如 BOSS 389 条只写前 300）
+            const totals = { updated: 0, unchanged: 0, unmatched: 0, ambiguous: 0, invalid: 0, items: [] };
+            for (let i = 0; i < collected.all.length; i += APPLIED_DATE_MAX_ITEMS) {
+              const chunk = collected.all.slice(i, i + APPLIED_DATE_MAX_ITEMS);
+              const part = await postAppliedDates(chunk);
+              for (const k of ["updated", "unchanged", "unmatched", "ambiguous", "invalid"]) {
+                totals[k] += Number(part && part[k]) || 0;
+              }
+              if (Array.isArray(part && part.items)) totals.items.push(...part.items);
+            }
             if (totals.updated > 0) notifyContentScripts();
             const resultItems = Array.isArray(totals.items) ? totals.items : [];
             state.totals = {
               collected: collected.all.length,
-              capped: collected.all.length - capped.length,
+              capped: 0,
               updated: totals.updated || 0,
               unchanged: totals.unchanged || 0,
               unmatched: totals.unmatched || 0,

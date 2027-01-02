@@ -5,10 +5,13 @@
  *
  * Usage:
  *   node applied-date-sync.mjs --items '<json>' [--json]
+ *   node applied-date-sync.mjs --items-file <path> [--json]
  *
  * --items accepts a JSON array (or {items:[...]}) of {url, date} pairs. `date`
  * is a real calendar date YYYY-MM-DD. Items come from the browser extension's
  * platform record pages (51job 投递记录 / 智联 投递成功 / 猎聘 已投递 / BOSS 会话).
+ * --items-file reads the same JSON from a file (a 300-item batch exceeds the
+ * Windows command-line length limit, so callers with large batches pass a file).
  *
  * Matching: normalized posting URL (same normalizeUrl the extension and
  * /api/report-status use), falling back to the platform's job id so a tracker
@@ -49,8 +52,17 @@ function failUsage(message) {
 }
 
 let itemsRaw = null;
+let itemsFile = null;
 for (let i = 0; i < rawArgs.length; i++) {
   if (rawArgs[i] === '--items') itemsRaw = rawArgs[i + 1] ?? null;
+  if (rawArgs[i] === '--items-file') itemsFile = rawArgs[i + 1] ?? null;
+}
+if (!itemsRaw && itemsFile) {
+  try {
+    itemsRaw = readFileSync(itemsFile, 'utf-8');
+  } catch (err) {
+    failUsage(`cannot read --items-file: ${err.message}`);
+  }
 }
 if (!itemsRaw) failUsage("--items '<json>' is required");
 

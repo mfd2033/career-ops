@@ -944,10 +944,38 @@
   // v2 storage 收割：每采完一个会话就把累计快照写入 chrome.storage.local（按 runId
   // 隔离），SW 轮询收割；不再依赖 sendResponse 长挂应答链（MV3 长任务会把应答链
   // 弄断）。同时 SW 中途死亡也不丢已采数据。
-  const CHAT_TRAVERSE_STEP_MS = 1500; // 会话之间的停顿，降低自动化痕迹
+  // 会话间停顿：固定 1.5s 节拍 + 连续点开几百个会话会被 BOSS 风控判成脚本
+  // （实测点开 ~390 个会话后页面被跳到 /web/passport/zp/verify.html 安全验证）。
+  // 改为「随机间隔 + 定期歇息」：每次点击间隔 1.5~4.0s 随机，每 35~60 个会话
+  // 再停 8~20s；负一次不可信就停手：一旦发现被跳到验证页/离开会话页立刻收尾，
+  // 已采条目仍整批写回。
+  const CHAT_TRAVERSE_STEP_MS = 1500; // 会话之间的最小停顿
+  const CHAT_TRAVERSE_JITTER_MS = 2500; // 额外随机抖动上限（避免固定节拍）
+  const CHAT_REST_EVERY_MIN = 35; // 每连续多少个会话歇息一次（下限）
+  const CHAT_REST_EVERY_MAX = 60; // 上限
+  const CHAT_REST_MS_MIN = 8000; // 歇息时长下限
+  const CHAT_REST_MS_MAX = 20000; // 上限
   const BOSS_APPLIED_STATE_KEY = "careerOps.appliedDateBoss.v2";
   const BOSS_APPLIED_STOP_KEY = "careerOps.appliedDateBoss.v2.stop";
   const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /** 会话页是否已被风控带走：返回非空字符串表示应立刻停止采集。 */
+  function bossChatBlockedReason() {
+    try {
+      if (typeof location === "undefined") return "";
+      if (!isChatPath(location.pathname)) {
+        const href = String(location.href || "");
+        const title = String(document.title || "");
+        if (/passport|\/verify|captcha|security/i.test(href) || /安全验证|验证码|滑动|安全检测/.test(title)) {
+          return "触发 BOSS 安全验证，已停止（已采到的部分仍会写回）";
+        }
+        return `页面已离开会话页（${title || href.slice(0, 100)}），已停止`;
+      }
+    } catch {
+      /* 拿不到 location 时不做判断 */
+    }
+    return "";
+  }
 
   function bossAppliedWriteState(runId, state) {
     if (!runId) return;
@@ -995,8 +1023,24 @@
     let noDate = 0; // 点开后 12s 内解析不出首条消息时间（无消息会话/渲染未就绪）
     let noUrl = 0; // 有日期但解析不出职位 URL（chatStore 无匹配职位）
     let aborted = false;
+    let riskStop = ""; // 非空 = 被风控/离开会话页，按该原因中止并收尾（已采条目保留）
     let stage = ""; // 当前阶段（load-all 加载全量会话 / scan 逐屏扫描），进度展示与卡死定位用
     const names = []; // 已点开的会话名（诊断用）
+    // 拟人节奏：随机间隔 + 定期歇息（见上方常量注释）
+    let restAt = CHAT_REST_EVERY_MIN + Math.floor(Math.random() * (CHAT_REST_EVERY_MAX - CHAT_REST_EVERY_MIN + 1));
+    const paceAfterChat = async () => {
+      await sleepMs(CHAT_TRAVERSE_STEP_MS + Math.floor(Math.random() * (CHAT_TRAVERSE_JITTER_MS + 1)));
+      if (scanned >= restAt) {
+        restAt = scanned + CHAT_REST_EVERY_MIN + Math.floor(Math.random() * (CHAT_REST_EVERY_MAX - CHAT_REST_EVERY_MIN + 1));
+        await sleepMs(CHAT_REST_MS_MIN + Math.floor(Math.random() * (CHAT_REST_MS_MAX - CHAT_REST_MS_MIN + 1)));
+      }
+    };
+    const blockedNow = () => {
+      if (riskStop) return true;
+      const reason = bossChatBlockedReason();
+      if (reason) riskStop = reason;
+      return !!riskStop;
+    };
     const persist = (extra) => {
       bossAppliedWriteState(runId, {
         items: items.map((it) => ({ url: it.url, date: it.date, name: it.name || "" })),
@@ -1095,8 +1139,9 @@
             aborted = true;
             break;
           }
+          if (blockedNow()) break;
           await processRow(row);
-          await sleepMs(CHAT_TRAVERSE_STEP_MS);
+          await paceAfterChat();
         }
         return;
       }
@@ -1127,12 +1172,14 @@
           aborted = true;
           break;
         }
+        if (blockedNow()) break;
         let progressed = false;
         for (let inner = 0; inner < 300; inner++) {
           if (await bossAppliedStopRequested(runId)) {
             aborted = true;
             break;
           }
+          if (blockedNow()) break;
           const current = Array.prototype.slice.call(document.querySelectorAll(MSG_LIST_SELECTOR));
           let fresh = null;
           let freshKey = "";
@@ -1147,9 +1194,9 @@
           visited.add(freshKey);
           await processRow(fresh);
           progressed = true;
-          await sleepMs(CHAT_TRAVERSE_STEP_MS);
+          await paceAfterChat();
         }
-        if (aborted) break;
+        if (aborted || riskStop) break;
         const beforeTop = box.scrollTop;
         const nearBottom = beforeTop + box.clientHeight >= box.scrollHeight - 4;
         if (nearBottom) {
@@ -1193,12 +1240,13 @@
             aborted = true;
             break;
           }
+          if (blockedNow()) break;
           await processRow(row);
-          await sleepMs(CHAT_TRAVERSE_STEP_MS);
+          await paceAfterChat();
         }
       }
-      const result = { items, scanned, total, noDate, noUrl, names, error: "", aborted };
-      persist({ done: true, error: "", aborted });
+      const result = { items, scanned, total, noDate, noUrl, names, error: riskStop, aborted };
+      persist({ done: true, error: riskStop, aborted });
       return result;
     };
     return run().catch((err) => {
