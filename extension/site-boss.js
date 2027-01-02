@@ -944,20 +944,95 @@
   // v2 storage 收割：每采完一个会话就把累计快照写入 chrome.storage.local（按 runId
   // 隔离），SW 轮询收割；不再依赖 sendResponse 长挂应答链（MV3 长任务会把应答链
   // 弄断）。同时 SW 中途死亡也不丢已采数据。
-  // 会话间停顿：固定 1.5s 节拍 + 连续点开几百个会话会被 BOSS 风控判成脚本
-  // （实测点开 ~390 个会话后页面被跳到 /web/passport/zp/verify.html 安全验证）。
-  // 改为「随机间隔 + 定期歇息」：每次点击间隔 1.5~4.0s 随机，每 35~60 个会话
-  // 再停 8~20s；负一次不可信就停手：一旦发现被跳到验证页/离开会话页立刻收尾，
-  // 已采条目仍整批写回。
-  const CHAT_TRAVERSE_STEP_MS = 1500; // 会话之间的最小停顿
-  const CHAT_TRAVERSE_JITTER_MS = 2500; // 额外随机抖动上限（避免固定节拍）
-  const CHAT_REST_EVERY_MIN = 35; // 每连续多少个会话歇息一次（下限）
-  const CHAT_REST_EVERY_MAX = 60; // 上限
-  const CHAT_REST_MS_MIN = 8000; // 歇息时长下限
-  const CHAT_REST_MS_MAX = 20000; // 上限
+  // 风控复盘（2027-01-02 多轮全量实测）：
+  //   1) 连续快速点开会话会触发 BOSS 安全验证 —— 每轮都在点开 ~375–389 个会话、
+  //      约 20 分钟（≈19 次/分钟）时被跳到 /web/passport/zp/verify.html。点开会话
+  //      本身会打 BOSS 的会话接口，高频 + 高累计量是最可疑的信号。
+  //   2) 被风控/中断后重跑没有游标：又从头点开已采过的会话，既浪费又把风控分数
+  //      继续堆高，所以越跑越容易撞验证页。
+  //   3) 原先 1.5~4s 的间隔太密；且 262/287 处的停摆是后台标签页定时器节流
+  //      （SW 侧长跑时把 BOSS 页切在前台规避），两者要分开看。
+  // 对策：① 跨轮断点续采缓存（已成功的会话下次直接跳过不点开）② 压到平均
+  // ≈6 次/分钟：会话间 3.0~7.0s 随机、每 15~25 个会话小歇 25~50s、每 100~130 个
+  // 会话长冷却 3~6 分钟把风控滑动窗口晾过去 ③ 点击前做拟人指针动作。
+  const BOSS_CHAT_GAP_MIN_MS = 3000; // 会话之间最小停顿
+  const BOSS_CHAT_GAP_JITTER_MS = 4000; // 额外随机抖动上限（3.0~7.0s）
+  const BOSS_CHAT_REST_EVERY_MIN = 15; // 每多少个会话小歇一次（下限）
+  const BOSS_CHAT_REST_EVERY_MAX = 25; // 上限
+  const BOSS_CHAT_REST_MIN_MS = 25000; // 小歇时长下限
+  const BOSS_CHAT_REST_MAX_MS = 50000; // 上限
+  const BOSS_CHAT_COOLDOWN_EVERY_MIN = 100; // 每多少个会话长冷却一次（下限）
+  const BOSS_CHAT_COOLDOWN_EVERY_MAX = 130; // 上限
+  const BOSS_CHAT_COOLDOWN_MIN_MS = 3 * 60 * 1000; // 长冷却下限
+  const BOSS_CHAT_COOLDOWN_MAX_MS = 6 * 60 * 1000; // 长冷却上限
+  // 跨轮续采缓存：行身份 → 已采成功的职位 URL + 日期。只存成功项（无消息时间/
+  // 无职位 URL 的会话下轮重采，避免把临时渲染失败固化成永久跳过）。行身份带
+  // lastText，会话有新消息时身份变化会重新点开；条目 7 天后过期重采复核。
+  const BOSS_CHAT_CACHE_KEY = "careerOps.appliedDateBoss.chatCache.v1";
+  const BOSS_CHAT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
   const BOSS_APPLIED_STATE_KEY = "careerOps.appliedDateBoss.v2";
   const BOSS_APPLIED_STOP_KEY = "careerOps.appliedDateBoss.v2.stop";
   const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function bossChatRandInt(min, max, random) {
+    const r = typeof random === "function" ? random() : Math.random();
+    const clamped = r >= 1 ? 0.999999 : r < 0 ? 0 : r;
+    return min + Math.floor(clamped * (max - min + 1));
+  }
+
+  /**
+   * 下一次会话间停顿/歇息安排（纯函数，node 单测直测）。
+   * @param {number} clicked 已点开的会话数（缓存跳过的会话不计入，避免把缓存放慢）
+   * @param {{restAt?:number, cooldownAt?:number}} state 上次安排
+   * @param {() => number} [random] 注入随机源（测试用）
+   * @returns {{gapMs:number, kind:"none"|"rest"|"cooldown", restMs:number, restAt:number, cooldownAt:number}}
+   */
+  function planBossChatPacing(clicked, state, random) {
+    const gapMs = BOSS_CHAT_GAP_MIN_MS + bossChatRandInt(0, BOSS_CHAT_GAP_JITTER_MS, random);
+    const count = Number.isFinite(clicked) && clicked > 0 ? Math.floor(clicked) : 0;
+    let restAt =
+      state && Number.isFinite(state.restAt)
+        ? state.restAt
+        : bossChatRandInt(BOSS_CHAT_REST_EVERY_MIN, BOSS_CHAT_REST_EVERY_MAX, random);
+    let cooldownAt =
+      state && Number.isFinite(state.cooldownAt)
+        ? state.cooldownAt
+        : bossChatRandInt(BOSS_CHAT_COOLDOWN_EVERY_MIN, BOSS_CHAT_COOLDOWN_EVERY_MAX, random);
+    let kind = "none";
+    let restMs = 0;
+    if (count >= cooldownAt) {
+      kind = "cooldown";
+      restMs = bossChatRandInt(BOSS_CHAT_COOLDOWN_MIN_MS, BOSS_CHAT_COOLDOWN_MAX_MS, random);
+      cooldownAt = count + bossChatRandInt(BOSS_CHAT_COOLDOWN_EVERY_MIN, BOSS_CHAT_COOLDOWN_EVERY_MAX, random);
+      // 冷却后重新起算小歇，别紧接着再歇一次
+      restAt = count + bossChatRandInt(BOSS_CHAT_REST_EVERY_MIN, BOSS_CHAT_REST_EVERY_MAX, random);
+    } else if (count >= restAt) {
+      kind = "rest";
+      restMs = bossChatRandInt(BOSS_CHAT_REST_MIN_MS, BOSS_CHAT_REST_MAX_MS, random);
+      restAt = count + bossChatRandInt(BOSS_CHAT_REST_EVERY_MIN, BOSS_CHAT_REST_EVERY_MAX, random);
+    }
+    return { gapMs, kind, restMs, restAt, cooldownAt };
+  }
+
+  /** 规整跨轮续采缓存：只保留带 url+date 且未过期的条目（纯函数）。 */
+  function normalizeBossChatCache(raw, now, ttlMs) {
+    const entries = raw && raw.v === 1 && raw.entries && typeof raw.entries === "object" ? raw.entries : null;
+    if (!entries) return {};
+    const at = typeof now === "number" ? now : Date.now();
+    const ttl = typeof ttlMs === "number" ? ttlMs : BOSS_CHAT_CACHE_TTL_MS;
+    const out = {};
+    for (const key of Object.keys(entries)) {
+      const hit = entries[key];
+      if (!hit || typeof hit !== "object") continue;
+      const url = typeof hit.url === "string" ? hit.url.trim() : "";
+      const date = typeof hit.date === "string" ? hit.date.trim() : "";
+      const stamp = Number(hit.at) || 0;
+      if (!url || !date || !stamp) continue;
+      if (at - stamp > ttl) continue;
+      out[key] = { url, date, name: typeof hit.name === "string" ? hit.name : "", at: stamp };
+    }
+    return out;
+  }
 
   /** 会话页是否已被风控带走：返回非空字符串表示应立刻停止采集。 */
   function bossChatBlockedReason() {
@@ -967,7 +1042,7 @@
         const href = String(location.href || "");
         const title = String(document.title || "");
         if (/passport|\/verify|captcha|security/i.test(href) || /安全验证|验证码|滑动|安全检测/.test(title)) {
-          return "触发 BOSS 安全验证，已停止（已采到的部分仍会写回）";
+          return "触发 BOSS 安全验证，已停止（完成验证后再点一次同步会从断点继续；已采部分照常写回）";
         }
         return `页面已离开会话页（${title || href.slice(0, 100)}），已停止`;
       }
@@ -1000,6 +1075,25 @@
     }
   }
 
+  async function bossChatCacheRead() {
+    try {
+      if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return {};
+      const got = await chrome.storage.local.get(BOSS_CHAT_CACHE_KEY);
+      return normalizeBossChatCache(got && got[BOSS_CHAT_CACHE_KEY], Date.now());
+    } catch {
+      return {};
+    }
+  }
+
+  function bossChatCacheWrite(entries) {
+    try {
+      if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return;
+      chrome.storage.local.set({ [BOSS_CHAT_CACHE_KEY]: { v: 1, entries } }).catch(() => {});
+    } catch {
+      /* 缓存写失败只影响下次续采效率，不影响本轮采集 */
+    }
+  }
+
   function collectAppliedChats(limit, report, runId) {
     const rawLimit = limit === 0 || limit === "0" ? 0 : Number(limit);
     const unlimited = rawLimit === 0; // 0 = 不设上限，点开全部会话
@@ -1018,22 +1112,29 @@
       return [];
     };
     const items = [];
-    let scanned = 0;
+    const itemKeys = new Set(); // url|date 去重（缓存复用 + 新采同一职位只留一条）
+    let scanned = 0; // 本轮实际点开的会话数
+    let cached = 0; // 复用跨轮缓存、未点开的会话数（仅 0=全部 模式）
     let total = 0;
     let noDate = 0; // 点开后 12s 内解析不出首条消息时间（无消息会话/渲染未就绪）
     let noUrl = 0; // 有日期但解析不出职位 URL（chatStore 无匹配职位）
     let aborted = false;
     let riskStop = ""; // 非空 = 被风控/离开会话页，按该原因中止并收尾（已采条目保留）
     let stage = ""; // 当前阶段（load-all 加载全量会话 / scan 逐屏扫描），进度展示与卡死定位用
-    const names = []; // 已点开的会话名（诊断用）
-    // 拟人节奏：随机间隔 + 定期歇息（见上方常量注释）
-    let restAt = CHAT_REST_EVERY_MIN + Math.floor(Math.random() * (CHAT_REST_EVERY_MAX - CHAT_REST_EVERY_MIN + 1));
-    const paceAfterChat = async () => {
-      await sleepMs(CHAT_TRAVERSE_STEP_MS + Math.floor(Math.random() * (CHAT_TRAVERSE_JITTER_MS + 1)));
-      if (scanned >= restAt) {
-        restAt = scanned + CHAT_REST_EVERY_MIN + Math.floor(Math.random() * (CHAT_REST_EVERY_MAX - CHAT_REST_EVERY_MIN + 1));
-        await sleepMs(CHAT_REST_MS_MIN + Math.floor(Math.random() * (CHAT_REST_MS_MAX - CHAT_REST_MS_MIN + 1)));
-      }
+    let resting = false; // 正在拟人歇息/冷却（进度提示用；期间仍写心跳避免看门狗误杀）
+    let chatCache = null; // 仅 0=全部 模式启用跨轮续采缓存（行身份 → {url,date,name,at}）
+    const names = []; // 本轮点开的会话名（诊断用）
+    const pushItem = (url, date, name) => {
+      const itemKey = `${url}|${date}`;
+      if (itemKeys.has(itemKey)) return false;
+      itemKeys.add(itemKey);
+      items.push({ url, date, name: name || "" });
+      return true;
+    };
+    const rememberChat = (rowKey, url, date, name) => {
+      if (!chatCache || !rowKey || !url || !date) return;
+      chatCache[rowKey] = { url, date, name: name || "", at: Date.now() };
+      bossChatCacheWrite(chatCache);
     };
     const blockedNow = () => {
       if (riskStop) return true;
@@ -1045,16 +1146,54 @@
       bossAppliedWriteState(runId, {
         items: items.map((it) => ({ url: it.url, date: it.date, name: it.name || "" })),
         scanned,
+        cached,
         total,
         noDate,
         noUrl,
         stage,
+        resting,
         names: names.slice(0, 600),
         done: false,
         error: "",
         aborted,
         ...(extra || {}),
       });
+    };
+    // 拟人歇息：把长停顿切成 ≤8s 小段，每段写一次状态心跳（updatedAt 刷新，SW 看门狗
+    // 不会误判卡死），同时及时响应停止指令与风控跳转。
+    const politeRest = async (ms) => {
+      resting = true;
+      const deadline = Date.now() + ms;
+      let ok = true;
+      try {
+        while (Date.now() < deadline) {
+          if (await bossAppliedStopRequested(runId)) {
+            aborted = true;
+            ok = false;
+            break;
+          }
+          if (blockedNow()) {
+            ok = false;
+            break;
+          }
+          persist();
+          await sleepMs(Math.min(8000, Math.max(0, deadline - Date.now())));
+        }
+      } finally {
+        resting = false;
+        persist();
+      }
+      return ok && !aborted && !riskStop;
+    };
+    // 节奏：会话间 3.0~7.0s 随机 → 到点小歇 25~50s / 长冷却 3~6min（见 planBossChatPacing）。
+    // 返回 false 表示期间被停止或被风控，调用方应退出遍历。
+    let paceState = { restAt: NaN, cooldownAt: NaN };
+    const paceAfterChat = async () => {
+      const plan = planBossChatPacing(scanned, paceState);
+      paceState = { restAt: plan.restAt, cooldownAt: plan.cooldownAt };
+      await sleepMs(plan.gapMs);
+      if (!plan.restMs) return !aborted && !riskStop;
+      return politeRest(plan.restMs);
     };
     const waitSelected = async (name) => {
       // 按会话名等选中：列表可能虚拟重渲染，行元素引用会失效，身份字段才是稳定锚
@@ -1076,13 +1215,40 @@
       }
       return null;
     };
-    const processRow = async (row) => {
+    // 拟人点击：先滚到可见 + 派发指针事件再 click（合成 click 拿不到 isTrusted，
+    // 但至少不要是「零指针事件直接 click」这种最廉价的特征）。
+    const humanClickRow = (row) => {
+      try {
+        if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
+      } catch {
+        /* 滚动失败仍继续点击 */
+      }
+      try {
+        if (typeof MouseEvent === "function" && typeof row.getBoundingClientRect === "function") {
+          const rect = row.getBoundingClientRect();
+          const init = {
+            bubbles: true,
+            cancelable: true,
+            view: typeof window !== "undefined" ? window : undefined,
+            clientX: Math.round(rect.left + rect.width * (0.35 + Math.random() * 0.3)),
+            clientY: Math.round(rect.top + rect.height * (0.3 + Math.random() * 0.4)),
+          };
+          for (const type of ["mouseover", "mousemove", "mousedown", "mouseup"]) {
+            row.dispatchEvent(new MouseEvent(type, init));
+          }
+        }
+      } catch {
+        /* 指针事件失败时直接 click */
+      }
+      row.click();
+    };
+    const processRow = async (row, rowKey) => {
       const nameEl = row.querySelector(".name-text");
       const name = normText(nameEl ? nameEl.textContent : "");
       scanned++;
       if (name) names.push(name);
       try {
-        row.click();
+        humanClickRow(row);
       } catch {
         persist();
         return;
@@ -1106,17 +1272,19 @@
         }
       }
       if (date) {
-        const key = chatKey();
-        const job = key ? await Promise.resolve(resolveChatJob(key)).catch(() => null) : null;
-        if (job && job.url) items.push({ url: job.url, date, name });
-        else noUrl++;
+        const selKey = chatKey();
+        const job = selKey ? await Promise.resolve(resolveChatJob(selKey)).catch(() => null) : null;
+        if (job && job.url) {
+          pushItem(job.url, date, name);
+          rememberChat(rowKey, job.url, date, name);
+        } else noUrl++;
       } else {
         noDate++;
       }
       persist();
       if (typeof report === "function") {
         try {
-          report({ scanned, cap: unlimited ? 0 : cap, total, name, found: items.length, noDate, noUrl, unlimited });
+          report({ scanned, cached, cap: unlimited ? 0 : cap, total, name, found: items.length, noDate, noUrl, unlimited });
         } catch {
           /* 进度回调失败不影响采集 */
         }
@@ -1127,21 +1295,35 @@
       if (!parts) return "";
       return `${parts.name}\u0001${parts.company}\u0001${parts.lastText}`;
     };
+    // 访问一个尚未处理过的会话行：命中跨轮缓存就直接并入结果（不点开 → 不再
+    // 触发会话加载请求，也不会把风控分数越堆越高）；未命中才点开采集。
+    // 返回 true 表示可继续遍历，false = 已停止/被风控。
+    const visitRow = async (row, freshKey, visited) => {
+      if (visited) visited.add(freshKey);
+      const hit = chatCache && freshKey ? chatCache[freshKey] : null;
+      if (hit) {
+        cached++;
+        pushItem(hit.url, hit.date, hit.name);
+        persist();
+        return !aborted && !riskStop;
+      }
+      await processRow(row, freshKey);
+      return paceAfterChat();
+    };
     // 不设上限：BOSS 左侧会话列表是虚拟滚动（DOM 只渲染窗口内约 40 行），必须边滚
     // 边扫才能点开全部会话。先复用全量加载把分页会话拉完（拿到总数），再从顶部按
-    // 屏向下滚，每屏把当前渲染且未访问过的行逐个点开；按身份去重防虚拟列表重渲染。
+    // 屏向下滚，每屏把当前渲染且未访问过的行逐个处理；按身份去重防虚拟列表重渲染。
     const traverseAllRows = async () => {
       const box = typeof document !== "undefined" ? document.querySelector(".user-list-content") : null;
       if (!box) {
-        // 找不到滚动容器：退化为当前已渲染行全量点开
+        // 找不到滚动容器：退化为当前已渲染行全量处理
         for (const row of await waitRows()) {
           if (await bossAppliedStopRequested(runId)) {
             aborted = true;
             break;
           }
           if (blockedNow()) break;
-          await processRow(row);
-          await paceAfterChat();
+          if (!(await visitRow(row, rowVisitKey(row), null))) break;
         }
         return;
       }
@@ -1191,10 +1373,8 @@
             break;
           }
           if (!fresh) break;
-          visited.add(freshKey);
-          await processRow(fresh);
           progressed = true;
-          await paceAfterChat();
+          if (!(await visitRow(fresh, freshKey, visited))) break;
         }
         if (aborted || riskStop) break;
         const beforeTop = box.scrollTop;
@@ -1228,6 +1408,7 @@
       scrollToTop();
     };
     const run = async () => {
+      if (unlimited) chatCache = await bossChatCacheRead();
       const rows = await waitRows();
       total = rows.length;
       persist();
@@ -1242,17 +1423,17 @@
           }
           if (blockedNow()) break;
           await processRow(row);
-          await paceAfterChat();
+          if (!(await paceAfterChat())) break;
         }
       }
-      const result = { items, scanned, total, noDate, noUrl, names, error: riskStop, aborted };
+      const result = { items, scanned, cached, total, noDate, noUrl, names, error: riskStop, aborted };
       persist({ done: true, error: riskStop, aborted });
       return result;
     };
     return run().catch((err) => {
       const error = (err && err.message) || String(err);
       persist({ done: true, error, aborted });
-      return { items, scanned, total, noDate, noUrl, names, error, aborted };
+      return { items, scanned, cached, total, noDate, noUrl, names, error, aborted };
     });
   }
 
@@ -1310,6 +1491,7 @@
       module.exports = {
         readJdFromDoc, parseDetailHtml, isSecurityChallenge, loadJdViaIframe, fetchCardJd,
         BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossBulkEntries, bossJobOfflineHint, chatAppliedDate,
+        planBossChatPacing, normalizeBossChatCache, BOSS_CHAT_CACHE_TTL_MS,
       };
     }
     return;

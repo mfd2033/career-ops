@@ -2084,10 +2084,12 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
   let all = [];
   let error = "";
   let scanned = 0;
+  let cached = 0;
   let total = 0;
   let noDate = 0;
   let noUrl = 0;
   let stage = "";
+  let resting = false;
   let names = [];
   let finished = null;
   let aborted = false;
@@ -2110,19 +2112,24 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
       all = st.items.filter((it) => it && it.url && it.date).map((it) => ({ url: it.url, date: it.date }));
     }
     if (typeof st.scanned === "number") scanned = st.scanned;
+    if (typeof st.cached === "number") cached = st.cached;
     if (typeof st.total === "number") total = st.total;
     if (typeof st.noDate === "number") noDate = st.noDate;
     if (typeof st.noUrl === "number") noUrl = st.noUrl;
     if (typeof st.stage === "string") stage = st.stage;
+    if (typeof st.resting === "boolean") resting = st.resting;
     if (Array.isArray(st.names)) names = st.names.slice(0, 1000);
     return true;
   };
   const pushProgress = () => {
     const skipText = noDate || noUrl ? `（无消息时间 ${noDate} · 无职位 URL ${noUrl}）` : "";
+    const restText = resting ? " · 拟人歇息中" : "";
+    const reuseText = cached ? `（点开 ${scanned} · 复用 ${cached}）` : "";
+    const processed = scanned + cached;
     const capText = unlimited
-      ? `已点开 ${scanned}${total ? `/${total}` : ""} 个会话`
-      : `已点开 ${Math.min(scanned, bossLimit)}${total ? `/${Math.min(total, bossLimit)}` : ""} 个会话`;
-    const loadingAll = unlimited && scanned === 0 && stage === "load-all";
+      ? `已处理 ${processed}${total ? `/${total}` : ""} 个会话${reuseText}${restText}`
+      : `已点开 ${Math.min(scanned, bossLimit)}${total ? `/${Math.min(total, bossLimit)}` : ""} 个会话${restText}`;
+    const loadingAll = unlimited && processed === 0 && stage === "load-all";
     onPlatform({
       status: "running",
       count: all.length,
@@ -2131,6 +2138,13 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
   };
   let chatTab = null;
   let started = false;
+  let restoreTab = null; // 采集期间切到前台的 BOSS 页结束后要还原的原活动标签页
+  const restoreActiveTab = async () => {
+    if (!restoreTab) return;
+    const target = restoreTab;
+    restoreTab = null;
+    await chrome.tabs.update(target.id, { active: true }).catch(() => {});
+  };
   try {
     // 清理上一轮状态 + 写入本轮初始状态（runId 隔离，旧轮次残留不会被当成本轮结果）
     try {
@@ -2195,6 +2209,16 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
       onPlatform({ status: "error", count: 0, detail: "", error });
       return { items: [], detail: "", error };
     }
+    // 长跑（0=全部 约 1 小时）期间把 BOSS 会话页切到前台：后台标签页会被浏览器节流/
+    // 休眠冻结（此前 262/287 处停摆即此），拟人节奏也会被拖到不可用。结束再切回原页。
+    if (chatTab && typeof chatTab.id === "number" && typeof chatTab.windowId === "number") {
+      const activeRows = await chrome.tabs
+        .query({ windowId: chatTab.windowId, active: true })
+        .catch(() => []);
+      const prev = (activeRows || []).find((t) => t && typeof t.id === "number" && t.id !== chatTab.id);
+      if (prev) restoreTab = { id: prev.id };
+      await chrome.tabs.update(chatTab.id, { active: true }).catch(() => {});
+    }
     // 轮询收割：每轮读 storage 快照，直到完成标记 / 超时 / 用户停止
     const timeoutMs = unlimited ? 6 * 60 * 60 * 1000 : Math.max(180000, bossLimit * 20000 + 90000);
     const deadline = Date.now() + timeoutMs;
@@ -2236,14 +2260,16 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
   } catch (err) {
     error = (err && err.message) || String(err);
   }
+  await restoreActiveTab();
   if (aborted && stopFlag && stopFlag.stopped) {
     const stoppedDetail = scanned ? `已点开 ${scanned} 个会话 · 已采 ${all.length} 条` : "";
     onPlatform({ status: "stopped", count: all.length, detail: stoppedDetail });
     return { items: all, detail: stoppedDetail, error: "" };
   }
-  const capText = scanned
+  const processed = scanned + cached;
+  const capText = processed
     ? unlimited
-      ? `已点开 ${scanned}${total ? `/${total}` : ""} 个会话${names.length ? `（${names.slice(0, 20).join("、")}${names.length > 20 ? " 等" : ""}）` : ""}`
+      ? `已处理 ${processed}${total ? `/${total}` : ""} 个会话${cached ? `（点开 ${scanned} · 复用 ${cached}）` : ""}${names.length ? `（${names.slice(0, 20).join("、")}${names.length > 20 ? " 等" : ""}）` : ""}`
       : `已点开 ${Math.min(scanned, bossLimit)} 个会话${names.length ? `（${names.slice(0, bossLimit).join("、")}）` : ""}`
     : "会话列表为空";
   const skipText = noDate || noUrl ? `（无消息时间 ${noDate} · 无职位 URL ${noUrl}）` : "";

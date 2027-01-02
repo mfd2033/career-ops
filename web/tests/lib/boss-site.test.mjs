@@ -14,7 +14,10 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const mod = await import(pathToFileURL(join(ROOT, "extension", "site-boss.js")).href);
-const { BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossBulkEntries, bossJobOfflineHint, fetchCardJd } = mod.default ?? mod;
+const {
+  BOSS_SITE, isChatPath, bossChatUrl, matchBossListEntry, bossBulkEntries, bossJobOfflineHint, fetchCardJd,
+  planBossChatPacing, normalizeBossChatCache, BOSS_CHAT_CACHE_TTL_MS,
+} = mod.default ?? mod;
 
 test("isChatPath: 只认 /web/geek/chat 及其子路径", () => {
   assert.equal(isChatPath("/web/geek/chat"), true);
@@ -162,4 +165,120 @@ test("fetchCardJd: 职位已删除/下线（404/410 或「页面不存在」页�
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("planBossChatPacing: 会话间 3~7s，每 15~25 个会话小歇 25~50s，每 100~130 个长冷却 3~6min", () => {
+  const low = () => 0;
+  const high = () => 0.999999;
+  // 首轮：随机源取下界
+  const p0 = planBossChatPacing(0, {}, low);
+  assert.equal(p0.kind, "none");
+  assert.equal(p0.restMs, 0);
+  assert.equal(p0.gapMs, 3000);
+  assert.equal(p0.restAt, 15);
+  assert.equal(p0.cooldownAt, 100);
+  // 首轮：随机源取上界
+  const p1 = planBossChatPacing(0, {}, high);
+  assert.equal(p1.gapMs, 7000);
+  assert.equal(p1.restAt, 25);
+  assert.equal(p1.cooldownAt, 130);
+  // 到点小歇：25~50s，歇完重新起算
+  const rest = planBossChatPacing(15, { restAt: 15, cooldownAt: 100 }, low);
+  assert.equal(rest.kind, "rest");
+  assert.equal(rest.restMs, 25000);
+  assert.equal(rest.restAt, 30);
+  assert.equal(rest.cooldownAt, 100);
+  // 到点长冷却：3~6min，同时重置小歇与下一次冷却
+  const cooldown = planBossChatPacing(115, { restAt: 120, cooldownAt: 115 }, high);
+  assert.equal(cooldown.kind, "cooldown");
+  assert.ok(cooldown.restMs >= 3 * 60 * 1000 && cooldown.restMs <= 6 * 60 * 1000);
+  assert.equal(cooldown.cooldownAt, 245);
+  assert.equal(cooldown.restAt, 140);
+});
+
+test("planBossChatPacing: 446 个会话全量遍历的有效速率落在 4~8 次/分钟（旧节奏 ~19 次/分钟撞风控）", () => {
+  let seed = 42;
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  let pace = { restAt: NaN, cooldownAt: NaN };
+  let elapsedMs = 0;
+  const clicks = 446;
+  let restCount = 0;
+  let cooldownCount = 0;
+  for (let i = 1; i <= clicks; i++) {
+    const plan = planBossChatPacing(i, pace, rnd);
+    pace = { restAt: plan.restAt, cooldownAt: plan.cooldownAt };
+    elapsedMs += plan.gapMs + plan.restMs;
+    if (plan.kind === "rest") {
+      restCount++;
+      assert.ok(plan.restMs >= 25000 && plan.restMs <= 50000);
+    }
+    if (plan.kind === "cooldown") {
+      cooldownCount++;
+      assert.ok(plan.restMs >= 180000 && plan.restMs <= 360000);
+    }
+  }
+  const perMinute = clicks / (elapsedMs / 60000);
+  assert.ok(perMinute <= 8, `有效速率 ${perMinute.toFixed(2)} 次/分钟应 ≤ 8`);
+  assert.ok(perMinute >= 4, `有效速率 ${perMinute.toFixed(2)} 次/分钟应 ≥ 4`);
+  assert.ok(restCount >= 15 && cooldownCount >= 2, `小歇 ${restCount} 次 · 长冷却 ${cooldownCount} 次`);
+});
+
+test("normalizeBossChatCache: 只保留带 url+date 且未过期条目（7 天后重采）", () => {
+  const now = 2_000_000_000_000;
+  const raw = {
+    v: 1,
+    entries: {
+      a: { url: "https://www.zhipin.com/job_detail/aa.html", date: "2026-12-01", name: "甲", at: now - 1000 },
+      expired: {
+        url: "https://www.zhipin.com/job_detail/bb.html",
+        date: "2026-12-01",
+        at: now - BOSS_CHAT_CACHE_TTL_MS - 1,
+      },
+      noDate: { url: "https://www.zhipin.com/job_detail/cc.html", at: now - 1000 },
+      badUrl: { url: "", date: "2026-12-01", at: now - 1000 },
+      none: { at: now - 1000 },
+    },
+  };
+  const got = normalizeBossChatCache(raw, now);
+  assert.deepEqual(Object.keys(got), ["a"]);
+  assert.equal(got.a.url, "https://www.zhipin.com/job_detail/aa.html");
+  assert.equal(got.a.date, "2026-12-01");
+  assert.deepEqual(normalizeBossChatCache(null, now), {});
+  assert.deepEqual(normalizeBossChatCache({ v: 2, entries: raw.entries }, now), {});
+  assert.equal(BOSS_CHAT_CACHE_TTL_MS, 7 * 24 * 60 * 60 * 1000);
+});
+
+test("collectAppliedChats: 跨轮缓存命中直接复用不点开；节奏走 planBossChatPacing + 可心跳歇息", () => {
+  const site = readFileSync(join(ROOT, "extension", "site-boss.js"), "utf8");
+  const start = site.indexOf("function collectAppliedChats(");
+  const body = site.slice(start, site.indexOf("const BOSS_SITE = {", start));
+  assert.match(body, /if \(unlimited\) chatCache = await bossChatCacheRead\(\)/);
+  assert.match(body, /bossChatCacheWrite\(chatCache\)/);
+  // 缓存命中分支在 processRow 之前直接返回，不触发点击/等选中
+  const hitAt = body.indexOf("const hit = chatCache && freshKey");
+  assert.ok(hitAt > -1);
+  assert.ok(body.indexOf("await processRow(row, freshKey)", hitAt) > hitAt);
+  assert.match(body, /planBossChatPacing\(scanned, paceState\)/);
+  assert.match(body, /politeRest\(plan\.restMs\)/);
+});
+
+test("appliedDateCollectBoss: 进度显示已处理数（点开 + 复用）与歇息状态", () => {
+  const bg = readFileSync(join(ROOT, "extension", "background.js"), "utf8");
+  const start = bg.indexOf("async function appliedDateCollectBoss(");
+  const body = bg.slice(start, bg.indexOf("async function postAppliedDates(", start));
+  assert.match(body, /if \(typeof st\.cached === "number"\) cached = st\.cached/);
+  assert.match(body, /if \(typeof st\.resting === "boolean"\) resting = st\.resting/);
+  assert.match(body, /const processed = scanned \+ cached/);
+  assert.match(body, /拟人歇息中/);
+});
+
+test("appliedDateCollectBoss: 长跑期间把 BOSS 页切前台、结束还原（防后台标签页节流冻结）", () => {
+  const bg = readFileSync(join(ROOT, "extension", "background.js"), "utf8");
+  const start = bg.indexOf("async function appliedDateCollectBoss(");
+  const body = bg.slice(start, bg.indexOf("async function postAppliedDates(", start));
+  assert.match(body, /chrome\.tabs\.update\(chatTab\.id, \{ active: true \}\)/);
+  assert.match(body, /await restoreActiveTab\(\)/);
 });
