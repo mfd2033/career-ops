@@ -1927,6 +1927,19 @@ async function appliedDateCollect51job(tabId, maxPages, onPlatform) {
   let detail = "";
   let error = "";
   const seenNext = new Set();
+  // 0 = 全部页：必须从第 1 页开始。findOrOpenConfigTab 复用已打开的 tab，它可能停在上一次
+  // 采完的第 N 页，直接从当前页出发只会采到后半段（实测停在第 2 页时只采到 4 条，漏掉第 1 页 15 条）。
+  if (unlimited) {
+    await appliedDateWaitTabComplete(tabId);
+    const probe = await appliedDateCollectFromTab(tabId);
+    const info = probe.pageInfo;
+    if (info && info.page > 1 && typeof info.page1Url === "string" && info.page1Url) {
+      onPlatform({ status: "running", count: 0, detail: "回到第 1 页从头采集…" });
+      await chrome.tabs.update(tabId, { url: info.page1Url }).catch(() => {});
+      await scanSleep(1200);
+      await appliedDateWaitTabComplete(tabId);
+    }
+  }
   for (let pageIndex = 0; pageIndex < pageLimit; pageIndex++) {
     await appliedDateWaitTabComplete(tabId);
     const out = await appliedDateCollectFromTab(tabId);
@@ -1958,6 +1971,10 @@ async function appliedDateCollect51job(tabId, maxPages, onPlatform) {
 const BOSS_APPLIED_STATE_KEY = "careerOps.appliedDateBoss.v2";
 const BOSS_APPLIED_STOP_KEY = "careerOps.appliedDateBoss.v2.stop";
 const BOSS_APPLIED_POLL_MS = 1200;
+// 卡死看门狗：内容脚本可能停在某个会话上（弹窗应答丢失 / 页面冻结 / 脚本失效），
+// 之后既没有新进度也不写完成标记。连续这么久没有任何进展就按超时收尾，把已采到的
+// 条目写回，而不是干等到总超时（0=全部时总超时是 6 小时）。
+const BOSS_APPLIED_STALL_MS = 120000;
 
 function bossAppliedReadState() {
   return new Promise((resolve) => {
@@ -2125,6 +2142,8 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
     // 轮询收割：每轮读 storage 快照，直到完成标记 / 超时 / 用户停止
     const timeoutMs = unlimited ? 6 * 60 * 60 * 1000 : Math.max(180000, bossLimit * 20000 + 90000);
     const deadline = Date.now() + timeoutMs;
+    let lastStamp = "";
+    let lastAdvanceAt = Date.now();
     while (Date.now() < deadline) {
       if (stopFlag && stopFlag.stopped) {
         aborted = true;
@@ -2133,16 +2152,26 @@ async function appliedDateCollectBoss(onPlatform, bossLimit, createdTabs, stopFl
       }
       const st = await bossAppliedReadState();
       if (applyState(st)) {
+        const stamp = `${st.scanned || 0}|${st.done ? 1 : 0}|${st.updatedAt || 0}`;
+        if (stamp !== lastStamp) {
+          lastStamp = stamp;
+          lastAdvanceAt = Date.now();
+        }
         pushProgress();
         if (st.done) {
           finished = st;
           break;
         }
       }
+      if (Date.now() - lastAdvanceAt > BOSS_APPLIED_STALL_MS) {
+        error = `会话采集无进展（停在 ${scanned}${total ? `/${total}` : ""} 个会话，已采 ${all.length} 条）`;
+        bossAppliedRequestStop(runId);
+        break;
+      }
       await scanSleep(BOSS_APPLIED_POLL_MS);
     }
     if (!finished && !aborted) {
-      error = `等待会话采集超时（已收割 ${all.length} 条）`;
+      if (!error) error = `等待会话采集超时（已收割 ${all.length} 条）`;
       bossAppliedRequestStop(runId);
     } else if (finished) {
       error = finished.error ? String(finished.error) : "";

@@ -420,6 +420,10 @@
     return JSON.stringify({ name, company, index: all.indexOf(selected) });
   }
 
+  // resolveChatJob：向 SW 问「当前选中会话对应的职位」。SW 未应答时回调可能永远不回来
+  // （扩展重载后旧页脚本孤立 / 通道断开），所以加超时兜底：宁可放弃这一条也不让调用方
+  // 永久挂起（全量遍历曾因此卡死在某个会话上）。
+  const CHAT_JOB_REPLY_TIMEOUT_MS = 5000;
   function resolveChatJob(key) {
     return new Promise((resolve) => {
       if (!C || typeof C.sendMsg !== "function") {
@@ -432,18 +436,31 @@
       } catch {
         expect = null;
       }
-      C.sendMsg({ type: "boss-chat-state", expect }, (res) => {
-        if (!res || !res.ok) {
-          resolve(null);
-          return;
-        }
-        const url = bossChatUrl(res.encryptJobId);
-        if (!url) {
-          resolve(null);
-          return;
-        }
-        resolve({ url, company: res.company || "", title: res.title || "" });
-      });
+      let settled = false;
+      let timer = null;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+      timer = setTimeout(() => finish(null), CHAT_JOB_REPLY_TIMEOUT_MS);
+      try {
+        C.sendMsg({ type: "boss-chat-state", expect }, (res) => {
+          if (!res || !res.ok) {
+            finish(null);
+            return;
+          }
+          const url = bossChatUrl(res.encryptJobId);
+          if (!url) {
+            finish(null);
+            return;
+          }
+          finish({ url, company: res.company || "", title: res.title || "" });
+        });
+      } catch {
+        finish(null);
+      }
     });
   }
 
@@ -1011,8 +1028,24 @@
         persist();
         return;
       }
-      await waitSelected(name);
+      const selected = await waitSelected(name);
+      if (name && !selected) {
+        // 点开后列表没切到这个会话（行元素失效 / 虚拟列表重渲染）：此时聊天区仍是
+        // 上一个会话的内容，读出来的日期会张冠李戴，直接跳过不猜。
+        noDate++;
+        persist();
+        return;
+      }
       const date = await waitChatDate();
+      if (date && name) {
+        const selNameEl = document.querySelector(".friend-content.selected .name-text");
+        if (normText(selNameEl ? selNameEl.textContent : "") !== name) {
+          // 取日期期间选中项又变了（同名会话防误判）：本轮读到的日期不属于这个会话
+          noDate++;
+          persist();
+          return;
+        }
+      }
       if (date) {
         const key = chatKey();
         const job = key ? await Promise.resolve(resolveChatJob(key)).catch(() => null) : null;
