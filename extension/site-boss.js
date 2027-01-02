@@ -955,101 +955,98 @@
   // 对策：① 跨轮断点续采缓存（已成功的会话下次直接跳过不点开）② 压到平均
   // ≈6 次/分钟：会话间 3.0~7.0s 随机、每 15~25 个会话小歇 25~50s、每 100~130 个
   // 会话长冷却 3~6 分钟把风控滑动窗口晾过去 ③ 点击前做拟人指针动作。
-  const BOSS_CHAT_GAP_MIN_MS = 3000; // 会话之间最小停顿
-  const BOSS_CHAT_GAP_JITTER_MS = 4000; // 额外随机抖动上限（3.0~7.0s）
-  const BOSS_CHAT_REST_EVERY_MIN = 15; // 每多少个会话小歇一次（下限）
-  const BOSS_CHAT_REST_EVERY_MAX = 25; // 上限
-  const BOSS_CHAT_REST_MIN_MS = 25000; // 小歇时长下限
-  const BOSS_CHAT_REST_MAX_MS = 50000; // 上限
-  const BOSS_CHAT_COOLDOWN_EVERY_MIN = 100; // 每多少个会话长冷却一次（下限）
-  const BOSS_CHAT_COOLDOWN_EVERY_MAX = 130; // 上限
-  const BOSS_CHAT_COOLDOWN_MIN_MS = 3 * 60 * 1000; // 长冷却下限
-  const BOSS_CHAT_COOLDOWN_MAX_MS = 6 * 60 * 1000; // 长冷却上限
-  // 跨轮续采缓存：行身份 → 已采成功的职位 URL + 日期。只存成功项（无消息时间/
-  // 无职位 URL 的会话下轮重采，避免把临时渲染失败固化成永久跳过）。行身份带
-  // lastText，会话有新消息时身份变化会重新点开；条目 7 天后过期重采复核。
+  // 以上通用能力已抽到 batch-guard.js（节奏 / 断点缓存 / 风控守卫 / 心跳停顿 /
+  // 拟人点击），本站只提供参数与站点事实（选择器、身份键、拦截特征）。
   const BOSS_CHAT_CACHE_KEY = "careerOps.appliedDateBoss.chatCache.v1";
   const BOSS_CHAT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
   const BOSS_APPLIED_STATE_KEY = "careerOps.appliedDateBoss.v2";
   const BOSS_APPLIED_STOP_KEY = "careerOps.appliedDateBoss.v2.stop";
-  const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // BOSS 实测标定的节奏参数（2027-01-02：原 ~19 次/分钟在点开 375–389 个会话时被
+  // 跳到验证页；压到 ~6 次/分钟后多轮全量 54 分钟零拦截）
+  const BOSS_CHAT_PACING = {
+    gapMinMs: 3000,
+    gapMaxMs: 7000,
+    restEveryMin: 15,
+    restEveryMax: 25,
+    restMinMs: 25000,
+    restMaxMs: 50000,
+    cooldownEveryMin: 100,
+    cooldownEveryMax: 130,
+    cooldownMinMs: 3 * 60 * 1000,
+    cooldownMaxMs: 6 * 60 * 1000,
+  };
 
-  function bossChatRandInt(min, max, random) {
-    const r = typeof random === "function" ? random() : Math.random();
-    const clamped = r >= 1 ? 0.999999 : r < 0 ? 0 : r;
-    return min + Math.floor(clamped * (max - min + 1));
+  function loadBatchGuard() {
+    if (typeof window !== "undefined" && window.__careerBatchGuard) return window.__careerBatchGuard;
+    if (typeof require === "function") {
+      try {
+        return require("./batch-guard.js");
+      } catch {
+        /* node 单测路径下加载失败由下面的显式报错兜底 */
+      }
+    }
+    return null;
   }
+  const BG = loadBatchGuard();
+  if (!BG) throw new Error("batch-guard.js 未加载（需排在 site-boss.js 之前）");
+  const sleepMs = BG.sleepMs;
+  const BOSS_CHAT_PACER = BG.createPacer(BOSS_CHAT_PACING);
 
   /**
-   * 下一次会话间停顿/歇息安排（纯函数，node 单测直测）。
+   * 下一次会话间停顿/歇息安排（薄封装，保留旧名给单测/调用方；实现见 batch-guard.js）。
    * @param {number} clicked 已点开的会话数（缓存跳过的会话不计入，避免把缓存放慢）
    * @param {{restAt?:number, cooldownAt?:number}} state 上次安排
    * @param {() => number} [random] 注入随机源（测试用）
    * @returns {{gapMs:number, kind:"none"|"rest"|"cooldown", restMs:number, restAt:number, cooldownAt:number}}
    */
   function planBossChatPacing(clicked, state, random) {
-    const gapMs = BOSS_CHAT_GAP_MIN_MS + bossChatRandInt(0, BOSS_CHAT_GAP_JITTER_MS, random);
-    const count = Number.isFinite(clicked) && clicked > 0 ? Math.floor(clicked) : 0;
-    let restAt =
-      state && Number.isFinite(state.restAt)
-        ? state.restAt
-        : bossChatRandInt(BOSS_CHAT_REST_EVERY_MIN, BOSS_CHAT_REST_EVERY_MAX, random);
-    let cooldownAt =
-      state && Number.isFinite(state.cooldownAt)
-        ? state.cooldownAt
-        : bossChatRandInt(BOSS_CHAT_COOLDOWN_EVERY_MIN, BOSS_CHAT_COOLDOWN_EVERY_MAX, random);
-    let kind = "none";
-    let restMs = 0;
-    if (count >= cooldownAt) {
-      kind = "cooldown";
-      restMs = bossChatRandInt(BOSS_CHAT_COOLDOWN_MIN_MS, BOSS_CHAT_COOLDOWN_MAX_MS, random);
-      cooldownAt = count + bossChatRandInt(BOSS_CHAT_COOLDOWN_EVERY_MIN, BOSS_CHAT_COOLDOWN_EVERY_MAX, random);
-      // 冷却后重新起算小歇，别紧接着再歇一次
-      restAt = count + bossChatRandInt(BOSS_CHAT_REST_EVERY_MIN, BOSS_CHAT_REST_EVERY_MAX, random);
-    } else if (count >= restAt) {
-      kind = "rest";
-      restMs = bossChatRandInt(BOSS_CHAT_REST_MIN_MS, BOSS_CHAT_REST_MAX_MS, random);
-      restAt = count + bossChatRandInt(BOSS_CHAT_REST_EVERY_MIN, BOSS_CHAT_REST_EVERY_MAX, random);
-    }
-    return { gapMs, kind, restMs, restAt, cooldownAt };
+    return BOSS_CHAT_PACER.plan(clicked, state, random);
   }
 
-  /** 规整跨轮续采缓存：只保留带 url+date 且未过期的条目（纯函数）。 */
+  // 跨轮续采缓存：行身份 → 已采成功的职位 URL + 日期。只存成功项（无消息时间/
+  // 无职位 URL 的会话下轮重采，避免把临时渲染失败固化成永久跳过）。行身份带
+  // lastText，会话有新消息时身份变化会重新点开；条目 7 天后过期重采复核。
+  const BOSS_CHAT_CACHE_VALID = (hit) =>
+    typeof hit.url === "string" &&
+    hit.url.trim() !== "" &&
+    typeof hit.date === "string" &&
+    hit.date.trim() !== "" &&
+    Number(hit.at) > 0;
+  const BOSS_CHAT_CACHE_SANITIZE = (hit) => ({
+    url: String(hit.url).trim(),
+    date: String(hit.date).trim(),
+    name: typeof hit.name === "string" ? hit.name : "",
+    at: Number(hit.at) || 0,
+  });
+  const BOSS_CHAT_RESUME_CACHE = BG.createResumeCache({
+    storageKey: BOSS_CHAT_CACHE_KEY,
+    version: 1,
+    ttlMs: BOSS_CHAT_CACHE_TTL_MS,
+    isValid: BOSS_CHAT_CACHE_VALID,
+    sanitize: BOSS_CHAT_CACHE_SANITIZE,
+  });
+
+  /** 规整跨轮续采缓存：只保留带 url+date 且未过期的条目（纯函数包装，见 batch-guard）。 */
   function normalizeBossChatCache(raw, now, ttlMs) {
-    const entries = raw && raw.v === 1 && raw.entries && typeof raw.entries === "object" ? raw.entries : null;
-    if (!entries) return {};
-    const at = typeof now === "number" ? now : Date.now();
-    const ttl = typeof ttlMs === "number" ? ttlMs : BOSS_CHAT_CACHE_TTL_MS;
-    const out = {};
-    for (const key of Object.keys(entries)) {
-      const hit = entries[key];
-      if (!hit || typeof hit !== "object") continue;
-      const url = typeof hit.url === "string" ? hit.url.trim() : "";
-      const date = typeof hit.date === "string" ? hit.date.trim() : "";
-      const stamp = Number(hit.at) || 0;
-      if (!url || !date || !stamp) continue;
-      if (at - stamp > ttl) continue;
-      out[key] = { url, date, name: typeof hit.name === "string" ? hit.name : "", at: stamp };
-    }
-    return out;
+    return BOSS_CHAT_RESUME_CACHE.normalize(raw, typeof now === "number" ? now : Date.now(), ttlMs);
   }
+
+  // 会话页风控/拦截守卫：离开会话页时区分「被带到安全验证」与「离开会话页」。
+  const BOSS_PAGE_GUARD = BG.createPageGuard({
+    isTargetPage: (pathname) => isChatPath(pathname),
+    blocks: [
+      {
+        test: ({ href, title }) =>
+          /passport|\/verify|captcha|security/i.test(href) || /安全验证|验证码|滑动|安全检测/.test(title),
+        message: "触发 BOSS 安全验证，已停止（完成验证后再点一次同步会从断点继续；已采部分照常写回）",
+      },
+    ],
+    leftTargetMessage: ({ href, title }) => `页面已离开会话页（${title || href.slice(0, 100)}），已停止`,
+  });
 
   /** 会话页是否已被风控带走：返回非空字符串表示应立刻停止采集。 */
   function bossChatBlockedReason() {
-    try {
-      if (typeof location === "undefined") return "";
-      if (!isChatPath(location.pathname)) {
-        const href = String(location.href || "");
-        const title = String(document.title || "");
-        if (/passport|\/verify|captcha|security/i.test(href) || /安全验证|验证码|滑动|安全检测/.test(title)) {
-          return "触发 BOSS 安全验证，已停止（完成验证后再点一次同步会从断点继续；已采部分照常写回）";
-        }
-        return `页面已离开会话页（${title || href.slice(0, 100)}），已停止`;
-      }
-    } catch {
-      /* 拿不到 location 时不做判断 */
-    }
-    return "";
+    return BOSS_PAGE_GUARD.reason();
   }
 
   function bossAppliedWriteState(runId, state) {
@@ -1076,22 +1073,11 @@
   }
 
   async function bossChatCacheRead() {
-    try {
-      if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return {};
-      const got = await chrome.storage.local.get(BOSS_CHAT_CACHE_KEY);
-      return normalizeBossChatCache(got && got[BOSS_CHAT_CACHE_KEY], Date.now());
-    } catch {
-      return {};
-    }
+    return BOSS_CHAT_RESUME_CACHE.read();
   }
 
   function bossChatCacheWrite(entries) {
-    try {
-      if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return;
-      chrome.storage.local.set({ [BOSS_CHAT_CACHE_KEY]: { v: 1, entries } }).catch(() => {});
-    } catch {
-      /* 缓存写失败只影响下次续采效率，不影响本轮采集 */
-    }
+    BOSS_CHAT_RESUME_CACHE.write(entries);
   }
 
   function collectAppliedChats(limit, report, runId) {
@@ -1160,25 +1146,21 @@
       });
     };
     // 拟人歇息：把长停顿切成 ≤8s 小段，每段写一次状态心跳（updatedAt 刷新，SW 看门狗
-    // 不会误判卡死），同时及时响应停止指令与风控跳转。
+    // 不会误判卡死），同时及时响应停止指令与风控跳转。循环本身在 batch-guard.js。
     const politeRest = async (ms) => {
       resting = true;
-      const deadline = Date.now() + ms;
-      let ok = true;
+      let ok = false;
       try {
-        while (Date.now() < deadline) {
-          if (await bossAppliedStopRequested(runId)) {
-            aborted = true;
-            ok = false;
-            break;
-          }
-          if (blockedNow()) {
-            ok = false;
-            break;
-          }
-          persist();
-          await sleepMs(Math.min(8000, Math.max(0, deadline - Date.now())));
-        }
+        ok = await BG.politeRest(ms, {
+          heartbeatMs: 8000,
+          onHeartbeat: () => persist(),
+          shouldStop: async () => {
+            const stop = await bossAppliedStopRequested(runId);
+            if (stop) aborted = true;
+            return stop;
+          },
+          isBlocked: () => blockedNow(),
+        });
       } finally {
         resting = false;
         persist();
@@ -1215,33 +1197,8 @@
       }
       return null;
     };
-    // 拟人点击：先滚到可见 + 派发指针事件再 click（合成 click 拿不到 isTrusted，
-    // 但至少不要是「零指针事件直接 click」这种最廉价的特征）。
-    const humanClickRow = (row) => {
-      try {
-        if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
-      } catch {
-        /* 滚动失败仍继续点击 */
-      }
-      try {
-        if (typeof MouseEvent === "function" && typeof row.getBoundingClientRect === "function") {
-          const rect = row.getBoundingClientRect();
-          const init = {
-            bubbles: true,
-            cancelable: true,
-            view: typeof window !== "undefined" ? window : undefined,
-            clientX: Math.round(rect.left + rect.width * (0.35 + Math.random() * 0.3)),
-            clientY: Math.round(rect.top + rect.height * (0.3 + Math.random() * 0.4)),
-          };
-          for (const type of ["mouseover", "mousemove", "mousedown", "mouseup"]) {
-            row.dispatchEvent(new MouseEvent(type, init));
-          }
-        }
-      } catch {
-        /* 指针事件失败时直接 click */
-      }
-      row.click();
-    };
+    // 拟人点击：先滚到可见 + 派发指针事件再 click（实现见 batch-guard.js）。
+    const humanClickRow = (row) => BG.humanClick(row);
     const processRow = async (row, rowKey) => {
       const nameEl = row.querySelector(".name-text");
       const name = normText(nameEl ? nameEl.textContent : "");
