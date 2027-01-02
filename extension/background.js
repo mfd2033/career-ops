@@ -1936,8 +1936,9 @@ async function appliedDateCollect51job(tabId, maxPages, onPlatform) {
     const page = info ? info.page : pageIndex + 1;
     const totalPages = info ? info.totalPages : pageIndex + 1;
     const capped = info && totalPages > pageLimit;
+    const cappedText = unlimited ? `（超过安全上限 ${pageLimit} 页，只采前几页）` : "（超过翻页上限，只采前几页）";
     const totalText = unlimited || !info ? totalPages : Math.min(totalPages, pageLimit);
-    detail = `第 ${page}/${totalText} 页 · 已采 ${all.length} 条${capped ? `（超过安全上限 ${pageLimit} 页，只采前几页）` : ""}`;
+    detail = `第 ${page}/${totalText} 页 · 已采 ${all.length} 条${capped ? cappedText : ""}`;
     onPlatform({ status: "running", count: all.length, detail, error });
     const hasNext =
       info && typeof info.nextUrl === "string" && info.nextUrl && (!totalPages || page < totalPages) && pageIndex + 1 < pageLimit;
