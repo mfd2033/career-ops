@@ -4568,6 +4568,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           const webTabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
           const maxPages = Math.min(50, Math.max(1, Math.trunc(Number(msg && msg.maxPages) || 10)));
+          // bossLimit 缺省/非法回退默认 20；0 = 全部会话（与 applied-date-sync-all 同口径）
+          const rawBossLimit = Math.trunc(Number(msg && msg.bossLimit != null ? msg.bossLimit : NaN));
+          const bossLimit =
+            rawBossLimit === 0 ? 0 : Number.isFinite(rawBossLimit) && rawBossLimit >= 1 ? Math.min(50, rawBossLimit) : 20;
           const stopFlag = { stopped: false };
           oneClickEvalStopFlag = stopFlag;
           const state = {
